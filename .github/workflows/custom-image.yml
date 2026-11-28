@@ -32,6 +32,13 @@ jobs:
           username: ${{ github.repository_owner }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Login to Aliyun ACR
+        uses: docker/login-action@v3
+        with:
+          registry: registry.cn-zhangjiakou.aliyuncs.com
+          username: ${{ secrets.ALIYUN_REGISTRY_USER }}
+          password: ${{ secrets.ALIYUN_REGISTRY_PASSWORD }}
+
       - name: Resolve image tag
         id: meta
         run: |
@@ -54,3 +61,4 @@ jobs:
           tags: |
             ghcr.io/${{ github.repository_owner }}/tokenrouter:${{ steps.meta.outputs.tag }}
             ghcr.io/${{ github.repository_owner }}/tokenrouter:user-group-visibility
+            registry.cn-zhangjiakou.aliyuncs.com/lehuicheng/tokenrouter:${{ steps.meta.outputs.tag }}
