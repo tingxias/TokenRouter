@@ -48,6 +48,9 @@ jobs:
           file: ./Dockerfile
           platforms: linux/amd64
           push: true
+          build-args: |
+            GOPROXY=https://proxy.golang.org,direct
+            GOSUMDB=sum.golang.org
           tags: |
             ghcr.io/${{ github.repository_owner }}/tokenrouter:${{ steps.meta.outputs.tag }}
             ghcr.io/${{ github.repository_owner }}/tokenrouter:user-group-visibility
