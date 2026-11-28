@@ -280,13 +280,16 @@ func NewMarketplace(groups MarketplaceGroups, settings MarketplaceSettings, mode
 // No exclusive grants are supplied, even when the HTTP caller happens to have
 // a session. Repository failures and model-resolution failures return errors.
 func (s *Marketplace) ListPublic(ctx context.Context, options MarketplaceListOptions) ([]ModelMarketplaceGroup, error) {
-	return s.ListVisible(ctx, nil, options)
+	return s.ListVisible(ctx, nil, nil, options)
 }
 
 // ListVisible assembles public groups and explicitly authorized exclusive groups.
 // Callers obtain exclusiveGroupIDs from trusted, current user permissions;
-// nil grants restrict the result to public groups. Active repository records
-// require active providers and requestable models before display enrichment.
+// nil grants restrict the result to public groups. disabledPublicGroupIDs
+// removes public groups the account explicitly denied; exclusive groups ignore
+// the deny list because they already require an explicit grant. Active
+// repository records require active providers and requestable models before
+// display enrichment.
 //
 // Authorization filtering precedes model resolution, attribute batching, and
 // optional observation reads. Exclusive groups precede public groups while
@@ -296,7 +299,7 @@ func (s *Marketplace) ListPublic(ctx context.Context, options MarketplaceListOpt
 // without hiding otherwise eligible groups. IncludeCapacity disables capacity
 // work when false, while probe history remains limited to visible groups.
 // @project-doc docs/interfaces/model_catalog_and_marketplace.md#marketplace_visibility
-func (s *Marketplace) ListVisible(ctx context.Context, exclusiveGroupIDs []int64, options MarketplaceListOptions) ([]ModelMarketplaceGroup, error) {
+func (s *Marketplace) ListVisible(ctx context.Context, exclusiveGroupIDs []int64, disabledPublicGroupIDs []int64, options MarketplaceListOptions) ([]ModelMarketplaceGroup, error) {
 	if s.requestable.Attributes != nil && ModelAttributesFromContext(ctx) == nil {
 		ctx = WithModelAttributes(ctx, s.requestable.Attributes)
 	}
@@ -309,6 +312,10 @@ func (s *Marketplace) ListVisible(ctx context.Context, exclusiveGroupIDs []int64
 	for _, id := range exclusiveGroupIDs {
 		allowed[id] = struct{}{}
 	}
+	denied := make(map[int64]struct{}, len(disabledPublicGroupIDs))
+	for _, id := range disabledPublicGroupIDs {
+		denied[id] = struct{}{}
+	}
 
 	providersByGroup, providersPrefetched := s.PrefetchProviders(ctx)
 	visibleGroups := make([]Group, 0, len(groups))
@@ -318,6 +325,11 @@ func (s *Marketplace) ListVisible(ctx context.Context, exclusiveGroupIDs []int64
 		_, authorized := allowed[group.ID]
 		if (group.IsExclusive && !authorized) || group.ActiveProviderCount <= 0 {
 			continue
+		}
+		if !group.IsExclusive {
+			if _, blocked := denied[group.ID]; blocked {
+				continue
+			}
 		}
 
 		var models []MarketplaceModelDef

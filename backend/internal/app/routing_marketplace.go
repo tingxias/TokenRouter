@@ -63,6 +63,20 @@ func (a marketplaceGroupAccess) AllowedGroupIDs(ctx context.Context, userID int6
 	return slices.Clone(user.AllowedGroups), nil
 }
 
+// DisabledPublicGroupIDs reads administrator-denied public groups for the
+// account. Missing or inactive accounts fail closed. Returned IDs are copied so
+// callers cannot mutate the identity repository's loaded permission slice.
+func (a marketplaceGroupAccess) DisabledPublicGroupIDs(ctx context.Context, userID int64) ([]int64, error) {
+	user, err := a.users.GetByID(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	if user == nil || !user.IsActive() {
+		return nil, apperror.Unauthorized("UNAUTHORIZED", "User not active")
+	}
+	return slices.Clone(user.DisabledPublicGroups), nil
+}
+
 // provideMarketplace binds groups, settings, requestable models, and
 // price/capacity presentation. cfg, catalogue, and attributes are required by
 // construction; the marketplace retains the supplied timezone and current

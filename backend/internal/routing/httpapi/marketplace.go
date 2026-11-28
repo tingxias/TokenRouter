@@ -31,12 +31,15 @@ type MarketplaceStatsReader interface {
 	PublicStats(context.Context) (dto.ModelMarketplaceStats, error)
 }
 
-// MarketplaceGroupAccess reads current exclusive grants for authenticated users.
+// MarketplaceGroupAccess reads current group permissions for authenticated users.
 type MarketplaceGroupAccess interface {
 	// AllowedGroupIDs returns current exclusive grants for the supplied account.
 	// A read failure must return an error rather than an empty permission set;
 	// callers must authenticate userID before invoking this method.
 	AllowedGroupIDs(context.Context, int64) ([]int64, error)
+	// DisabledPublicGroupIDs returns public groups the account explicitly
+	// denied. A read failure must return an error rather than an empty set.
+	DisabledPublicGroupIDs(context.Context, int64) ([]int64, error)
 }
 
 // MarketplaceHandler serves public and personal browsing with aggregate homepage
@@ -97,7 +100,12 @@ func (h *MarketplaceHandler) ListAvailable(c *gin.Context) {
 		httpx.ErrorFrom(c, err)
 		return
 	}
-	groups, err := h.marketplace.ListVisible(c.Request.Context(), allowed, routing.MarketplaceListOptions{IncludeCapacity: includeCapacity})
+	disabled, err := h.access.DisabledPublicGroupIDs(c.Request.Context(), subject.UserID)
+	if err != nil {
+		httpx.ErrorFrom(c, err)
+		return
+	}
+	groups, err := h.marketplace.ListVisible(c.Request.Context(), allowed, disabled, routing.MarketplaceListOptions{IncludeCapacity: includeCapacity})
 	if err != nil {
 		httpx.ErrorFrom(c, err)
 		return

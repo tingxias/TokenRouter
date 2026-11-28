@@ -40,9 +40,10 @@ type marketplacePersonalGroups struct{}
 
 // marketplaceHTTPAccess supplies mutable grants and records authenticated account reads.
 type marketplaceHTTPAccess struct {
-	allowed []int64 // current exclusive group grants
-	userID  int64   // last authenticated account identifier
-	err     error   // injected permission read failure
+	allowed  []int64 // current exclusive group grants
+	disabled []int64 // current denied public groups
+	userID   int64   // last authenticated account identifier
+	err      error   // injected permission read failure
 }
 
 // ListActive returns one fixture group with an active provider association.
@@ -121,6 +122,12 @@ func (marketplacePersonalGroups) ListActive(context.Context) ([]routing.Group, e
 func (a *marketplaceHTTPAccess) AllowedGroupIDs(_ context.Context, userID int64) ([]int64, error) {
 	a.userID = userID
 	return a.allowed, a.err
+}
+
+// DisabledPublicGroupIDs records the account before returning the configured denials.
+func (a *marketplaceHTTPAccess) DisabledPublicGroupIDs(_ context.Context, userID int64) ([]int64, error) {
+	a.userID = userID
+	return a.disabled, nil
 }
 
 // TestMarketplacePersonalAuthorization serves requests before and after grant

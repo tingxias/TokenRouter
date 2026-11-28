@@ -1131,7 +1131,7 @@ func TestMarketplaceExclusiveVisibility(t *testing.T) {
 		observations := &marketplaceLoadingObservations{}
 		prices := &marketplaceLoadingPrices{}
 		svc := routing.NewMarketplace(groups, nil, marketplaceLoadingModels{}, routing.RequestableResolver{}, prices, observations, observations, routing.MarketplaceOptions{Now: time.Now})
-		result, err := svc.ListVisible(context.Background(), []int64{1, 3, 4, 99}, routing.MarketplaceListOptions{IncludeCapacity: includeCapacity})
+		result, err := svc.ListVisible(context.Background(), []int64{1, 3, 4, 99}, nil, routing.MarketplaceListOptions{IncludeCapacity: includeCapacity})
 		require.NoError(t, err)
 		require.Len(t, result, 2)
 		require.Equal(t, int64(1), result[0].ID)
@@ -1152,7 +1152,7 @@ func TestMarketplaceExclusiveVisibility(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, public, 1)
 		require.Equal(t, int64(2), public[0].ID)
-		denied, err := svc.ListVisible(context.Background(), []int64{99}, routing.MarketplaceListOptions{})
+		denied, err := svc.ListVisible(context.Background(), []int64{99}, nil, routing.MarketplaceListOptions{})
 		require.NoError(t, err)
 		require.Equal(t, public, denied)
 	}
