@@ -55,6 +55,8 @@ jobs:
           file: ./Dockerfile
           platforms: linux/amd64
           push: true
+          provenance: false
+          sbom: false
           build-args: |
             GOPROXY=https://proxy.golang.org,direct
             GOSUMDB=sum.golang.org
