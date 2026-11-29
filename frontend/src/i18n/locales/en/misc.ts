@@ -564,6 +564,20 @@ export default {
       creationUnconfirmed:
         'Order creation is being checked. Please do not submit another order; check your order history for updates.',
     },
+    waffo: {
+      waiting: 'Complete payment at Waffo',
+      waitingHint: 'Return here after payment. This page checks the original order automatically.',
+      continue: 'Continue to Waffo',
+      checkStatus: 'Check order status',
+      creationUnconfirmed:
+        'Waffo is still confirming the original order. Keep this page open and check this order again; do not create another order or pay again.',
+      recoveryHint:
+        'TokenRouter keeps the original order available for status checks. Check this order again if needed; do not create another order or pay twice.',
+      taxHint:
+        'Waffo may add applicable tax at checkout. Review the final total before paying. TokenRouter grants the balance or plan entitlement recorded on the original order; tax is not added to that entitlement.',
+      subscriptionManualRenewal:
+        'This Waffo payment covers this plan period only. It will not renew automatically; buy the plan again when it expires.',
+    },
     methods: {
       epusdt: 'Cryptocurrency',
       easypay: 'EasyPay',
@@ -571,6 +585,7 @@ export default {
       wxpay: 'WeChat Pay',
       stripe: 'Stripe',
       airwallex: 'Airwallex',
+      waffo: 'Waffo' + ' Pancake',
       card: 'Card',
       link: 'Link',
       alipay_direct: 'Alipay (Direct)',

@@ -15,15 +15,81 @@ import type {
  * details needed when a user returns from another payment destination.
  *
  * Launch selection gives hosted Stripe URLs precedence over embedded client secrets, then
- * handles Airwallex, WeChat authorization, JSAPI, and wallet QR or redirect modes. Mobile
+ * handles Airwallex, WeChat authorization, JSAPI, and wallet QR or redirect modes. Waffo
+ * balance checkouts use the shared hosted redirect path. Mobile
  * Alipay precreate markers can override ordinary QR preferences. Recovery parsing rejects
  * malformed fields, expired timestamps, and a conflicting supplied resume token while
- * filling fields omitted by older stored snapshots.
+ * filling fields omitted by older stored snapshots. A verified Waffo popup result uses a
+ * same-origin completion message and acknowledgement so the checkout stays open while the
+ * returning result window closes only after its parent accepts the order identity.
  */
 
 // The recovery entry and alias map keep browser storage and user-visible method identities
 // consistent across checkout pages.
 export const PAYMENT_RECOVERY_STORAGE_KEY = 'payment.recovery.current'
+
+// These names define the same-origin handshake that acknowledges verified Waffo popup completion.
+export const WAFFO_PAYMENT_POPUP_COMPLETION_MESSAGE = 'TOKENROUTER_WAFFO_PAYMENT_COMPLETED'
+export const WAFFO_PAYMENT_POPUP_COMPLETION_ACK = 'TOKENROUTER_WAFFO_PAYMENT_COMPLETION_ACK'
+
+/**
+ * WaffoPaymentPopupCompletionMessage carries one verified payment identity from its result window.
+ */
+export interface WaffoPaymentPopupCompletionMessage {
+  type: typeof WAFFO_PAYMENT_POPUP_COMPLETION_MESSAGE // same-origin message discriminator
+  orderId: number // internal order identifier
+  outTradeNo: string // merchant transaction identifier
+  orderType: OrderType // purchased resource kind
+}
+
+/**
+ * parseWaffoPaymentPopupCompletionMessage validates unknown window data before checkout refreshes account state.
+ * Malformed or unsupported identities return null, preventing unrelated same-origin messages
+ * from acknowledging a different order.
+ */
+export function parseWaffoPaymentPopupCompletionMessage(
+  value: unknown,
+): WaffoPaymentPopupCompletionMessage | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+
+  const candidate = value as Record<string, unknown>
+  if (
+    candidate.type !== WAFFO_PAYMENT_POPUP_COMPLETION_MESSAGE ||
+    typeof candidate.orderId !== 'number' ||
+    !Number.isSafeInteger(candidate.orderId) ||
+    candidate.orderId <= 0 ||
+    typeof candidate.outTradeNo !== 'string' ||
+    !candidate.outTradeNo.trim() ||
+    (candidate.orderType !== 'balance' && candidate.orderType !== 'subscription')
+  ) {
+    return null
+  }
+
+  return {
+    type: WAFFO_PAYMENT_POPUP_COMPLETION_MESSAGE,
+    orderId: candidate.orderId,
+    outTradeNo: candidate.outTradeNo.trim(),
+    orderType: candidate.orderType,
+  }
+}
+
+/**
+ * matchesWaffoPaymentPopupAcknowledgement accepts only the opener's reply for the pending order.
+ * Other message types or order identities return false, leaving the verified result visible.
+ */
+export function matchesWaffoPaymentPopupAcknowledgement(
+  value: unknown,
+  expected: WaffoPaymentPopupCompletionMessage,
+): boolean {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+
+  const candidate = value as Record<string, unknown>
+  return (
+    candidate.type === WAFFO_PAYMENT_POPUP_COMPLETION_ACK &&
+    candidate.orderId === expected.orderId &&
+    candidate.outTradeNo === expected.outTradeNo
+  )
+}
 
 const VISIBLE_METHOD_ALIASES = {
   alipay: 'alipay',
@@ -33,12 +99,13 @@ const VISIBLE_METHOD_ALIASES = {
   stripe: 'stripe',
   airwallex: 'airwallex',
   epusdt: 'epusdt',
+  waffo: 'waffo',
 } as const
 
 /**
  * VisiblePaymentMethod names the built-in methods presented to checkout users.
  */
-export type VisiblePaymentMethod = 'alipay' | 'wxpay' | 'stripe' | 'airwallex' | 'epusdt'
+export type VisiblePaymentMethod = 'alipay' | 'wxpay' | 'stripe' | 'airwallex' | 'epusdt' | 'waffo'
 /**
  * StripeVisibleMethod identifies a wallet preselected inside Stripe Payment Element.
  */
@@ -385,6 +452,62 @@ export function createPaymentRecoverySnapshot(
 }
 
 /**
+ * createUnconfirmedPaymentRecoverySnapshot converts server error metadata into the waiting
+ * state for a checkout whose remote creation result is unknown. A missing or invalid local
+ * order ID returns null; payment method and mode remain provider-specific so Waffo restores as
+ * a redirect checkout while EPUSDT keeps its popup presentation.
+ *
+ * @param metadata Recovery fields returned with PAYMENT_CREATE_UNCONFIRMED.
+ * @param paymentType The visible method requested for this checkout.
+ * @param orderType The balance or subscription purchase selected by the caller.
+ * @param fallbackAmount The submitted amount used when response metadata is incomplete.
+ * @param now The optional clock value used for deterministic recovery tests.
+ */
+export function createUnconfirmedPaymentRecoverySnapshot(
+  metadata: Record<string, unknown> | undefined,
+  paymentType: string,
+  orderType: OrderType,
+  fallbackAmount: number,
+  now = Date.now(),
+): PaymentRecoverySnapshot | null {
+  const orderId = Number(metadata?.order_id)
+  const visibleMethod = normalizeVisibleMethod(paymentType) || paymentType.trim()
+  if (!Number.isSafeInteger(orderId) || orderId <= 0 || !visibleMethod) {
+    return null
+  }
+
+  const rawAmount = Number(metadata?.amount)
+  const rawPayAmount = Number(metadata?.pay_amount)
+  const amount = Number.isFinite(rawAmount) && rawAmount > 0 ? rawAmount : fallbackAmount
+  const payAmount =
+    Number.isFinite(rawPayAmount) && rawPayAmount > 0 ? rawPayAmount : fallbackAmount
+  const paymentMode =
+    String(metadata?.payment_mode || '').trim() ||
+    (visibleMethod === 'waffo' ? 'redirect' : 'popup')
+  return createPaymentRecoverySnapshot(
+    {
+      orderId,
+      amount,
+      qrCode: '',
+      expiresAt: String(metadata?.expires_at || ''),
+      paymentType: visibleMethod,
+      payUrl: '',
+      outTradeNo: String(metadata?.out_trade_no || ''),
+      clientSecret: '',
+      intentId: '',
+      currency: String(metadata?.currency || ''),
+      countryCode: '',
+      paymentEnv: '',
+      payAmount,
+      orderType,
+      paymentMode,
+      resumeToken: String(metadata?.resume_token || ''),
+    },
+    now,
+  )
+}
+
+/**
  * writePaymentRecoverySnapshot serializes one order under the recovery storage key. Callers
  * supply browser storage and handle any storage exception; writing replaces the previous
  * recovery entry for that key.
@@ -411,11 +534,13 @@ export function clearPaymentRecoverySnapshot(
 
 /**
  * readPaymentRecoverySnapshot validates stored JSON and returns usable order recovery data.
- * A missing or malformed entry, expired parseable timestamp, or conflicting nonempty resume
- * token returns null. Unparseable expiry text remains accepted because the stored entry may
- * lack a usable deadline. Optional fields introduced after the initial storage shape receive
- * empty defaults, and every order type other than subscription becomes balance so the
- * waiting page receives a supported presentation mode.
+ * A missing or malformed entry, an expired ordinary checkout, or a conflicting nonempty
+ * resume token returns null. Waffo orders remain restorable after their local deadline because
+ * the server keeps uncertain merchant orders available for later query or callback recovery.
+ * Unparseable expiry text remains accepted because the stored entry may lack a usable deadline.
+ * Optional fields introduced after the initial storage shape receive empty defaults, and every
+ * order type other than subscription becomes balance so the waiting page receives a supported
+ * presentation mode.
  */
 export function readPaymentRecoverySnapshot(
   raw: string | null | undefined,
@@ -454,7 +579,7 @@ export function readPaymentRecoverySnapshot(
 
     const now = options.now ?? Date.now()
     const expiresAt = Date.parse(parsed.expiresAt)
-    if (Number.isFinite(expiresAt) && expiresAt <= now) {
+    if (parsed.paymentType !== 'waffo' && Number.isFinite(expiresAt) && expiresAt <= now) {
       return null
     }
     if (options.resumeToken && parsed.resumeToken !== options.resumeToken) {

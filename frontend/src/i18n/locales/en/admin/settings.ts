@@ -1045,6 +1045,7 @@ export default {
       providerStripe: 'Stripe',
       providerAirwallex: 'Airwallex',
       providerEPUSDT: 'EPUSDT / GMPay (EPay protocol)',
+      providerWaffo: 'Waffo' + ' Pancake',
       field_epusdtApiBaseHint:
         'Enter the EPUSDT HTTPS base URL, such as https://pay.example.com. Uses the EPay submit.php flow with MD5 signatures and the merchant API key secret.',
       typeDisabled: 'type disabled',
@@ -1095,6 +1096,13 @@ export default {
       field_countryCode: 'Country/region code',
       field_currency: 'Payment currency',
       field_accountId: 'Airwallex Account ID',
+      field_merchantId: 'Waffo Merchant ID',
+      field_storeId: 'Waffo Store ID',
+      field_productId: 'One-time Product ID',
+      field_environment: 'Waffo Environment',
+      field_taxCategory: 'Tax Category',
+      field_waffoConfigHint:
+        'Enter a Waffo merchant signing key, an STO_ Store ID, and one PROD_ one-time Product ID. TokenRouter passes each recharge or plan order amount dynamically, so you do not need a separate product for each amount. Plans do not renew automatically. Keep the merchant environment, product, currency, and tax category consistent with Waffo.',
       field_airwallexApiBaseHint:
         'Must match the API key environment: use https://api-demo.airwallex.com/api/v1 for sandbox/demo keys, and https://api.airwallex.com/api/v1 for production keys. Mixed environments return credentials_invalid / Access Denied.',
       field_paymentCurrencyHint:
@@ -1120,6 +1128,8 @@ export default {
         'Set this Webhook endpoint API version to match the integrated Stripe SDK. Recommended: {version}. A mismatch can cause webhook parsing errors.',
       airwallexWebhookHint:
         'Configure the following URL as a Webhook endpoint in Airwallex. Select at least Payment Intent -> Succeeded (payment_intent.succeeded), preferably also Payment Intent -> Cancelled (payment_intent.cancelled). Use the account default or latest stable API version.',
+      waffoWebhookHint:
+        'Configure this HTTPS URL in the Waffo webhook settings for the selected Store and subscribe to order.completed. The server verifies callbacks with Waffo public keys. Balance and TokenRouter plan purchases are one-time payments; plans do not renew automatically.',
       airwallexGuideSummary:
         'When creating an Airwallex scoped API key, select Read and Write for Payment Acceptance under account-level permissions.',
       airwallexGuideNote:

@@ -10,7 +10,8 @@ import (
 // routes.go registers buyer, public recovery, webhook, and administrative
 // payment endpoints with their supplied guards.
 // Payment routes expose authenticated buyer operations, anonymous recovery and
-// provider callbacks under separate groups. RegisterRoutes applies the
+// provider callbacks under separate groups, including Waffo signed callbacks.
+// RegisterRoutes applies the
 // supplied buyer and administrator guard sequences, while public recovery
 // reads and webhook signature verification are handled by their endpoints;
 // payment OAuth is attached separately to the identity route group.
@@ -118,6 +119,7 @@ func RegisterRoutes(
 		webhook.POST("/wxpay", webhookHandler.WxpayNotify)
 		webhook.POST("/stripe", webhookHandler.StripeWebhook)
 		webhook.POST("/airwallex", webhookHandler.AirwallexWebhook)
+		webhook.POST("/waffo", webhookHandler.WaffoWebhook)
 	}
 
 	adminGroup := v1.Group("/admin/payment")

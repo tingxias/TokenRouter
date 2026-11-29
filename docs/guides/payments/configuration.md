@@ -24,6 +24,7 @@ TokenRouter 内置支付系统，支持用户自助充值、购买套餐和发�
 | Stripe | 银行卡、支付宝、微信支付、Link 等 | 国际支付，支持多币种 |
 | EPUSDT / GMPay（EPay 协议） | 加密货币 | 通过独立部署的 epusdt 收银台选择币种和网络，支持 CNY / USD 计价 |
 | Airwallex（空中云汇） | Airwallex 托管收银台支持的支付方式 | 国际支付，支持测试和生产 API、多币种和可选的平台提供商 |
+| Waffo | Waffo 托管收银台 | 通过一次性商品进行余额充值或购买一个 TokenRouter 套餐周期；支持测试或生产商户环境 |
 
 支付宝官方、微信官方和易支付可以同时作为后台的服务商实例存在，但前台只展示"支付宝"和"微信支付"两个按钮。管理员需要为每个按钮选择一个支付来源：官方或易支付。官方渠道直接对接 API，资金直接进入商户账户，手续费较低；易支付通过第三方平台聚合，接入门槛较低。
 
@@ -165,6 +166,22 @@ TokenRouter 内置支付系统，支持用户自助充值、购买套餐和发�
 | 币种 | 三位的支付币种代码，例如 `CNY`、`USD` | 是 |
 | Provider ID | 平台提供商或被授权提供商的 ID | 否 |
 
+### Waffo
+
+Waffo 通过托管收银台和一次性商品处理余额充值或 TokenRouter 套餐购买。每个支付服务商配置一个可复用的一次性 Product 即可；每笔结账的实际金额由 TokenRouter 按充值或套餐订单动态传入，无需按金额分别创建 Product。套餐订单只支付当前周期，Waffo 不负责自动续费，用户到期后需手动购买下一期。该渠道不开放用户退款或管理员退款。请先在 Waffo 创建 Store、发布一次性 Product，并准备对应环境的 Merchant API 签名凭据。
+
+| 参数 | 说明 | 必填 |
+| --- | --- | --- |
+| Merchant ID | Waffo 商户 ID，使用 `MER_` 标识 | 是 |
+| Private Key | Merchant API RSA 私钥 PEM；管理后台不会回显已保存的私钥 | 是 |
+| Store ID | Waffo Store 标识，使用 `STO_` 标识 | 是 |
+| Product ID | Waffo 一次性 Product 标识，使用 `PROD_` 标识；同一服务商可复用于不同订单金额 | 是 |
+| 币种 | `CNY`、`EUR`、`GBP`、`HKD`、`JPY` 或 `USD`，作为本地订单实付币种 | 是 |
+| 环境 | `test` 或 `prod`，必须和商户 API Key 所属环境一致 | 是 |
+| 税务类别 | Waffo 一次性商品价格快照使用的税务类别 | 是 |
+
+TokenRouter 将本地商户订单号作为 Waffo 外部订单标识，按订单生成稳定幂等键。Waffo 收银台可能根据适用税务规则显示高于税前小计的含税总额；付款前请确认最终金额，本地按原订单发放余额或套餐权益，税额不计入权益。已创建但响应丢失时，系统保留原待支付订单，通过商户查单和签名回调恢复；不要重新创建订单或再次付款。用户可在原订单等待状态中查看进度。
+
 ### EPUSDT / GMPay（EPay 协议）
 
 本接入使用 [EPay（易支付）兼容协议](https://epusdt.com/zh/guide/integration/epay.html)，签名算法为 MD5。EPUSDT / GMPay 需提供 `/payments/epay/v1/order/create-transaction/submit.php` 及收银台状态接口。先在 epusdt 后台配置收款钱包、对应链和节点，并准备商户 API Key 的 PID 与密钥。在 TokenRouter 支付设置中启用加密货币渠道，添加 EPUSDT / GMPay（EPay 协议）实例。
@@ -193,6 +210,7 @@ TokenRouter 内置支付系统，支持用户自助充值、购买套餐和发�
 - 每个实例可以单独开启或关闭退款。
 - 每个实例可以选择自己支持的部分支付方式。
 - 可以拖拽调整实例的顺序。
+- Waffo 实例固定为跳转收银台，支持余额和套餐单次付款，且退款不可用。
 
 ### 实例限额
 
@@ -220,6 +238,7 @@ TokenRouter 内置支付系统，支持用户自助充值、购买套餐和发�
 | Stripe | `https://your-domain.com/api/v1/payment/webhook/stripe` |
 | EPUSDT / GMPay（EPay 协议） | `https://your-domain.com/api/v1/payment/webhook/epusdt` |
 | Airwallex | `https://your-domain.com/api/v1/payment/webhook/airwallex` |
+| Waffo | `https://your-domain.com/api/v1/payment/webhook/waffo` |
 
 把 `your-domain.com` 换成实际的域名。EasyPay、支付宝和微信的回调地址，在添加服务商时自动填入，不需要手动配置。
 
@@ -237,6 +256,13 @@ TokenRouter 内置支付系统，支持用户自助充值、购买套餐和发�
 2. 订阅支付成功和支付失败相关的事件。
 3. 把 Webhook 签名密钥填进对应的 TokenRouter 服务商实例。
 4. 先用 Demo API 和测试凭据完成下单、回调和补单的验证，再切换到生产 API。
+
+### Waffo 回调设置
+
+1. 在对应 Store 的 Webhook 设置中添加上表里的 HTTPS 地址。
+2. 订阅 `order.completed` 事件。
+3. 确认 Webhook 使用的 test/prod 环境与 TokenRouter 实例配置一致。
+4. 系统验签后会通过同一 Merchant API 按本地商户订单号查单，再确认 Store、商品、币种、税务类别和成功支付身份。
 
 ### 注意事项
 
@@ -262,7 +288,8 @@ TokenRouter 内置支付系统，支持用户自助充值、购买套餐和发�
   ├─ 支付宝官方  → 桌面扫码单（当面付优先，电脑网站支付回退）/ 移动端 WAP 或当面付唤起 + 动态二维码备用页
   ├─ 微信官方    → 桌面 Native 扫码 / 非微信 H5 / 微信内 JSAPI
   ├─ Stripe     → Payment Element（银行卡/支付宝/微信等）
-  └─ Airwallex  → 托管收银台
+  ├─ Airwallex  → 托管收银台
+  └─ Waffo      → 托管收银台（余额或套餐单次付款）
        │
        ▼
   支付回调验签 → 订单 PAID
@@ -294,6 +321,7 @@ TokenRouter 内置支付系统，支持用户自助充值、购买套餐和发�
 
 - 订单超时后，后台任务先查询上游的支付状态，再标记过期。
 - 用户实际已经支付、只是回调延迟时，系统会通过查单补单。
+- Waffo 下单结果不确定时，系统保留原订单并按本地商户订单号查单；不要重复下单或重复付款。
 - 后台任务每 60 秒检查一次超时。
 
 ## 核实未完成的退款

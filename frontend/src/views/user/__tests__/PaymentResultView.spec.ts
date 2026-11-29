@@ -53,7 +53,11 @@ vi.mock('@/api/payment', () => ({
 }))
 
 import PaymentResultView from '../PaymentResultView.vue'
-import { PAYMENT_RECOVERY_STORAGE_KEY } from '@/utils/payment/paymentFlow'
+import {
+  PAYMENT_RECOVERY_STORAGE_KEY,
+  WAFFO_PAYMENT_POPUP_COMPLETION_ACK,
+  WAFFO_PAYMENT_POPUP_COMPLETION_MESSAGE,
+} from '@/utils/payment/paymentFlow'
 import { formatPaymentAmount } from '@/utils/payment/currency'
 
 /**
@@ -151,6 +155,10 @@ const recoverySnapshotFactory = (resumeToken: string) => ({
 describe('PaymentResultView', () => {
   beforeEach(() => {
     routeState.query = {}
+    Object.defineProperty(window, 'opener', {
+      configurable: true,
+      value: null,
+    })
     routerPush.mockReset()
     pollOrderStatus.mockReset()
     verifyOrder.mockReset()
@@ -198,6 +206,82 @@ describe('PaymentResultView', () => {
 
   afterEach(() => {
     vi.useRealTimers()
+    vi.restoreAllMocks()
+  })
+
+  // A Waffo result popup can close only after its opener accepts the server-resolved order.
+  // Direct result pages and unrelated acknowledgements must leave the payment details visible.
+  it('closes a Waffo popup after its opener acknowledges the resolved order', async () => {
+    const parentPostMessage = vi.fn()
+    const opener = { closed: false, postMessage: parentPostMessage }
+    Object.defineProperty(window, 'opener', {
+      configurable: true,
+      value: opener,
+    })
+    const closeWindow = vi.spyOn(window, 'close').mockImplementation(() => {})
+    routeState.query = { order_id: '42', out_trade_no: 'tr_waffo_42' }
+    pollOrderStatus.mockResolvedValue({
+      ...orderFactory('COMPLETED'),
+      payment_type: 'waffo',
+      out_trade_no: 'tr_waffo_42',
+    })
+
+    const wrapper = mount(PaymentResultView, {
+      global: {
+        stubs: {
+          OrderStatusBadge: true,
+        },
+      },
+    })
+    await flushPromises()
+
+    expect(parentPostMessage).toHaveBeenCalledWith(
+      {
+        type: WAFFO_PAYMENT_POPUP_COMPLETION_MESSAGE,
+        orderId: 42,
+        outTradeNo: 'tr_waffo_42',
+        orderType: 'balance',
+      },
+      window.location.origin,
+    )
+    window.dispatchEvent(
+      new MessageEvent('message', {
+        origin: window.location.origin,
+        data: {
+          type: WAFFO_PAYMENT_POPUP_COMPLETION_ACK,
+          orderId: 42,
+          outTradeNo: 'tr_waffo_42',
+        },
+      }),
+    )
+
+    expect(closeWindow).toHaveBeenCalledOnce()
+    wrapper.unmount()
+  })
+
+  // A Waffo order opened without a same-origin checkout page still needs a usable result view.
+  // Successful server status alone must not close an ordinary browser tab.
+  it('keeps a standalone Waffo result page open after payment succeeds', async () => {
+    const closeWindow = vi.spyOn(window, 'close').mockImplementation(() => {})
+    routeState.query = { order_id: '42', out_trade_no: 'tr_waffo_42' }
+    pollOrderStatus.mockResolvedValue({
+      ...orderFactory('COMPLETED'),
+      payment_type: 'waffo',
+      out_trade_no: 'tr_waffo_42',
+    })
+
+    const wrapper = mount(PaymentResultView, {
+      global: {
+        stubs: {
+          OrderStatusBadge: true,
+        },
+      },
+    })
+    await flushPromises()
+
+    expect(closeWindow).not.toHaveBeenCalled()
+    expect(wrapper.text()).toContain('payment.result.backToRecharge')
+    wrapper.unmount()
   })
 
   // A matching recovery entry identifies an order that is still pending. The result view must

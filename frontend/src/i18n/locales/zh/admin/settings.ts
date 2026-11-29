@@ -977,6 +977,7 @@ export default {
       providerStripe: 'Stripe',
       providerAirwallex: 'Airwallex',
       providerEPUSDT: 'EPUSDT / GMPay（EPay 协议）',
+      providerWaffo: 'Waffo' + ' Pancake',
       field_epusdtApiBaseHint:
         '填写 EPUSDT HTTPS 基础地址，例如 https://pay.example.com。使用 EPay submit.php 跳转协议和 MD5 签名，密钥填写商户 API Key 的 secret。',
       typeDisabled: '类型已禁用',
@@ -1025,6 +1026,13 @@ export default {
       field_countryCode: '国家/地区代码',
       field_currency: '支付币种',
       field_accountId: 'Airwallex 账户 ID',
+      field_merchantId: 'Waffo 商户 ID',
+      field_storeId: 'Waffo Store ID',
+      field_productId: '一次性商品 ID',
+      field_environment: 'Waffo 环境',
+      field_taxCategory: '税务类别',
+      field_waffoConfigHint:
+        '填写 Waffo 商户签名私钥、STO_ 开头的 Store ID，以及一个 PROD_ 开头的一次性 Product ID。每笔充值或套餐订单的实际金额由 TokenRouter 按订单动态传入，无需按金额分别创建商品。套餐不会自动续费；商户环境、商品、币种和税务类别须与 Waffo 保持一致。',
       field_airwallexApiBaseHint:
         '必须和 API Key 所属环境一致：沙箱/测试密钥使用 https://api-demo.airwallex.com/api/v1，生产密钥使用 https://api.airwallex.com/api/v1。环境混用会返回 credentials_invalid / Access Denied。',
       field_paymentCurrencyHint:
@@ -1050,6 +1058,8 @@ export default {
         'Webhook 端点的 API 版本请与当前集成的 Stripe SDK 对齐，建议选择 {version}；版本不一致可能导致回调事件解析失败。',
       airwallexWebhookHint:
         '请在 Airwallex 后台将以下地址配置为 Webhook 端点；事件至少选择 Payment Intent -> Succeeded（payment_intent.succeeded），建议同时选择 Payment Intent -> Cancelled（payment_intent.cancelled）；API version 选择账户默认或最新稳定版本。',
+      waffoWebhookHint:
+        '请在 Waffo 对应 Store 的 Webhook 设置中配置此 HTTPS 地址，并订阅 order.completed。回调由系统使用 Waffo 公钥验签；余额充值和 TokenRouter 套餐都按单次付款处理，不会自动续费。',
       airwallexGuideSummary:
         '创建 Airwallex Scoped API 密钥时，建议只在账户级权限中为 Payment Acceptance 勾选读取和写入。',
       airwallexGuideNote:

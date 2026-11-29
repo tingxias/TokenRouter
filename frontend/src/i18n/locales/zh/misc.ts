@@ -549,6 +549,19 @@ export default {
       expiredHint: '如果已经转账，请保留订单号与交易哈希，联系客服核实。',
       creationUnconfirmed: '订单创建结果正在核实，请勿重复下单。可稍后在订单记录中查看进度。',
     },
+    waffo: {
+      waiting: '请在 Waffo 收银台完成付款',
+      waitingHint: '付款后返回此页，系统会自动查询原订单。',
+      continue: '继续前往 Waffo',
+      checkStatus: '查询订单状态',
+      creationUnconfirmed:
+        'Waffo 正在核实原订单。可保持此页并再次查询原订单；不要重新下单或再次付款。',
+      recoveryHint: '系统会保留原订单供查单恢复。需要时可再次查询；请勿重新下单或重复付款。',
+      taxHint:
+        'Waffo 收银台可能会按适用规则另计税额；付款前请确认最终金额。TokenRouter 按原订单发放余额或套餐权益，税额不计入权益。',
+      subscriptionManualRenewal:
+        '这笔 Waffo 付款只购买当前套餐周期，不会自动续费；到期后需要再次手动购买。',
+    },
     methods: {
       epusdt: '加密货币',
       easypay: '易支付',
@@ -556,6 +569,7 @@ export default {
       wxpay: '微信支付',
       stripe: 'Stripe',
       airwallex: 'Airwallex',
+      waffo: 'Waffo' + ' Pancake',
       card: '银行卡',
       link: 'Link',
       alipay_direct: '支付宝（直连）',

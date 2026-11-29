@@ -454,7 +454,7 @@ func (s *OrderLifecycle) RequeryPaidOrderOnce(ctx context.Context, prov Provider
 // identity prefers the usable adapter key before snapshot, column and method
 // text.
 //
-// Alipay/EasyPay/WeChat use the merchant OutTradeNo. Stripe prefers a cs_
+// Alipay/EasyPay/WeChat/Waffo use the merchant OutTradeNo. Stripe prefers a cs_
 // hosted session, then stored invoice ID, then another trade reference and
 // finally merchant number. Other adapters prefer stored trade before merchant
 // number. This precedence keeps query resources distinct from the order's
@@ -486,7 +486,7 @@ func PaymentOrderQueryReference(order *Order, prov Provider) string {
 	// session/invoice/intent precedence preserves its hosted progress identity
 	// across queries.
 	switch GetBasePaymentType(providerKey) {
-	case TypeAlipay, TypeEasyPay, TypeWxpay:
+	case TypeAlipay, TypeEasyPay, TypeWxpay, TypeWaffo:
 		return strings.TrimSpace(order.OutTradeNo)
 	case TypeStripe:
 		if tradeNo := strings.TrimSpace(order.PaymentTradeNo); strings.HasPrefix(tradeNo, "cs_") {

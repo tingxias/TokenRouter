@@ -267,6 +267,12 @@
                     :selected="selectedMethod"
                     @select="selectedMethod = $event"
                   />
+                  <p
+                    v-if="isSubscriptionCheckout && selectedMethod === 'waffo'"
+                    class="mt-3 text-xs leading-6 text-gray-500 dark:text-dark-300"
+                  >
+                    {{ t('payment.waffo.subscriptionManualRenewal') }}
+                  </p>
                   <div
                     v-if="isEPUSDTSelected"
                     class="mt-4 rounded-control border border-gray-200 bg-gray-50 p-4 dark:border-dark-600 dark:bg-dark-950"
@@ -1138,10 +1144,11 @@ const subscriptionFeeBreakdown = computed(() => {
 })
 const subTotalAmount = computed(() => subscriptionFeeBreakdown.value.payAmount)
 
+// canSubmitSubscription checks the converted payable total against the selected method limits.
 const canSubmitSubscription = computed(
   () =>
     selectedPlan.value !== null &&
-    amountFitsMethod(selectedPlan.value.price, selectedMethod.value) &&
+    amountFitsMethod(subTotalAmount.value, selectedMethod.value) &&
     selectedLimit.value?.available !== false &&
     (!isStripeSelected.value ||
       (billingInfo.name.trim() !== '' && billingInfo.email.trim() !== '')),
@@ -1154,6 +1161,22 @@ const isSubscriptionCheckout = computed(
 )
 const checkoutMethodOptions = computed(() =>
   isSubscriptionCheckout.value ? subMethodOptions.value : methodOptions.value,
+)
+watch(
+  () =>
+    [
+      isSubscriptionCheckout.value,
+      checkoutMethodOptions.value.map((option) => option.type),
+    ] as const,
+  ([subscriptionCheckout, availableTypes]) => {
+    if (
+      subscriptionCheckout &&
+      selectedMethod.value &&
+      !availableTypes.includes(selectedMethod.value)
+    ) {
+      selectedMethod.value = availableTypes[0] || ''
+    }
+  },
 )
 const checkoutFeeBreakdown = computed(() =>
   isSubscriptionCheckout.value ? subscriptionFeeBreakdown.value : rechargeFeeBreakdown.value,

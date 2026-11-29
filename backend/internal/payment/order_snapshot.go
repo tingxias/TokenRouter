@@ -23,7 +23,9 @@ import (
 // Currency lookup normalizes the recorded currency when possible and
 // uses the compatibility default when the snapshot cannot supply one.
 // Subscription face amounts retain their plan currency separately from the
-// channel currency used for collected money and payment fees.
+// channel currency used for collected money and payment fees. Waffo one-time
+// orders also retain store, product, environment and tax identity so later
+// signed events and merchant queries can be checked without storing secrets.
 
 // OrderProviderSnapshot retains typed checkout merchant, channel, and currency
 // attributes.
@@ -35,6 +37,10 @@ type OrderProviderSnapshot struct {
 	MerchantAppID      string // recorded merchant application
 	MerchantID         string // recorded merchant identity
 	Currency           string // recorded currency text
+	WaffoStoreID       string // recorded Waffo store identity
+	WaffoProductID     string // recorded Waffo one-time product
+	WaffoEnvironment   string // recorded Waffo mode
+	WaffoTaxCategory   string // recorded Waffo tax classification
 }
 
 // PsOrderProviderSnapshot returns a new typed view of the order's
@@ -60,6 +66,10 @@ func PsOrderProviderSnapshot(order *Order) *OrderProviderSnapshot {
 		MerchantAppID:      PsSnapshotStringValue(order.ProviderSnapshot["merchant_app_id"]),
 		MerchantID:         PsSnapshotStringValue(order.ProviderSnapshot["merchant_id"]),
 		Currency:           PsSnapshotStringValue(order.ProviderSnapshot["currency"]),
+		WaffoStoreID:       PsSnapshotStringValue(order.ProviderSnapshot["waffo_store_id"]),
+		WaffoProductID:     PsSnapshotStringValue(order.ProviderSnapshot["waffo_product_id"]),
+		WaffoEnvironment:   PsSnapshotStringValue(order.ProviderSnapshot["waffo_environment"]),
+		WaffoTaxCategory:   PsSnapshotStringValue(order.ProviderSnapshot["waffo_tax_category"]),
 	}
 	if snapshot.SchemaVersion == 0 &&
 		snapshot.ProviderInstanceID == "" &&
@@ -67,7 +77,11 @@ func PsOrderProviderSnapshot(order *Order) *OrderProviderSnapshot {
 		snapshot.PaymentMode == "" &&
 		snapshot.MerchantAppID == "" &&
 		snapshot.MerchantID == "" &&
-		snapshot.Currency == "" {
+		snapshot.Currency == "" &&
+		snapshot.WaffoStoreID == "" &&
+		snapshot.WaffoProductID == "" &&
+		snapshot.WaffoEnvironment == "" &&
+		snapshot.WaffoTaxCategory == "" {
 		return nil
 	}
 	return snapshot
@@ -122,8 +136,10 @@ func PsSnapshotIntValue(value any) int {
 //
 // Recorded attributes generally compare trimmed text case-insensitively.
 // EPUSDT requires an exact nonempty PID and compares fiat currency
-// case-insensitively. The checked fields depend on the provider, and supplied
-// WeChat or Airwallex success-status metadata is checked when present.
+// case-insensitively. Waffo checks its store, product, environment, currency,
+// tax category and configured instance identity. The checked fields depend on
+// the provider, and supplied WeChat or Airwallex success-status metadata is
+// checked when present.
 // Callers separately establish notification
 // signatures, provider binding, and paid-amount validity before applying
 // any payment transition.
@@ -185,6 +201,28 @@ func ValidateProviderSnapshotMetadata(order *Order, providerKey string, metadata
 		}
 		if metadata["currency"] == "" || !strings.EqualFold(metadata["currency"], snapshot.Currency) {
 			return fmt.Errorf("epusdt fiat currency does not match the order")
+		}
+	case TypeWaffo:
+		for _, field := range []struct {
+			name     string
+			expected string
+			equals   bool
+		}{
+			{name: "store_id", expected: snapshot.WaffoStoreID},
+			{name: "merchant_id", expected: snapshot.MerchantID},
+			{name: "product_id", expected: snapshot.WaffoProductID},
+			{name: "environment", expected: snapshot.WaffoEnvironment},
+			{name: "currency", expected: snapshot.Currency, equals: true},
+			{name: "tax_category", expected: snapshot.WaffoTaxCategory, equals: true},
+			{name: "provider_instance_id", expected: snapshot.ProviderInstanceID},
+		} {
+			actual := strings.TrimSpace(metadata[field.name])
+			if field.expected == "" || actual == "" {
+				return fmt.Errorf("waffo notification missing %s binding", field.name)
+			}
+			if field.equals && !strings.EqualFold(actual, field.expected) || !field.equals && actual != field.expected {
+				return fmt.Errorf("waffo %s does not match the order", field.name)
+			}
 		}
 	case TypeEasyPay:
 		if expected := strings.TrimSpace(snapshot.MerchantID); expected != "" {

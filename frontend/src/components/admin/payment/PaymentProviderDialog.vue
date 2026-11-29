@@ -39,7 +39,7 @@
           @toggle="form.enabled = !form.enabled"
         />
         <ToggleSwitch
-          v-if="form.provider_key !== 'epusdt'"
+          v-if="form.provider_key !== 'epusdt' && form.provider_key !== 'waffo'"
           :label="t('admin.settings.payment.refundEnabled')"
           :checked="form.refund_enabled"
           @toggle="
@@ -48,7 +48,7 @@
           "
         />
         <ToggleSwitch
-          v-if="form.refund_enabled"
+          v-if="form.refund_enabled && form.provider_key !== 'waffo'"
           :label="t('admin.settings.payment.allowUserRefund')"
           :checked="form.allow_user_refund"
           @toggle="form.allow_user_refund = !form.allow_user_refund"
@@ -503,17 +503,19 @@ import {
 // the switch replaces its persisted value during partial configuration merging.
 //
 // Callback URLs are split into independently editable origins and fixed provider paths,
-// then recombined for submission. EasyPay custom methods keep their identifiers and
+// then recombined for submission. Dashboard-configured Stripe, Airwallex and Waffo
+// endpoints are shown as copyable hints. EasyPay custom methods keep their identifiers and
 // localization while their codes are normalized and synchronized with supported_types.
 // Loading another provider clears the previous configuration and limits before hydrating
 // the new draft. The parent owns persistence and closes the dialog after handling emitted
 // requests.
 
 // defaultPaymentMode returns the initial mode for the selected provider key. EasyPay
-// starts with QR checkout, GMPay uses hosted checkout, and other providers use the
+// starts with QR checkout, GMPay uses popup, Waffo uses redirect, and other providers use the
 // empty mode interpreted by their own checkout implementation.
 function defaultPaymentMode(providerKey: string): string {
   if (providerKey === 'epusdt') return PAYMENT_MODE_POPUP
+  if (providerKey === 'waffo') return PAYMENT_MODE_REDIRECT
   if (providerKey === 'easypay') return PAYMENT_MODE_QRCODE
   return ''
 }
@@ -526,9 +528,10 @@ function providerSupportsPaymentMode(providerKey: string): boolean {
 
 // isValidPaymentMode checks a stored mode against the selected provider's supported
 // choices. Empty mode is accepted for Alipay and providers without mode controls, while
-// EasyPay requires a named mode, while GMPay always uses hosted popup mode.
+// EasyPay requires a named mode, GMPay uses popup, and Waffo uses redirect mode.
 function isValidPaymentMode(providerKey: string, mode: string): boolean {
   if (providerKey === 'epusdt') return mode === PAYMENT_MODE_POPUP
+  if (providerKey === 'waffo') return mode === PAYMENT_MODE_REDIRECT
   if (providerKey === 'easypay') {
     return mode === PAYMENT_MODE_QRCODE || mode === PAYMENT_MODE_POPUP
   }
@@ -646,6 +649,7 @@ const defaultBaseUrl = typeof window !== 'undefined' ? window.location.origin : 
 const providerWebhookHintMap: Record<string, string> = {
   stripe: 'admin.settings.payment.stripeWebhookHint',
   airwallex: 'admin.settings.payment.airwallexWebhookHint',
+  waffo: 'admin.settings.payment.waffoWebhookHint',
 }
 
 // providerWebhookUrl displays a current-origin webhook URL only for providers with an
@@ -969,9 +973,11 @@ function handleSave() {
     payment_mode:
       form.provider_key === 'epusdt'
         ? PAYMENT_MODE_POPUP
-        : supportsPaymentMode.value
-          ? form.payment_mode
-          : '',
+        : form.provider_key === 'waffo'
+          ? PAYMENT_MODE_REDIRECT
+          : supportsPaymentMode.value
+            ? form.payment_mode
+            : '',
     refund_enabled: form.refund_enabled,
     allow_user_refund: form.refund_enabled ? form.allow_user_refund : false,
     config: filteredConfig,

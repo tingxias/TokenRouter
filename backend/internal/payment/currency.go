@@ -208,12 +208,12 @@ func FenToYuan(fen int64) float64 {
 }
 
 // ProviderConfigCurrency reads the configured currency for the trimmed
-// Stripe, Airwallex or EPUSDT provider key. Other keys use CNY; empty or invalid
-// configuration also selects CNY, allowing order snapshots and payment
-// formatting to use the compatibility default.
+// Stripe, Airwallex, EPUSDT or Waffo provider key. Other keys use CNY; empty
+// or invalid configuration also selects CNY, allowing order snapshots and
+// payment formatting to use the compatibility default.
 func ProviderConfigCurrency(providerKey string, cfg map[string]string) string {
 	switch strings.TrimSpace(providerKey) {
-	case TypeStripe, TypeAirwallex, TypeEPUSDT:
+	case TypeStripe, TypeAirwallex, TypeEPUSDT, TypeWaffo:
 		currency, err := NormalizePaymentCurrency(cfg["currency"])
 		if err == nil {
 			return currency

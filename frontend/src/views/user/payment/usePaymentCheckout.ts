@@ -1,4 +1,4 @@
-import { computed, ref, type Ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, type Ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
@@ -19,11 +19,16 @@ import {
   PAYMENT_RECOVERY_STORAGE_KEY,
   buildCreateOrderPayload,
   clearPaymentRecoverySnapshot,
+  createUnconfirmedPaymentRecoverySnapshot,
   decidePaymentLaunch,
   getVisibleMethods,
   normalizeVisibleMethod,
+  parseWaffoPaymentPopupCompletionMessage,
   readPaymentRecoverySnapshot,
+  WAFFO_PAYMENT_POPUP_COMPLETION_ACK,
+  WAFFO_PAYMENT_POPUP_COMPLETION_MESSAGE,
   type PaymentRecoverySnapshot,
+  type WaffoPaymentPopupCompletionMessage,
   writePaymentRecoverySnapshot,
 } from '@/utils/payment/paymentFlow'
 import { buildPaymentErrorToastMessage, describePaymentScenarioError } from './paymentUx'
@@ -44,8 +49,10 @@ import {
  * carries selection in its return URL, and its resume query is removed before
  * another create request. Mobile gateway failures can create a desktop QR order;
  * only a QR reply becomes the displayed recovery state for that attempt.
- * Unconfirmed GMPay creation keeps the committed order in the waiting panel
- * with no cashier link until its signed callback resolves payment.
+ * Unconfirmed EPUSDT and Waffo creation keep the committed order in the waiting
+ * panel with no cashier link until query or a signed callback resolves payment.
+ * A verified Waffo popup completion refreshes the purchase stores and acknowledges
+ * the result window without navigating the still-open purchase page.
  */
 
 /** CheckoutInputs supplies reactive selection and billing data owned by the page. */
@@ -212,6 +219,56 @@ export function usePaymentCheckout(inputs: CheckoutInputs) {
   // The waiting snapshot belongs to this checkout instance and is replaced as one value when a launch is accepted or reset.
   const paymentState = ref<PaymentRecoverySnapshot>(emptyPaymentState())
 
+  // Retain the last Waffo order after reset so its returning popup can still receive acknowledgement.
+  let lastCompletedWaffoPopupOrder: WaffoPaymentPopupCompletionMessage | null = null
+
+  /**
+   * handleWaffoPaymentPopupCompletion accepts a same-origin completion for the active or most
+   * recently settled Waffo order. The result popup and parent status poll can observe success in
+   * either order, so retaining the last identity lets both paths complete one handshake. A
+   * matching message refreshes account data and acknowledges its result window; unrelated events
+   * are ignored.
+   */
+  function handleWaffoPaymentPopupCompletion(event: MessageEvent<unknown>): void {
+    if (event.origin !== window.location.origin) return
+
+    const message = parseWaffoPaymentPopupCompletionMessage(event.data)
+    if (!message) return
+
+    const activeOrder = paymentState.value
+    const matchesActiveOrder =
+      activeOrder.paymentType === 'waffo' &&
+      activeOrder.orderId === message.orderId &&
+      activeOrder.outTradeNo === message.outTradeNo &&
+      activeOrder.orderType === message.orderType
+    const matchesLastCompletedOrder =
+      lastCompletedWaffoPopupOrder?.orderId === message.orderId &&
+      lastCompletedWaffoPopupOrder.outTradeNo === message.outTradeNo &&
+      lastCompletedWaffoPopupOrder.orderType === message.orderType
+    if (!matchesActiveOrder && !matchesLastCompletedOrder) return
+
+    lastCompletedWaffoPopupOrder = message
+    authStore.refreshUser().catch(() => {})
+    if (message.orderType === 'subscription') {
+      subscriptionStore.fetchActiveSubscriptions(true).catch(() => {})
+    }
+
+    const resultWindow = event.source as WindowProxy | null
+    resultWindow?.postMessage(
+      {
+        type: WAFFO_PAYMENT_POPUP_COMPLETION_ACK,
+        orderId: message.orderId,
+        outTradeNo: message.outTradeNo,
+      },
+      window.location.origin,
+    )
+  }
+
+  // The mounted purchase page owns the listener that confirms its checkout before a result popup closes.
+  onMounted(() => window.addEventListener('message', handleWaffoPaymentPopupCompletion))
+  // Remove the listener with the purchase page so stale checkouts cannot refresh account data.
+  onUnmounted(() => window.removeEventListener('message', handleWaffoPaymentPopupCompletion))
+
   /**
    * persistRecoverySnapshot writes an identified order to browser local storage. Server-side
    * execution and the empty selection state are skipped; storage failures propagate to the
@@ -339,15 +396,32 @@ export function usePaymentCheckout(inputs: CheckoutInputs) {
 
   /**
    * onPaymentSuccess copies the completed order before clearing recovery and refreshing
-   * the account. The copy retains the result destination even if subsequent page state
-   * changes while navigation is pending. Subscription purchases request their active-
-   * subscription refresh independently, and a rejected refresh leaves that store
-   * unchanged. Recovery removal happens before these follow-up actions so returning to the
-   * purchase page does not restore the order after the waiting panel has already reported
-   * success.
+   * the account. Waffo success records the popup identity, resets the waiting panel, and
+   * keeps the purchase page in place; other methods retain their result-page navigation.
+   * Subscription purchases refresh their active plans, and a rejected refresh leaves that
+   * store unchanged. Recovery is removed before navigation or reset so the completed order
+   * cannot be restored as a pending checkout.
    */
   async function onPaymentSuccess() {
     const completedPayment = { ...paymentState.value }
+
+    if (completedPayment.paymentType === 'waffo') {
+      const completionMessage = parseWaffoPaymentPopupCompletionMessage({
+        type: WAFFO_PAYMENT_POPUP_COMPLETION_MESSAGE,
+        orderId: completedPayment.orderId,
+        outTradeNo: completedPayment.outTradeNo,
+        orderType: completedPayment.orderType,
+      })
+      if (completionMessage) {
+        lastCompletedWaffoPopupOrder = completionMessage
+      }
+
+      authStore.refreshUser()
+      onPaymentDone()
+      appStore.showSuccess(t('payment.result.success'))
+      return
+    }
+
     removeRecoverySnapshot()
     authStore.refreshUser()
     if (paymentState.value.orderType === 'subscription') {
@@ -568,25 +642,18 @@ export function usePaymentCheckout(inputs: CheckoutInputs) {
         errorHintMessage.value = ''
       } else if (apiErr.reason === 'PAYMENT_CREATE_UNCONFIRMED') {
         const metadata = apiErr.metadata as Record<string, unknown> | undefined
-        const orderId = Number(metadata?.order_id)
         errorMessage.value = t('payment.crypto.creationUnconfirmed')
         errorHintMessage.value = ''
-        if (Number.isSafeInteger(orderId) && orderId > 0) {
+        const unconfirmedOrder = createUnconfirmedPaymentRecoverySnapshot(
+          metadata,
+          requestType,
+          orderType,
+          orderAmount,
+        )
+        if (unconfirmedOrder) {
           // An uncertain gateway reply still names a committed local order. Enter its
           // waiting panel instead of submitting another checkout for the same purchase.
-          paymentState.value = {
-            ...emptyPaymentState(),
-            orderId,
-            amount: Number(metadata?.amount) || orderAmount,
-            payAmount: Number(metadata?.pay_amount) || orderAmount,
-            currency: String(metadata?.currency || ''),
-            outTradeNo: String(metadata?.out_trade_no || ''),
-            expiresAt: String(metadata?.expires_at || ''),
-            paymentType: 'epusdt',
-            orderType,
-            paymentMode: 'popup',
-            createdAt: Date.now(),
-          }
+          paymentState.value = unconfirmedOrder
           persistRecoverySnapshot(paymentState.value)
           paymentPhase.value = 'paying'
           return

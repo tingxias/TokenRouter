@@ -53,10 +53,10 @@ vi.mock('qrcode', () => ({
 import PaymentStatusPanel from '../PaymentStatusPanel.vue'
 
 /**
- * PaymentStatusPanel.spec.ts checks payment waiting, upstream recovery, cancellation races,
- * and mobile Alipay presentation through the mounted panel. Controlled gateway replies and
- * fake timers keep order state transitions deterministic without sending payment or refund
- * requests.
+ * PaymentStatusPanel.spec.ts checks payment waiting, Waffo and wallet recovery, cancellation
+ * races, and mobile Alipay presentation through the mounted panel. Controlled gateway
+ * replies and fake timers keep order state transitions deterministic without sending payment
+ * or refund requests.
  */
 
 /**
@@ -121,6 +121,40 @@ describe('PaymentStatusPanel', () => {
     await flushPromises()
     expect(wrapper.text()).toContain('payment.crypto.creationUnconfirmed')
     expect(wrapper.text()).not.toContain('payment.crypto.continue')
+    expect(wrapper.emitted('success')).toBeUndefined()
+    wrapper.unmount()
+  })
+
+  // Waffo creation uncertainty keeps the committed merchant order visible and verifies its
+  // existing external order number instead of creating a replacement checkout.
+  it('queries the original Waffo order while keeping the unconfirmed checkout pending', async () => {
+    const pendingOrder = {
+      ...orderFactory('PENDING'),
+      payment_type: 'waffo',
+      out_trade_no: 'tr_waffo_original',
+    }
+    pollOrderStatus.mockResolvedValue(pendingOrder)
+    verifyOrder.mockResolvedValue({ data: pendingOrder })
+
+    const wrapper = mount(PaymentStatusPanel, {
+      props: {
+        orderId: 42,
+        qrCode: '',
+        outTradeNo: 'tr_waffo_original',
+        paymentType: 'waffo',
+        expiresAt: '2099-01-01T12:30:00Z',
+      },
+      global: { stubs: { Icon: true } },
+    })
+
+    await wrapper.get('[data-test="check-waffo-status"]').trigger('click')
+    await flushPromises()
+
+    expect(pollOrderStatus).not.toHaveBeenCalled()
+    expect(verifyOrder).toHaveBeenCalledWith('tr_waffo_original')
+    expect(wrapper.text()).toContain('payment.waffo.creationUnconfirmed')
+    expect(wrapper.text()).toContain('tr_waffo_original')
+    expect(wrapper.text()).toContain('payment.waffo.taxHint')
     expect(wrapper.emitted('success')).toBeUndefined()
     wrapper.unmount()
   })

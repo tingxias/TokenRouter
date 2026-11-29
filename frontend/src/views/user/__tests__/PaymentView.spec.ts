@@ -3,7 +3,11 @@ import { createI18n } from 'vue-i18n'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, shallowMount } from '@vue/test-utils'
 import PaymentView from '../PaymentView.vue'
-import { PAYMENT_RECOVERY_STORAGE_KEY } from '@/utils/payment/paymentFlow'
+import {
+  PAYMENT_RECOVERY_STORAGE_KEY,
+  WAFFO_PAYMENT_POPUP_COMPLETION_ACK,
+  WAFFO_PAYMENT_POPUP_COMPLETION_MESSAGE,
+} from '@/utils/payment/paymentFlow'
 import { formatPaymentAmount } from '@/utils/payment/currency'
 import AmountInput from '@/components/payment/AmountInput.vue'
 import SubscriptionPlanCard from '@/components/payment/SubscriptionPlanCard.vue'
@@ -83,6 +87,7 @@ const fetchActiveSubscriptions = vi.hoisted(() => vi.fn().mockResolvedValue(unde
 const activeSubscriptionsState = vi.hoisted(() => ({ value: [] as Array<Record<string, unknown>> }))
 const showError = vi.hoisted(() => vi.fn())
 const showInfo = vi.hoisted(() => vi.fn())
+const showSuccess = vi.hoisted(() => vi.fn())
 const showWarning = vi.hoisted(() => vi.fn())
 const getCheckoutInfo = vi.hoisted(() => vi.fn())
 const bridgeInvoke = vi.hoisted(() => vi.fn())
@@ -135,6 +140,7 @@ vi.mock('@/stores', () => ({
   useAppStore: () => ({
     showError,
     showInfo,
+    showSuccess,
     showWarning,
   }),
 }))
@@ -188,13 +194,16 @@ function checkoutInfoFixture(overrides: Partial<CheckoutInfoResponse> = {}) {
 /**
  * checkoutInfoWithPlansFixture adds one subscription plan to the checkout fixture.
  * Optional checkout, method, and plan overrides target each layer independently while
- * retaining the base WeChat method used for selection.
+ * retaining the base WeChat method used for selection. An optional Waffo method supports
+ * hosted one-time checkout scenarios for recharge and subscription purchases.
  */
 function checkoutInfoWithPlansFixture(
   options: {
     checkout?: Partial<CheckoutInfoResponse> // checkout configuration field overrides
 
     method?: Partial<MethodLimit> // checkout method field overrides
+
+    waffoMethod?: Partial<MethodLimit> // optional Waffo checkout method fields
 
     plan?: Partial<SubscriptionPlan> // subscription plan field overrides
   } = {},
@@ -230,6 +239,14 @@ function checkoutInfoWithPlansFixture(
           ...base.methods.wxpay,
           ...options.method,
         },
+        ...(options.waffoMethod
+          ? {
+              waffo: {
+                ...base.methods.wxpay,
+                ...options.waffoMethod,
+              },
+            }
+          : {}),
       },
       plans: [plan],
     },
@@ -726,6 +743,60 @@ describe('PaymentView subscription confirmation amounts', () => {
     expect(text).toContain(total)
     expect(wrapper.findAll('button').some((button) => button.text().includes(total))).toBe(true)
   })
+
+  // Waffo plan checkout uses the converted, fee-bearing amount for both limits and submission.
+  // The selected method also displays that the plan period requires a manual renewal.
+  it('allows Waffo plan checkout using its converted amount and explains manual renewal', async () => {
+    const wrapper = await mountSubscriptionConfirm({
+      checkout: {
+        subscription_usd_to_cny_rate: 7.15,
+      },
+      waffoMethod: {
+        currency: 'CNY',
+        single_min: 72,
+        fee_rate: 2.5,
+      },
+      plan: {
+        price: 9.99,
+      },
+    })
+    const view = wrapper.vm as unknown as {
+      selectedMethod: string // active checkout payment method
+    }
+    view.selectedMethod = 'waffo'
+    await flushPromises()
+    createOrder.mockResolvedValue({
+      order_id: 123,
+      amount: 9.99,
+      pay_amount: 73.22,
+      fee_rate: 0,
+      fee_fixed: 0,
+      fee_rate_amount: 0,
+      fee_amount: 0,
+      expires_at: '2099-01-01T00:10:00.000Z',
+      payment_type: 'waffo',
+      payment_mode: 'redirect',
+      out_trade_no: 'tr_waffo_subscription',
+      pay_url: 'https://pancake.waffo.ai/checkout/test',
+    })
+
+    expect(wrapper.text()).toContain('payment.waffo.subscriptionManualRenewal')
+    expect(wrapper.text()).toContain(formatPaymentAmount(73.22, 'CNY'))
+    expect(
+      wrapper.get('[data-testid="checkout-summary"] button').attributes('disabled'),
+    ).toBeUndefined()
+    await wrapper.get('[data-testid="checkout-summary"] button').trigger('click')
+    await flushPromises()
+    expect(createOrder).toHaveBeenCalledWith(
+      expect.objectContaining({
+        amount: 9.99,
+        order_type: 'subscription',
+        payment_type: 'waffo',
+        plan_id: 7,
+      }),
+    )
+    wrapper.unmount()
+  })
 })
 
 describe('PaymentView payment recovery', () => {
@@ -737,10 +808,11 @@ describe('PaymentView payment recovery', () => {
     routerPush.mockReset().mockResolvedValue(undefined)
     routerResolve.mockClear()
     createOrder.mockReset()
-    refreshUser.mockReset()
+    refreshUser.mockReset().mockResolvedValue(undefined)
     fetchActiveSubscriptions.mockReset().mockResolvedValue(undefined)
     showError.mockReset()
     showInfo.mockReset()
+    showSuccess.mockReset()
     showWarning.mockReset()
     bridgeInvoke.mockReset()
     window.localStorage.clear()
@@ -804,7 +876,8 @@ describe('PaymentView payment recovery', () => {
             template: '<div><slot /></div>',
           },
           PaymentStatusPanel: {
-            template: '<button data-test="payment-done" @click="$emit(\'done\')" />',
+            template:
+              '<div><button data-test="payment-done" @click="$emit(\'done\')" /><button data-test="payment-success" @click="$emit(\'success\')" /></div>',
           },
           PaymentMethodSelector: {
             props: ['selected'],
@@ -821,6 +894,100 @@ describe('PaymentView payment recovery', () => {
     await flushPromises()
 
     expect(wrapper.find('[data-test="method-selector"]').text()).toBe('ldc')
+  })
+
+  // A server-confirmed Waffo popup result refreshes the same checkout page and receives an acknowledgement before the popup closes.
+  // This regression verifies that successful polling does not route the opener to a duplicate result page.
+  it('acknowledges a Waffo popup and keeps the purchase page open after success', async () => {
+    getCheckoutInfo.mockReset().mockResolvedValue(
+      checkoutInfoFixture({
+        methods: {
+          waffo: {
+            ...checkoutInfoFixture().data.methods.wxpay,
+            available: true,
+          },
+        },
+      }),
+    )
+    window.localStorage.setItem(
+      PAYMENT_RECOVERY_STORAGE_KEY,
+      JSON.stringify({
+        orderId: 888,
+        amount: 200,
+        qrCode: '',
+        expiresAt: '2099-01-01T00:10:00.000Z',
+        paymentType: 'waffo',
+        payUrl: 'https://pancake.waffo.ai/checkout/888',
+        outTradeNo: 'tr_waffo_888',
+        clientSecret: '',
+        intentId: '',
+        currency: 'CNY',
+        countryCode: '',
+        paymentEnv: 'test',
+        payAmount: 206,
+        orderType: 'balance',
+        paymentMode: 'redirect',
+        resumeToken: '',
+        createdAt: Date.now(),
+      }),
+    )
+
+    const resultPopup = { postMessage: vi.fn() }
+    const wrapper = shallowMount(PaymentView, {
+      global: {
+        stubs: {
+          MotionTransition: motionTransitionStub,
+          AppLayout: {
+            template: '<div><slot /></div>',
+          },
+          PaymentStatusPanel: {
+            template:
+              '<div data-test="payment-status"><button data-test="payment-success" @click="$emit(\'success\')" /></div>',
+          },
+          PaymentMethodSelector: {
+            props: ['selected'],
+            template: '<div data-test="method-selector">{{ selected }}</div>',
+          },
+          Teleport: true,
+          Transition: false,
+        },
+      },
+    })
+    await flushPromises()
+
+    window.dispatchEvent(
+      new MessageEvent('message', {
+        origin: window.location.origin,
+        source: resultPopup as unknown as MessageEventSource,
+        data: {
+          type: WAFFO_PAYMENT_POPUP_COMPLETION_MESSAGE,
+          orderId: 888,
+          outTradeNo: 'tr_waffo_888',
+          orderType: 'balance',
+        },
+      }),
+    )
+    await flushPromises()
+
+    expect(refreshUser).toHaveBeenCalledOnce()
+    expect(resultPopup.postMessage).toHaveBeenCalledWith(
+      {
+        type: WAFFO_PAYMENT_POPUP_COMPLETION_ACK,
+        orderId: 888,
+        outTradeNo: 'tr_waffo_888',
+      },
+      window.location.origin,
+    )
+
+    await wrapper.get('[data-test="payment-success"]').trigger('click')
+    await flushPromises()
+
+    expect(routerPush).not.toHaveBeenCalled()
+    expect(showSuccess).toHaveBeenCalledWith('payment.result.success')
+    expect(wrapper.find('[data-test="payment-status"]').exists()).toBe(false)
+    expect(routeState.path).toBe('/purchase')
+    expect(window.localStorage.getItem(PAYMENT_RECOVERY_STORAGE_KEY)).toBeNull()
+    wrapper.unmount()
   })
 })
 

@@ -200,14 +200,18 @@ import { useBalanceDisplay } from '@/composables/useBalanceDisplay'
 import OrderStatusBadge from '@/components/payment/OrderStatusBadge.vue'
 import {
   PAYMENT_RECOVERY_STORAGE_KEY,
+  WAFFO_PAYMENT_POPUP_COMPLETION_MESSAGE,
   clearPaymentRecoverySnapshot,
+  matchesWaffoPaymentPopupAcknowledgement,
+  parseWaffoPaymentPopupCompletionMessage,
   readPaymentRecoverySnapshot,
+  type WaffoPaymentPopupCompletionMessage,
 } from '@/utils/payment/paymentFlow'
 import { usePaymentStore } from '@/stores/payment'
 import { useAuthStore } from '@/stores/auth'
 import { paymentAPI } from '@/api/payment'
 import type { PublicOrderVerifyResult } from '@/api/payment'
-import type { OrderStatus, PaymentOrder, PublicPaymentOrder } from '@/api/payment.types'
+import type { OrderStatus, OrderType, PaymentOrder, PublicPaymentOrder } from '@/api/payment.types'
 import { formatPaymentAmount, normalizePaymentCurrency } from '@/utils/payment/currency'
 import { normalizePaymentMethodForDisplay, paymentMethodI18nKey } from './payment/paymentUx'
 
@@ -217,11 +221,13 @@ import { normalizePaymentMethodForDisplay, paymentMethodI18nKey } from './paymen
  * trade-reference returns use distinct lookup paths. A supplied token alone selects stored
  * recovery by token; routes without tokens compare their supplied order and trade identities.
  *
- * The result view groups PAID and RECHARGING with payment success for presentation, but
- * refreshes account balance only after COMPLETED. PROCESSING keeps a slower refresh
- * cadence while other pending statuses use a bounded number of attempts. Gateway return
- * text can be displayed when an eligible older return cannot be resolved, and stored
- * recovery is cleared when the resolved status leaves the pending set.
+ * Waffo popup completion waits for the matching same-origin purchase page to acknowledge
+ * the verified order identity before closing this window. A direct result page or a popup
+ * without an active matching checkout keeps its result and manual navigation actions.
+ * PAID and RECHARGING display as successful, while account balance refresh waits for
+ * COMPLETED; PROCESSING polls more slowly and other pending statuses use a bounded retry
+ * count. Eligible unresolved legacy returns retain their display fields, and terminal
+ * results clear browser recovery.
  */
 
 const i18n = useI18n()
@@ -243,6 +249,11 @@ type PaymentResultOrder = PaymentOrder | PublicPaymentOrder | PublicOrderVerifyR
 const order = ref<PaymentResultOrder | null>(null)
 const loading = ref(true)
 const currency = ref('CNY')
+
+// These recovered values identify Waffo orders when public verification omits private fields; the pending message tracks its opener handshake.
+const resolvedPaymentType = ref('')
+const resolvedOrderType = ref<OrderType | ''>('')
+let pendingWaffoPopupCompletion: WaffoPaymentPopupCompletionMessage | null = null
 
 /**
  * ReturnInfo retains display fields from an unresolved older gateway return.
@@ -342,16 +353,26 @@ function formatGatewayAmount(value: number, amountCurrency?: string): string {
 }
 
 /**
- * setResolvedOrder publishes the fetched order and its available currency. It also checks
- * whether this completed order permits the account-balance refresh, keeping that update
- * tied to server-resolved status.
+ * setResolvedOrder publishes the fetched order and any identity fields it exposes. Balance
+ * refresh and popup handoff both follow server-resolved status, so gateway query values alone
+ * cannot refresh account state or close a Waffo result window. Public verification can omit
+ * provider and order-type fields, which remain available from matching browser recovery.
  */
 function setResolvedOrder(nextOrder: PaymentResultOrder | null): void {
   order.value = nextOrder
   if (nextOrder && 'currency' in nextOrder && nextOrder.currency) {
     currency.value = normalizePaymentCurrency(nextOrder.currency)
   }
+  if (hasPaymentType(nextOrder)) {
+    resolvedPaymentType.value = nextOrder.payment_type
+  }
+  if (nextOrder && 'order_type' in nextOrder) {
+    resolvedOrderType.value = nextOrder.order_type
+  }
   refreshUserBalanceForSuccessfulOrder(nextOrder)
+  if (nextOrder) {
+    requestWaffoPopupCompletion(nextOrder)
+  }
 }
 
 /**
@@ -411,6 +432,72 @@ function hasPaymentType(nextOrder: PaymentResultOrder | null): nextOrder is Paym
     typeof nextOrder.payment_type === 'string' &&
     nextOrder.payment_type.trim() !== ''
   )
+}
+
+/**
+ * requestWaffoPopupCompletion asks the same-origin purchase page to acknowledge a server-
+ * resolved Waffo success before this result popup closes. It sends the order ID, merchant
+ * trade number, and purchase type only when the provider and success status are known,
+ * including after a pending result later refreshes. Missing identities, absent openers, or
+ * failed message delivery leave the result page visible for the user.
+ */
+function requestWaffoPopupCompletion(nextOrder: PaymentResultOrder): void {
+  const opener = typeof window === 'undefined' ? null : window.opener
+  if (
+    !opener ||
+    opener.closed ||
+    pendingWaffoPopupCompletion ||
+    resolvedPaymentType.value !== 'waffo' ||
+    !isSuccessStatus(nextOrder.status)
+  ) {
+    return
+  }
+
+  const orderId = hasOrderId(nextOrder)
+    ? nextOrder.id
+    : Number(readRouteQueryString('order_id')) || 0
+  const outTradeNo =
+    'out_trade_no' in nextOrder
+      ? String(nextOrder.out_trade_no || '').trim()
+      : readRouteQueryString('out_trade_no').trim()
+  const orderType = 'order_type' in nextOrder ? nextOrder.order_type : resolvedOrderType.value
+  const message = parseWaffoPaymentPopupCompletionMessage({
+    type: WAFFO_PAYMENT_POPUP_COMPLETION_MESSAGE,
+    orderId,
+    outTradeNo,
+    orderType,
+  })
+  if (!message) return
+
+  pendingWaffoPopupCompletion = message
+  window.addEventListener('message', handleWaffoPopupAcknowledgement)
+  try {
+    opener.postMessage(message, window.location.origin)
+  } catch {
+    // Keep the resolved result visible when its opener closes before receiving the handoff.
+    window.removeEventListener('message', handleWaffoPopupAcknowledgement)
+    pendingWaffoPopupCompletion = null
+  }
+}
+
+/**
+ * handleWaffoPopupAcknowledgement closes only this result window's matching order after the
+ * opener confirms it refreshed the corresponding purchase context. Other origins and
+ * unrelated same-origin messages leave the visible payment result unchanged.
+ */
+function handleWaffoPopupAcknowledgement(event: MessageEvent<unknown>): void {
+  const pending = pendingWaffoPopupCompletion
+  if (
+    !pending ||
+    event.origin !== window.location.origin ||
+    !matchesWaffoPaymentPopupAcknowledgement(event.data, pending)
+  ) {
+    return
+  }
+
+  pendingWaffoPopupCompletion = null
+  window.removeEventListener('message', handleWaffoPopupAcknowledgement)
+  window.close()
 }
 
 /**
@@ -656,6 +743,12 @@ onMounted(async () => {
   if (restored?.currency) {
     currency.value = normalizePaymentCurrency(restored.currency)
   }
+  if (restored?.paymentType) {
+    resolvedPaymentType.value = restored.paymentType
+  }
+  if (restored?.orderType) {
+    resolvedOrderType.value = restored.orderType
+  }
   if (!outTradeNo && restored?.outTradeNo) {
     outTradeNo = restored.outTradeNo
   }
@@ -750,5 +843,6 @@ onMounted(async () => {
 
 onBeforeUnmount(() => {
   clearStatusRefreshTimer()
+  window.removeEventListener('message', handleWaffoPopupAcknowledgement)
 })
 </script>

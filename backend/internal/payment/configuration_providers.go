@@ -27,10 +27,12 @@ import (
 // supplied Config adds an expected persisted-config comparison at the final
 // store update; other counts and deletion checks remain separate observations.
 // EasyPay method names carry prior localization content by stable IDs before
-// mapping validation. Refund flags have a conditional cascade, and
-// force-expired audit counts retain instances needed for late payment
-// recovery. Registry refresh belongs to the HTTP/settings caller after
-// persistence.
+// mapping validation. EPUSDT uses its cryptocurrency checkout method, while
+// Waffo uses its hosted one-time checkout method for balance and subscription
+// purchases; both disable refunds at the configuration boundary. Refund flags
+// have a conditional cascade, and force-expired audit counts retain instances
+// needed for late payment recovery. Registry refresh belongs to the HTTP/settings
+// caller after persistence.
 
 // EasyPay configuration keys identify explicit instance-level compatibility
 // choices shared by administrator validation and the payment adapter.
@@ -52,6 +54,7 @@ var (
 	ConfigProviderSensitiveConfigFields = map[string]map[string]struct{}{
 		TypeEasyPay:   {"pkey": {}},
 		TypeEPUSDT:    {"secretkey": {}},
+		TypeWaffo:     {"privatekey": {}},
 		TypeAlipay:    {"privatekey": {}, "publickey": {}, "alipaypublickey": {}},
 		TypeWxpay:     {"privatekey": {}, "apiv3key": {}, "publickey": {}},
 		TypeStripe:    {"secretkey": {}, "webhooksecret": {}},
@@ -66,6 +69,7 @@ var (
 	ConfigProviderPendingOrderProtectedConfigFields = map[string]map[string]struct{}{
 		TypeEasyPay:   {"pkey": {}, "pid": {}},
 		TypeEPUSDT:    {"secretkey": {}, "pid": {}, "currency": {}, "apibase": {}},
+		TypeWaffo:     {"merchantid": {}, "privatekey": {}, "storeid": {}, "productid": {}, "currency": {}, "environment": {}, "taxcategory": {}},
 		TypeAlipay:    {"privatekey": {}, "publickey": {}, "alipaypublickey": {}, "appid": {}},
 		TypeWxpay:     {"privatekey": {}, "apiv3key": {}, "publickey": {}, "appid": {}, "mpappid": {}, "mchid": {}, "publickeyid": {}, "certserial": {}},
 		TypeStripe:    {"secretkey": {}, "webhooksecret": {}, "currency": {}},
@@ -75,7 +79,7 @@ var (
 	// ConfigValidProviderKeys contains exact provider labels accepted by creation
 	// request validation and the configured adapter factory choices.
 	ConfigValidProviderKeys = map[string]bool{
-		TypeEasyPay: true, TypeAlipay: true, TypeWxpay: true, TypeStripe: true, TypeAirwallex: true, TypeEPUSDT: true,
+		TypeEasyPay: true, TypeAlipay: true, TypeWxpay: true, TypeStripe: true, TypeAirwallex: true, TypeEPUSDT: true, TypeWaffo: true,
 	}
 
 	// ConfigEasyPayCustomMethodCodePattern accepts nonempty lowercase ASCII
@@ -243,8 +247,8 @@ func (s *ConfigService) ConfigCountPendingOrders(ctx context.Context, providerIn
 // CreateProviderInstance validates an administrator draft and persists its
 // instance fields with plaintext JSON configuration. Exact provider key and
 // nonblank name are required; disabled drafts skip provider construction.
-// EPUSDT requires its cryptocurrency method, selects hosted popup checkout,
-// and rejects requests enabling automatic or buyer-initiated refunds.
+// EPUSDT requires its cryptocurrency method and popup checkout. Waffo requires
+// its hosted checkout method and redirect checkout; both reject enabled refunds.
 //
 // EasyPay name preparation mutates the supplied config map before custom
 // mapping validation. Enabled requests construct an adapter, which can defer
@@ -262,6 +266,12 @@ func (s *ConfigService) CreateProviderInstance(ctx context.Context, req CreatePr
 			return nil, infraerrors.BadRequest("REFUND_UNSUPPORTED", "epusdt automatic refunds are not supported")
 		}
 		req.PaymentMode = "popup"
+	}
+	if req.ProviderKey == TypeWaffo {
+		if req.RefundEnabled || req.AllowUserRefund {
+			return nil, infraerrors.BadRequest("REFUND_UNSUPPORTED", "waffo refunds are not supported")
+		}
+		req.PaymentMode = "redirect"
 	}
 	if req.ProviderKey == TypeEasyPay {
 		if err := ConfigValidateEasyPayTradeNumberCompatibility(req.Config); err != nil {
@@ -355,15 +365,18 @@ func (s *ConfigService) TestProviderDraft(ctx context.Context, req TestProviderD
 }
 
 // ConfigValidateProviderRequest requires a trimmed nonblank display name and
-// exact key in ConfigValidProviderKeys. EPUSDT requires its single hosted
-// cryptocurrency method; other provider support rules are validated by their
-// configuration-specific paths before persistence.
+// exact key in ConfigValidProviderKeys. EPUSDT requires its cryptocurrency
+// method and Waffo requires its hosted checkout method; other support rules
+// are validated by their configuration-specific paths before persistence.
 func ConfigValidateProviderRequest(providerKey, name, supportedTypes string) error {
 	if strings.TrimSpace(name) == "" {
 		return infraerrors.BadRequest("VALIDATION_ERROR", "provider name is required")
 	}
 	if providerKey == TypeEPUSDT && supportedTypes != TypeEPUSDT {
 		return infraerrors.BadRequest("VALIDATION_ERROR", "epusdt supports only the cryptocurrency payment method")
+	}
+	if providerKey == TypeWaffo && supportedTypes != TypeWaffo {
+		return infraerrors.BadRequest("VALIDATION_ERROR", "waffo supports only its hosted checkout method")
 	}
 	if !ConfigValidProviderKeys[providerKey] {
 		return infraerrors.BadRequest("VALIDATION_ERROR", fmt.Sprintf("invalid provider key: %s", providerKey))
@@ -440,8 +453,9 @@ func ConfigEasyPayCustomMethodTypeConflictsWithBuiltin(methodType string) bool {
 // UpdateProviderInstance applies supplied fields after current-instance,
 // merged-config and in-progress observations. Omitted pointers/maps/slices
 // generally retain stored fields, while a supplied empty collection participates
-// in its corresponding update rules. EPUSDT always selects hosted popup mode
-// and rejects requests enabling automatic or buyer-initiated refunds.
+// in its corresponding update rules. EPUSDT always selects popup mode; Waffo
+// always selects redirect mode. Both reject enabled refunds, and Waffo also
+// clears stale refund flags stored on an existing instance.
 //
 // One successful in-progress count is memoized for protected credential
 // changes, disabling and support removal checks. Config merging rereads the
@@ -462,6 +476,14 @@ func (s *ConfigService) UpdateProviderInstance(ctx context.Context, id int64, re
 			return nil, infraerrors.BadRequest("REFUND_UNSUPPORTED", "epusdt automatic refunds are not supported")
 		}
 		req.PaymentMode = configPointer("popup")
+	}
+	if current.ProviderKey == TypeWaffo {
+		if req.RefundEnabled != nil && *req.RefundEnabled || req.AllowUserRefund != nil && *req.AllowUserRefund {
+			return nil, infraerrors.BadRequest("REFUND_UNSUPPORTED", "waffo refunds are not supported")
+		}
+		req.PaymentMode = configPointer("redirect")
+		req.RefundEnabled = configPointer(false)
+		req.AllowUserRefund = configPointer(false)
 	}
 	var pendingOrderCount *int
 	getPendingOrderCount := func() (int, error) {
@@ -488,6 +510,9 @@ func (s *ConfigService) UpdateProviderInstance(ctx context.Context, id int64, re
 	}
 	if current.ProviderKey == TypeEPUSDT && nextSupportedTypes != TypeEPUSDT {
 		return nil, infraerrors.BadRequest("VALIDATION_ERROR", "epusdt requires its cryptocurrency payment method")
+	}
+	if current.ProviderKey == TypeWaffo && nextSupportedTypes != TypeWaffo {
+		return nil, infraerrors.BadRequest("VALIDATION_ERROR", "waffo requires its hosted checkout method")
 	}
 	if err := s.ConfigValidateVisibleMethodEnablementConflicts(ctx, id, current.ProviderKey, nextSupportedTypes, nextEnabled); err != nil {
 		return nil, err

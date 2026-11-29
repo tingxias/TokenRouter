@@ -335,6 +335,68 @@
       }}</button>
     </div>
 
+    <!-- Waffo retains one merchant order while the hosted payment result is confirmed. -->
+    <div v-else-if="isWaffo" class="card p-6 sm:p-8">
+      <div class="text-center">
+        <Icon
+          name="recharge"
+          size="xl"
+          class="mx-auto text-primary-600"
+          :animate-on-hover="false"
+        />
+        <h2 class="mt-4 text-lg font-semibold text-gray-900 dark:text-white">
+          {{ payUrl ? t('payment.waffo.waiting') : t('payment.result.processing') }}
+        </h2>
+        <p class="mt-2 text-sm leading-6 text-gray-500 dark:text-dark-300">
+          {{ payUrl ? t('payment.waffo.waitingHint') : t('payment.waffo.creationUnconfirmed') }}
+        </p>
+        <p class="mt-6 text-2xl font-semibold tabular-nums text-gray-900 dark:text-white">
+          {{ displayPaymentAmount }}
+        </p>
+      </div>
+      <div class="mt-6 flex flex-col gap-2 sm:flex-row">
+        <button v-if="payUrl" class="btn btn-primary flex-1" @click="reopenPopup">
+          {{ t('payment.waffo.continue') }}
+          <Icon name="externalLink" size="sm" :animate-on-hover="false" />
+        </button>
+        <span v-else class="flex-1"></span>
+        <button
+          data-test="check-waffo-status"
+          class="btn btn-secondary flex-1"
+          @click="checkWaffoStatus"
+        >
+          {{ t('payment.waffo.checkStatus') }}
+        </button>
+      </div>
+      <dl class="mt-6 space-y-3 border-t border-gray-100 pt-4 text-xs dark:border-dark-700">
+        <div class="flex justify-between gap-4">
+          <dt class="shrink-0 text-gray-500 dark:text-dark-300">{{
+            t('payment.orders.orderNo')
+          }}</dt>
+          <dd class="min-w-0 break-all text-right font-mono text-gray-900 dark:text-white">
+            {{ displayOrderNumber }}
+          </dd>
+        </div>
+        <div class="flex justify-between gap-4">
+          <dt class="text-gray-500 dark:text-dark-300">{{ t('payment.qr.expiresIn') }}</dt>
+          <dd class="font-semibold tabular-nums text-gray-900 dark:text-white">
+            {{ countdownDisplay }}
+          </dd>
+        </div>
+      </dl>
+      <p
+        class="mt-4 rounded-control bg-gray-50 p-4 text-xs leading-6 text-gray-500 dark:bg-dark-950 dark:text-dark-300"
+      >
+        {{ t('payment.waffo.recoveryHint') }}
+      </p>
+      <p class="mt-3 text-xs leading-6 text-gray-500 dark:text-dark-300">
+        {{ t('payment.waffo.taxHint') }}
+      </p>
+      <button class="btn btn-secondary mt-4 w-full" :disabled="cancelling" @click="handleCancel">
+        {{ cancelling ? t('common.processing') : t('payment.qr.cancelOrder') }}
+      </button>
+    </div>
+
     <!-- Popup or redirected checkout. -->
     <div v-else class="card overflow-hidden">
       <div class="p-6 text-center sm:p-8">
@@ -409,8 +471,9 @@ import {
  *
  * Polling distinguishes gateway PROCESSING from terminal payment outcomes and slows its
  * cadence while processing. Pending wallet orders can request bounded upstream
- * verification when callbacks have not updated local state. Cancellation that reports an
- * already-paid order resolves that order before choosing a terminal presentation. Timer
+ * verification when callbacks have not updated local state. Waffo keeps its original
+ * merchant order reference when session creation is uncertain. Cancellation that reports
+ * an already-paid order resolves that order before choosing a terminal presentation. Timer
  * and deep-link cleanup is shared by settlement, dismissal, and component teardown, while
  * repeated matching outcome publication is suppressed.
  */
@@ -517,9 +580,10 @@ const PROCESSING_POLL_INTERVAL_MS = 15000
 const VERIFY_RETRY_INTERVAL_MS = 15000
 const VERIFY_RETRY_MAX_ATTEMPTS = 6
 
-// Wallet identity controls instruction text and artwork, while the deep-link marker decides
-// when a mobile Alipay QR becomes visible.
+// Payment method identity selects checkout guidance, while the deep-link marker decides when
+// a mobile Alipay QR becomes visible.
 const isEPUSDT = computed(() => props.paymentType === 'epusdt')
+const isWaffo = computed(() => props.paymentType === 'waffo')
 const isAlipay = computed(() => isBuiltInAlipayMethod(props.paymentType))
 const isWxpay = computed(() => isBuiltInWxpayMethod(props.paymentType))
 const isMobileAlipayDeepLink = computed(
@@ -599,11 +663,18 @@ function isSuccessStatus(status: string | null | undefined): boolean {
 
 /**
  * upstreamVerificationOutTradeNo supplies the trade reference for supported direct
- * verification paths. Stripe, WeChat, and mobile Alipay precreate can use it; other
+ * verification paths. Stripe, WeChat, Waffo, and mobile Alipay precreate can use it; other
  * payment presentations return an empty reference.
  */
 function upstreamVerificationOutTradeNo(): string {
-  if (props.paymentType !== 'stripe' && !isWxpay.value && !isMobileAlipayDeepLink.value) return ''
+  if (
+    props.paymentType !== 'stripe' &&
+    !isWxpay.value &&
+    !isMobileAlipayDeepLink.value &&
+    !isWaffo.value
+  ) {
+    return ''
+  }
   return props.outTradeNo || ''
 }
 
@@ -725,6 +796,28 @@ async function pollStatus() {
 }
 
 /**
+ * checkWaffoStatus queries the original merchant order after an explicit user request. It
+ * shares the panel's in-flight guard, applies the returned status through the usual transition,
+ * and falls back to local order state when provider verification fails.
+ */
+async function checkWaffoStatus() {
+  if (!isWaffo.value || !props.orderId || outcome.value || pollInFlight) return
+  const outTradeNo = String(props.outTradeNo || '').trim()
+  if (!outTradeNo) {
+    await pollStatus()
+    return
+  }
+  pollInFlight = true
+  try {
+    const order = await verifyOrderWithUpstream(outTradeNo)
+    if (outcome.value) return
+    applyResolvedOrderStatus(order)
+  } finally {
+    pollInFlight = false
+  }
+}
+
+/**
  * applyResolvedOrderStatus updates the panel from a fetched order and reports whether it
  * handled the status. PROCESSING keeps the order active and lowers polling frequency.
  * Payment success stores the resolved order, cleans resources, and emits settlement before
@@ -790,15 +883,16 @@ async function verifyOrderWithUpstream(outTradeNo: string): Promise<PaymentOrder
 }
 
 /**
- * tryRecoverPendingOrder supplements a local pending wallet order with upstream
- * verification. It accepts Alipay, WeChat, and GMPay methods with a trade reference, applies both
- * a time interval and a maximum attempt count, and records the attempt before awaiting the
- * provider. A failed or empty verification retains the local order. This bounds recovery
- * traffic while allowing a missing callback to be observed through provider status without
- * discarding the server state already fetched.
+ * tryRecoverPendingOrder supplements a local pending order with upstream verification.
+ * It accepts Alipay, WeChat, GMPay, and Waffo methods with a trade reference, applies both a
+ * time interval and a maximum attempt count to automatic checks, and records each attempt
+ * before awaiting the provider. The explicit Waffo status action uses a separate direct
+ * verification path. A failed or empty verification retains the local order, allowing later
+ * query or callback work to resolve the same purchase.
  */
 async function tryRecoverPendingOrder(order: PaymentOrder | null): Promise<PaymentOrder | null> {
-  if (!order || (!isWxpay.value && !isAlipay.value && !isEPUSDT.value)) return order
+  if (!order || (!isWxpay.value && !isAlipay.value && !isEPUSDT.value && !isWaffo.value))
+    return order
   const outTradeNo = String(order.out_trade_no || props.outTradeNo || '').trim()
   if (!outTradeNo) return order
   if (

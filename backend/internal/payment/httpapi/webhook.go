@@ -30,7 +30,8 @@ import (
 // return 500. Missing provider lookup is acknowledged for non-WeChat, and a
 // missing local order is acknowledged after verification. Provider-specific
 // success bodies retain their protocol shape, and failed-verification body
-// logging truncates by bytes, which can split UTF-8.
+// logging truncates by bytes, which can split UTF-8. Waffo callbacks use the
+// signed envelope while its external-order value only narrows candidates.
 
 // WebhookMaxWebhookBodySize and WebhookWebhookLogTruncateLen bound received
 // POST bytes and failure diagnostics. WebhookWxpaySuccessCode and
@@ -119,6 +120,12 @@ func (h *PaymentWebhookHandler) StripeWebhook(c *gin.Context) {
 // policy.
 func (h *PaymentWebhookHandler) AirwallexWebhook(c *gin.Context) {
 	h.handleNotify(c, payment.TypeAirwallex)
+}
+
+// WaffoWebhook passes the raw signed event body and signature header through
+// common callback verification before order lookup or fulfillment.
+func (h *PaymentWebhookHandler) WaffoWebhook(c *gin.Context) {
+	h.handleNotify(c, payment.TypeWaffo)
 }
 
 // handleNotify reads callback text, resolves candidate providers, and
@@ -242,7 +249,8 @@ func WebhookShouldAcknowledgeWebhookProviderLookupError(err error) bool {
 // the notification's identity.
 //
 // EasyPay/Alipay read out_trade_no, Stripe reads object metadata orderId, and
-// Airwallex reads its nested merchant_order_id. EPUSDT EPay uses out_trade_no.
+// Airwallex reads merchant_order_id, EPUSDT EPay reads out_trade_no, and
+// Waffo reads its orderMerchantExternalId event field.
 // These representations select
 // candidate accounts before authentication; no returned value authorizes
 // fulfillment on its own. Trimming is applied to the JSON hints, while form
@@ -269,6 +277,15 @@ func WebhookExtractOutTradeNo(rawBody, providerKey string) string {
 		}
 		if err := json.Unmarshal([]byte(rawBody), &payload); err == nil {
 			return strings.TrimSpace(payload.Data.Object.MerchantOrderID)
+		}
+	case payment.TypeWaffo:
+		var payload struct {
+			Data struct {
+				OrderMerchantExternalID string `json:"orderMerchantExternalId"` // unsigned merchant order hint
+			} `json:"data"` // Waffo event data
+		}
+		if err := json.Unmarshal([]byte(rawBody), &payload); err == nil {
+			return strings.TrimSpace(payload.Data.OrderMerchantExternalID)
 		}
 	}
 	// Absent or unreadable supported hints leave candidate verification
@@ -335,7 +352,7 @@ func WebhookVerifyNotificationWithProviders(ctx context.Context, providers []pay
 
 // WebhookWriteSuccessResponse writes the accepted callback acknowledgement for
 // the resolved provider key. Official WeChat receives code/message JSON;
-// Stripe/Airwallex receive empty 200 text, and other providers receive
+// Stripe/Airwallex/Waffo receive empty 200 text, and other providers receive
 // plain-text success according to their callback protocol.
 func WebhookWriteSuccessResponse(c *gin.Context, providerKey string) {
 	// Write the resolved adapter's expected acknowledgement shape after
@@ -344,7 +361,7 @@ func WebhookWriteSuccessResponse(c *gin.Context, providerKey string) {
 	switch providerKey {
 	case payment.TypeWxpay:
 		c.JSON(http.StatusOK, WebhookWxpaySuccessResponse{Code: WebhookWxpaySuccessCode, Message: WebhookWxpaySuccessMessage})
-	case payment.TypeStripe, payment.TypeAirwallex:
+	case payment.TypeStripe, payment.TypeAirwallex, payment.TypeWaffo:
 		c.String(http.StatusOK, "")
 	default:
 		c.String(http.StatusOK, "success")

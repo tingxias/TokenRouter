@@ -60,7 +60,7 @@ RequestLogger
 | `/api/v1/admin/mcp/oauth/*` | 管理员 JWT | MCP OAuth 浏览器授权与应用管理，见 [MCP OAuth 应用授权](mcp_management.md#oauth_authorization) |
 | `/api/v1/payment/*` | 用户 JWT | `payment`：配置和套餐查询、下单、查单、取消、invoice 和申请退款 |
 | `/api/v1/payment/public/*` | 签名 resume token 或旧订单验证约束 | `payment`：恢复已知订单的支付结果，禁止匿名列举订单 |
-| `/api/v1/payment/webhook/*` | 提供商验签（按原始 body、query 和 Header） | `payment`：EasyPay、Alipay、WeChat Pay、Stripe、Airwallex、EPUSDT 异步回调 |
+| `/api/v1/payment/webhook/*` | 提供商验签（按原始 body、query 和 Header） | `payment`：EasyPay、Alipay、WeChat Pay、Stripe、Airwallex、EPUSDT、Waffo 异步回调 |
 | `/v1/*` 及兼容裸路径别名 | TokenRouter API Key | `gateway`：Anthropic、OpenAI 兼容的消息、Responses、Chat、图片、视频、模型、用量、批任务及 `/v1/systemone` |
 | `/v1beta/*` | TokenRouter API Key | `gateway`：Gemini 原生模型 URL、生成、流式生成和 token 统计 |
 | `/antigravity/*` | TokenRouter API Key（强制平台） | `gateway`：Antigravity 专用 Claude 和 Gemini 入口及管理自省接口 |
@@ -230,7 +230,9 @@ POST /api/v1/creative/runs/{id}/outputs/{index}/ack
 
 `GET/POST /api/v1/payment/webhook/epusdt` 接收 EPay（易支付）MD5 签名的 query 或 form，成功返回 HTTP 200 和纯文本 `success`，通过商户验签、收银台付款查询和订单绑定授权。
 
-下单返回 `503 PAYMENT_CREATE_UNCONFIRMED` 时，`metadata` 提供 `order_id`、`out_trade_no`、`amount`、`pay_amount`、`currency` 和 `expires_at` 供购买页继续查单，规则见 [EPUSDT 加密货币支付（EPay 协议）](../domains/payments_and_entitlements.md#epusdt_payments)。
+`POST /api/v1/payment/webhook/waffo` 接收 Waffo 原始 JSON 事件和 `X-Waffo-Signature` Header。`order.completed` 使用 test/prod 对应公钥验签，并通过 Merchant API 按 `orderMerchantExternalId` 查单确认支付身份和价格快照；验证通过后返回空 HTTP 200。
+
+下单返回 `503 PAYMENT_CREATE_UNCONFIRMED` 时，`metadata` 提供 `order_id`、`out_trade_no`、`amount`、`pay_amount`、`currency`、`expires_at`、支付方式和可用的 `resume_token`，购买页保留同一订单并继续查单，不创建替代订单。EPUSDT 规则见 [EPUSDT 加密货币支付（EPay 协议）](../domains/payments_and_entitlements.md#epusdt_payments)，Waffo 规则见 [Waffo 单次收款](../domains/payments_and_entitlements.md#waffo_payments)。
 
 以下管理员支付接口均经过管理员认证、面板限流和审计中间件：
 

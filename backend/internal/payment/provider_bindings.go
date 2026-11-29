@@ -18,8 +18,8 @@ import (
 //
 // Callback lookup can use the stored merchant number to narrow candidates, but
 // an initial order read failure falls through to enabled candidate/registry
-// handling. Official WeChat may need several candidates before signed
-// decryption identifies its account. Other registry fallback checks the
+// handling. Official WeChat and Waffo may need several candidates before
+// signature verification identifies the account. Other registry fallback checks the
 // current enabled instance count. Registry initialization and refresh share
 // one mutex: complete successful loads replace its table, list failures keep
 // initialization retryable, and individual unusable instances can be skipped
@@ -31,8 +31,8 @@ import (
 // construction errors instead of switching accounts.
 //
 // Unbound orders can resolve a unique legacy instance, including disabled
-// historical rows. Otherwise official WeChat enumerates current enabled
-// instances because verification/decryption can need account trials. Other
+// historical rows. Otherwise official WeChat and Waffo enumerate current
+// enabled instances because verification can need account trials. Other
 // providers require a nonambiguous current enabled count before registry key
 // lookup. An initial exact order read error is suppressed and proceeds to that
 // candidate handling; the unsigned merchant hint only chooses verification
@@ -65,7 +65,7 @@ func (s *ProviderBindings) GetWebhookProviders(ctx context.Context, providerKey,
 			// Official WeChat can need several account decryptors before merchant
 			// identity is known. Enumerate enabled candidates when historical
 			// resolution is absent, then let HTTP verify their notifications.
-			if strings.TrimSpace(providerKey) == TypeWxpay {
+			if strings.TrimSpace(providerKey) == TypeWxpay || strings.TrimSpace(providerKey) == TypeWaffo {
 				return s.GetEnabledWebhookProvidersByKey(ctx, providerKey)
 			}
 			if !s.WebhookRegistryFallbackAllowed(ctx, providerKey) {
@@ -83,7 +83,7 @@ func (s *ProviderBindings) GetWebhookProviders(ctx context.Context, providerKey,
 	// With no usable exact order observation, official WeChat still needs its
 	// enabled verification candidates. Other keys proceed through the current
 	// enabled-count check before registry key lookup.
-	if strings.TrimSpace(providerKey) == TypeWxpay {
+	if strings.TrimSpace(providerKey) == TypeWxpay || strings.TrimSpace(providerKey) == TypeWaffo {
 		return s.GetEnabledWebhookProvidersByKey(ctx, providerKey)
 	}
 

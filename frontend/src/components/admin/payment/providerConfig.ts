@@ -3,8 +3,8 @@ import type { LocalizedUpdate } from '@/i18n/content'
 // providerConfig.ts defines the administrator's provider fields, method choices, callback
 // paths, and EasyPay configuration conversions. Field metadata tells the dialog which
 // values are sensitive, optional, clearable, or initialized with defaults. Callback paths
-// are composed with editable origins, while Stripe and Airwallex webhooks are configured
-// through their provider dashboards.
+// are composed with editable origins, while Stripe, Airwallex and Waffo webhooks are
+// configured through their provider dashboards.
 //
 // EasyPay methods travel through a JSON string inside the provider configuration. Parsing
 // retains identifiers and localization alongside display and upstream method codes, and
@@ -82,6 +82,7 @@ export const PROVIDER_SUPPORTED_TYPES: Record<string, string[]> = {
   stripe: ['stripe'],
   airwallex: ['airwallex'],
   epusdt: ['epusdt'],
+  waffo: ['waffo'],
 }
 
 // PAYMENT_CURRENCY_OPTIONS lists the currency codes exposed by provider currency
@@ -113,6 +114,7 @@ export const WEBHOOK_PATHS: Record<string, string> = {
   stripe: '/api/v1/payment/webhook/stripe',
   airwallex: '/api/v1/payment/webhook/airwallex',
   epusdt: '/api/v1/payment/webhook/epusdt',
+  waffo: '/api/v1/payment/webhook/waffo',
 }
 
 // RETURN_PATH identifies the browser result page appended to configured return origins for
@@ -131,6 +133,51 @@ export const PROVIDER_CALLBACK_PATHS: Record<string, CallbackPaths> = {
 // PROVIDER_CONFIG_FIELDS drives credential inputs and validation for each provider;
 // callback URLs and custom EasyPay method rows are handled separately.
 export const PROVIDER_CONFIG_FIELDS: Record<string, ConfigFieldDef[]> = {
+  waffo: [
+    {
+      key: 'merchantId',
+      label: '',
+      sensitive: false,
+      hintKey: 'admin.settings.payment.field_waffoConfigHint',
+    },
+    { key: 'privateKey', label: '', sensitive: true },
+    { key: 'storeId', label: '', sensitive: false },
+    { key: 'productId', label: '', sensitive: false },
+    {
+      key: 'currency',
+      label: '',
+      sensitive: false,
+      defaultValue: 'USD',
+      options: PAYMENT_CURRENCY_OPTIONS.filter((option) =>
+        ['USD', 'EUR', 'GBP', 'HKD', 'JPY', 'CNY'].includes(option.value),
+      ),
+    },
+    {
+      key: 'environment',
+      label: '',
+      sensitive: false,
+      defaultValue: 'prod',
+      options: [
+        { value: 'test', label: 'Test' },
+        { value: 'prod', label: 'Production' },
+      ],
+    },
+    {
+      key: 'taxCategory',
+      label: '',
+      sensitive: false,
+      defaultValue: 'digital_goods',
+      options: [
+        { value: 'digital_goods', label: 'Digital goods' },
+        { value: 'saas', label: 'SaaS' },
+        { value: 'software', label: 'Software' },
+        { value: 'ebook', label: 'E-book' },
+        { value: 'online_course', label: 'Online course' },
+        { value: 'consulting', label: 'Consulting' },
+        { value: 'professional_service', label: 'Professional service' },
+      ],
+    },
+  ],
   epusdt: [
     {
       key: 'apiBase',

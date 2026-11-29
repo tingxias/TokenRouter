@@ -2,9 +2,14 @@ import { describe, expect, it } from 'vitest'
 import type { CreateOrderResult, MethodLimit } from '@/api/payment.types'
 import {
   buildCreateOrderPayload,
+  createUnconfirmedPaymentRecoverySnapshot,
   decidePaymentLaunch,
   getVisibleMethods,
+  matchesWaffoPaymentPopupAcknowledgement,
+  parseWaffoPaymentPopupCompletionMessage,
   readPaymentRecoverySnapshot,
+  WAFFO_PAYMENT_POPUP_COMPLETION_ACK,
+  WAFFO_PAYMENT_POPUP_COMPLETION_MESSAGE,
   type PaymentRecoverySnapshot,
 } from '@/utils/payment/paymentFlow'
 
@@ -92,6 +97,49 @@ describe('getVisibleMethods', () => {
       ldc: methodLimit({ single_min: 3 }),
       usdt_trc20: methodLimit({ fee_rate: 1 }),
     })
+  })
+})
+
+describe('Waffo payment popup messages', () => {
+  // The opener should accept only valid order identities and matching acknowledgements.
+  // Invalid messages must not refresh another order or close a result window.
+  it('validates completion identities and matching acknowledgements', () => {
+    const completion = {
+      type: WAFFO_PAYMENT_POPUP_COMPLETION_MESSAGE,
+      orderId: 42,
+      outTradeNo: 'tr_waffo_42',
+      orderType: 'balance',
+    }
+
+    const parsed = parseWaffoPaymentPopupCompletionMessage(completion)
+
+    expect(parsed).toEqual(completion)
+    expect(
+      parseWaffoPaymentPopupCompletionMessage({
+        ...completion,
+        orderId: '42',
+      }),
+    ).toBeNull()
+    expect(
+      matchesWaffoPaymentPopupAcknowledgement(
+        {
+          type: WAFFO_PAYMENT_POPUP_COMPLETION_ACK,
+          orderId: 42,
+          outTradeNo: 'tr_waffo_42',
+        },
+        parsed!,
+      ),
+    ).toBe(true)
+    expect(
+      matchesWaffoPaymentPopupAcknowledgement(
+        {
+          type: WAFFO_PAYMENT_POPUP_COMPLETION_ACK,
+          orderId: 43,
+          outTradeNo: 'tr_waffo_42',
+        },
+        parsed!,
+      ),
+    ).toBe(false)
   })
 })
 
@@ -592,6 +640,48 @@ describe('buildCreateOrderPayload', () => {
   })
 })
 
+describe('createUnconfirmedPaymentRecoverySnapshot', () => {
+  // Waffo's uncertain create response must preserve its method, redirect mode, and public
+  // recovery token so the original pending order can be checked without another checkout.
+  it('restores an unconfirmed Waffo order with its original recovery identity', () => {
+    const snapshot = createUnconfirmedPaymentRecoverySnapshot(
+      {
+        order_id: '91',
+        out_trade_no: 'tr_merchant_order',
+        amount: '20',
+        pay_amount: '21',
+        currency: 'USD',
+        expires_at: '2099-01-01T00:10:00.000Z',
+        payment_mode: 'redirect',
+        resume_token: 'resume-token',
+      },
+      'waffo',
+      'balance',
+      20,
+      Date.UTC(2099, 0, 1, 0, 0, 0),
+    )
+
+    expect(snapshot).toMatchObject({
+      orderId: 91,
+      paymentType: 'waffo',
+      paymentMode: 'redirect',
+      outTradeNo: 'tr_merchant_order',
+      currency: 'USD',
+      payAmount: 21,
+      resumeToken: 'resume-token',
+      createdAt: Date.UTC(2099, 0, 1, 0, 0, 0),
+    })
+  })
+
+  // A server error without a committed local order cannot be safely retried through the
+  // waiting panel because there is no order identity available for query recovery.
+  it('rejects metadata without a valid local order identity', () => {
+    expect(
+      createUnconfirmedPaymentRecoverySnapshot({ order_id: 'invalid' }, 'waffo', 'balance', 20),
+    ).toBeNull()
+  })
+})
+
 describe('readPaymentRecoverySnapshot', () => {
   // A recovery entry is unexpired and matches the supplied resume token. Parsing must return
   // the stored order identifier so callers can recognize the recovered order.
@@ -667,6 +757,37 @@ describe('readPaymentRecoverySnapshot', () => {
         },
       ),
     ).toBeNull()
+  })
+
+  // Waffo retains uncertain merchant orders beyond the checkout deadline so a later server
+  // query or signed callback can still restore the same waiting state.
+  it('restores an expired Waffo snapshot while awaiting server recovery', () => {
+    const snapshot: PaymentRecoverySnapshot = {
+      orderId: 56,
+      amount: 18,
+      qrCode: '',
+      expiresAt: '2024-01-01T00:10:00.000Z',
+      paymentType: 'waffo',
+      payUrl: '',
+      outTradeNo: 'tr_waffo_pending',
+      clientSecret: '',
+      intentId: '',
+      currency: 'USD',
+      countryCode: '',
+      paymentEnv: '',
+      payAmount: 18,
+      orderType: 'balance',
+      paymentMode: 'redirect',
+      resumeToken: '',
+      createdAt: Date.UTC(2024, 0, 1, 0, 0, 0),
+    }
+
+    const restored = readPaymentRecoverySnapshot(JSON.stringify(snapshot), {
+      now: Date.UTC(2024, 0, 1, 0, 20, 0),
+    })
+
+    expect(restored?.orderId).toBe(56)
+    expect(restored?.outTradeNo).toBe('tr_waffo_pending')
   })
 
   // An older recovery entry lacks the trade-reference field. Parsing must still restore the

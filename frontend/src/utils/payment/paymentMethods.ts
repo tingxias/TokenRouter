@@ -20,6 +20,7 @@ export const METHOD_ORDER = [
   'stripe',
   'airwallex',
   'epusdt',
+  'waffo',
 ] as const
 
 /**

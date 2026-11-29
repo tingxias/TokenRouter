@@ -18,9 +18,9 @@ import (
 // verified notification can be acknowledged as irrelevant, and some refund
 // adapters return pending progress alongside an error for local recovery.
 // Compatibility method mapping collapses known Stripe labels and Alipay/WeChat
-// prefixes while retaining unrelated custom method text. Local uppercase order
-// states and lowercase provider progress labels therefore describe separate
-// stages rather than one interchangeable status value.
+// prefixes while retaining unrelated custom method text. Waffo is registered
+// as a hosted one-time checkout method; local uppercase order states and
+// lowercase provider progress labels remain separate lifecycle stages.
 
 const (
 	// CodePaymentCreateUnconfirmed identifies uncertain external creation so callers
@@ -40,6 +40,7 @@ const (
 	TypeLink        PaymentType = "link"    // historical Stripe Link alias
 	TypeEasyPay     PaymentType = "easypay" // EasyPay adapter identity
 	TypeEPUSDT      PaymentType = "epusdt"  // EPUSDT EPay cryptocurrency checkout
+	TypeWaffo       PaymentType = "waffo"   // Waffo hosted one-time checkout
 	// Airwallex checkout adapter identity.
 	TypeAirwallex PaymentType = "airwallex"
 
@@ -414,8 +415,8 @@ type EncryptionKey []byte
 
 // GetBasePaymentType maps canonical and compatibility method text to its base
 // identity. Exact stripe, card, and link become stripe; text beginning with
-// alipay or wxpay becomes that method, while exact easypay and airwallex
-// retain their names.
+// alipay or wxpay becomes that method, while exact easypay, airwallex, and
+// Waffo labels retain their provider identities.
 //
 // Other input, including an empty value or a custom method name, is returned
 // as supplied. The helper performs no trimming, case conversion, or
@@ -431,6 +432,8 @@ func GetBasePaymentType(t string) string {
 		return TypeEasyPay
 	case t == TypeAirwallex:
 		return TypeAirwallex
+	case t == TypeWaffo:
+		return TypeWaffo
 	case t == TypeStripe || t == TypeCard || t == TypeLink:
 		return TypeStripe
 	case len(t) >= len(TypeAlipay) && t[:len(TypeAlipay)] == TypeAlipay:

@@ -46,8 +46,9 @@ import (
 // retains validated billing information; other providers discard it.
 // OAuth-required output returns before local creation. Otherwise the store
 // commits the draft before InvokeProvider initiates payment and persists its
-// response. Unconfirmed EPUSDT EPay initiation retains its pending order and returns
-// its identity for recovery. Other invocation errors trigger best-effort
+// response. Unconfirmed EPUSDT or Waffo initiation retains its pending order
+// and returns its identity for recovery. This applies to balance and
+// subscription orders. Other invocation errors trigger best-effort
 // FailCheckout, retaining the original error for the caller.
 func (s *Checkout) CreateOrder(ctx context.Context, req CreateOrderRequest) (*CreateOrderResponse, error) {
 	req.Locale = locale.Negotiate(req.Locale, locale.FromContext(ctx))
@@ -167,15 +168,20 @@ func (s *Checkout) CreateOrder(ctx context.Context, req CreateOrderRequest) (*Cr
 	if err != nil {
 		appErr := new(infraerrors.ApplicationError)
 		if errors.As(err, &appErr) && appErr.Reason == CodePaymentCreateUnconfirmed {
-			// EPUSDT EPay may have committed a checkout before its response was lost. Keep
+			// EPUSDT or Waffo may have committed a checkout before its response was lost. Keep
 			// this merchant number pending so a later signed callback can complete it.
-			return nil, appErr.WithMetadata(map[string]string{
+			metadata := make(map[string]string, len(appErr.Metadata)+8)
+			maps.Copy(metadata, appErr.Metadata)
+			maps.Copy(metadata, map[string]string{
 				"order_id": strconv.FormatInt(order.ID, 10), "out_trade_no": order.OutTradeNo,
-				"amount":     strconv.FormatFloat(order.Amount, 'f', -1, 64),
-				"pay_amount": strconv.FormatFloat(order.PayAmount, 'f', -1, 64),
-				"currency":   ProviderConfigCurrency(sel.ProviderKey, sel.Config),
-				"expires_at": order.ExpiresAt.Format(time.RFC3339),
+				"amount":       strconv.FormatFloat(order.Amount, 'f', -1, 64),
+				"pay_amount":   strconv.FormatFloat(order.PayAmount, 'f', -1, 64),
+				"currency":     ProviderConfigCurrency(sel.ProviderKey, sel.Config),
+				"expires_at":   order.ExpiresAt.Format(time.RFC3339),
+				"payment_type": req.PaymentType,
+				"payment_mode": sel.PaymentMode,
 			})
+			return nil, appErr.WithMetadata(metadata)
 		}
 		// Provider initiation or response persistence failed after local creation.
 		// Attempt FAILED marking and discard its error, retaining the original
@@ -256,8 +262,9 @@ func (s *Checkout) CreateOrderInTx(ctx context.Context, req CreateOrderRequest, 
 // merchant/currency values are added to a newly allocated map.
 //
 // Official WeChat app identity follows the payer/OpenID mode, Alipay stores
-// appId, EasyPay/EPUSDT store pid, and Airwallex stores accountId. Currency for
-// EPUSDT, Stripe and Airwallex comes from selected configuration; WeChat records
+// appId, EasyPay/EPUSDT store pid, Airwallex stores accountId, and Waffo stores
+// its store/product/environment/tax identity. Currency for EPUSDT, Stripe,
+// Airwallex and Waffo comes from selected configuration; WeChat records
 // CNY. Secret
 // credentials remain outside this snapshot and are read from current instance
 // configuration during provider construction. A map containing only
@@ -312,6 +319,14 @@ func BuildPaymentOrderProviderSnapshot(sel *InstanceSelection, req CreateOrderRe
 		if accountID := strings.TrimSpace(sel.Config["accountId"]); accountID != "" {
 			snapshot["merchant_id"] = accountID
 		}
+		snapshot["currency"] = ProviderConfigCurrency(providerKey, sel.Config)
+	}
+	if providerKey == TypeWaffo {
+		snapshot["merchant_id"] = strings.TrimSpace(sel.Config["merchantId"])
+		snapshot["waffo_store_id"] = strings.TrimSpace(sel.Config["storeId"])
+		snapshot["waffo_product_id"] = strings.TrimSpace(sel.Config["productId"])
+		snapshot["waffo_environment"] = strings.TrimSpace(sel.Config["environment"])
+		snapshot["waffo_tax_category"] = strings.TrimSpace(sel.Config["taxCategory"])
 		snapshot["currency"] = ProviderConfigCurrency(providerKey, sel.Config)
 	}
 
@@ -498,6 +513,12 @@ func (s *Checkout) InvokeProvider(ctx context.Context, order *Order, req CreateO
 	if err != nil {
 		s.runtime.Error("[PaymentService] CreatePayment failed", "provider", sel.ProviderKey, "instance", sel.InstanceID, "error", err)
 		if appErr := new(infraerrors.ApplicationError); errors.As(err, &appErr) {
+			if appErr.Reason == CodePaymentCreateUnconfirmed && resumeToken != "" {
+				metadata := make(map[string]string, len(appErr.Metadata)+1)
+				maps.Copy(metadata, appErr.Metadata)
+				metadata["resume_token"] = resumeToken
+				return nil, appErr.WithMetadata(metadata)
+			}
 			return nil, appErr
 		}
 		return nil, ClassifyCreatePaymentError(req, sel.ProviderKey, err)
@@ -508,10 +529,14 @@ func (s *Checkout) InvokeProvider(ctx context.Context, order *Order, req CreateO
 	SanitizeCreatePaymentResponseDetails(pr)
 	order, err = s.PersistCreatePaymentResponse(ctx, order.ID, sel, pr)
 	if err != nil {
-		if sel.ProviderKey == TypeEPUSDT {
-			// The cashier already exists even if its detail write failed. Preserve the
+		if sel.ProviderKey == TypeEPUSDT || sel.ProviderKey == TypeWaffo {
+			// The hosted checkout may already exist even if its detail write failed. Preserve the
 			// pending merchant order for a later signed callback instead of failure marking.
-			return nil, infraerrors.ServiceUnavailable(CodePaymentCreateUnconfirmed, "payment details could not be saved")
+			err := infraerrors.ServiceUnavailable(CodePaymentCreateUnconfirmed, "payment details could not be saved")
+			if resumeToken != "" {
+				err = err.WithMetadata(map[string]string{"resume_token": resumeToken})
+			}
+			return nil, err
 		}
 		return nil, err
 	}

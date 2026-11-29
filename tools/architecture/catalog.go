@@ -86,7 +86,8 @@ github.com/wechatpay-apiv3/wechatpay-go/services/payments/h5
 github.com/wechatpay-apiv3/wechatpay-go/services/payments/jsapi
 github.com/wechatpay-apiv3/wechatpay-go/services/payments/native
 github.com/wechatpay-apiv3/wechatpay-go/services/refunddomestic
-github.com/wechatpay-apiv3/wechatpay-go/utils go.uber.org/zap google.golang.org/api/idtoken`, Tests: `github.com/gin-gonic/gin github.com/stretchr/testify/assert github.com/stretchr/testify/require
+github.com/wechatpay-apiv3/wechatpay-go/utils github.com/waffo-com/waffo-pancake-sdk-go
+go.uber.org/zap google.golang.org/api/idtoken`, Tests: `github.com/gin-gonic/gin github.com/stretchr/testify/assert github.com/stretchr/testify/require
 github.com/stretchr/testify/suite github.com/testcontainers/testcontainers-go/modules/redis
 golang.org/x/crypto/curve25519 golang.org/x/crypto/nacl/box golang.org/x/net/http2
 google.golang.org/api/option`},
@@ -462,6 +463,8 @@ internal/upstream/zhipu/...`, Tests: ""},
 		{Scope: "internal/infra", Imports: "github.com/tidwall/gjson", Files: "telemetry/timing/events.go telemetry/timing/performance.go httpclient/response_body_test.go"},
 		{Scope: "internal/moderation", Imports: "github.com/tidwall/gjson", Files: "cyber.go input.go"},
 		{Scope: "internal/creative/provider", Imports: "github.com/tidwall/gjson", Files: "openai.go openai_test.go"},
+		// Waffo's merchant SDK stays within its hosted checkout adapter and protocol fixtures.
+		{Scope: "internal", Imports: "github.com/waffo-com/waffo-pancake-sdk-go", Files: "payment/provider/waffo.go payment/provider/waffo_test.go"},
 		{Scope: "internal/provider/provider", Imports: "github.com/tidwall/gjson", Files: "system_usage_stream.go system_usage_transport.go upstream_health.go codex_identity_test.go grok_quota_factory_test.go openai_test_execution_test.go"},
 		{Scope: "internal/provider/httpapi", Imports: "github.com/tidwall/gjson", Files: "provider_probe_scenario_test.go"},
 		{Scope: "internal/routing/httpapi", Imports: "github.com/tidwall/gjson", Files: "default_pricing_test.go"},
