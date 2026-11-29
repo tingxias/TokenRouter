@@ -6,6 +6,8 @@ name: CI
 
 on:
   push:
+    branches-ignore:
+      - feat/waffo-payment
   pull_request:
 
 permissions:
