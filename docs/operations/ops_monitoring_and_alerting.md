@@ -7,6 +7,7 @@
 - [信号流水线](#ops_signal_pipeline)：指标、错误与系统日志的采集与退避规则。
 - [实时与历史查询](#实时与历史查询)：dashboard、错误详情与 QPS WebSocket 的查询口径。
 - [告警评估](#告警评估)：告警规则、静默与通知投递边界。
+- [飞书群机器人通知](#feishu_alert_notifications)：运维告警 Webhook 配置、规则开关与失败边界。
 - [计划报告](#计划报告)：日报、周报、Cron 防重与生命周期。
 - [健康与失效](#健康与失效)：排查面板为空、漏报或后台任务故障。
 - [发布查询与维护命令](#ops_release_and_maintenance)：版本检查、更新日志展示与历史拒绝日志清理。
@@ -43,9 +44,19 @@
 
 ## 告警评估
 
-- 评估流程：告警规则包含 `enabled`、metric type、operator、threshold、window、sustained minutes、scope/filter 与通知动作。评估器竞争任务锁周期运行，连续超阈值达到持续时间后创建或更新 active 事件，恢复后关闭或标为 resolved。
-- 静默与通知：静默仅在匹配范围与时间窗口内抑制通知与动作，不影响原始指标采集。邮件通知受全局与运行时限流约束，发送失败写入 heartbeat 与日志且不标为已送达。
+- 评估流程：告警规则包含 `enabled`、metric type、operator、threshold、window、sustained minutes、scope/filter，以及独立的 `notify_email`、`notify_feishu` 通知开关。评估器竞争任务锁周期运行，连续超阈值达到持续时间后创建或更新 active 事件，恢复后关闭或标为 resolved。
+- 静默与通知：静默仅在匹配范围与时间窗口内抑制邮件和飞书通知，不影响原始指标采集。邮件受全局设置与运行时限流约束；飞书受单独全局开关、最低严重级别与规则开关约束。飞书投递失败只记日志，不回滚事件、不自动重试，`email_sent` 只表示邮件状态。
 - 监控跳过边界：错误规则的 `skip_monitoring` 仅跳过指定客户端错误的常规监控记录，不影响健康、访问、计费与安全审计，详见[网关错误响应策略](../interfaces/gateway_error_policy.md)。
+
+<a id="feishu_alert_notifications"></a>
+### 飞书群机器人通知
+
+- 用途范围：Webhook 仅用于 Ops 运维告警，不替换用户验证码、充值、订单或其他业务通知的邮件渠道。
+- 配置入口：管理员在 Ops 设置中填写飞书群机器人的 Webhook 地址，可选填写签名密钥、启用总开关并设置最低严重级别；测试消息使用已保存的配置，测试发送不要求先启用告警总开关。
+- 凭据保护：配置读取只返回“已配置”状态，不回显 Webhook 地址或签名密钥。空白凭据更新保留原值；显式勾选清除后才删除。服务端仅接受 HTTPS 的 `open.feishu.cn` 群机器人地址。
+- 触发规则：只有新建的 firing 事件会尝试通知；规则 `notify_feishu` 和全局启用、最低严重级别、运行时静默必须同时允许。该通道不更新邮件的 `email_sent` 状态。
+- 失败边界：每个新事件执行一次 Webhook 尝试；网络、HTTP 或平台拒绝会记入 Ops 日志并由 heartbeat 汇总，不自动重试。要再次通知需由后续新的 firing 事件触发。
+- 管理 API：`GET /api/v1/admin/ops/feishu-notification/config` 读取配置，`PUT /api/v1/admin/ops/feishu-notification/config` 更新配置，`POST /api/v1/admin/ops/feishu-notification/test` 发送测试消息。
 
 ## 计划报告
 

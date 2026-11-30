@@ -2,10 +2,11 @@ import { describe, expect, it } from 'vitest'
 import en from '@/i18n/locales/en'
 import zh from '@/i18n/locales/zh'
 
-// opsLocaleKeys.spec.ts checks the locale keys required by operational error
-// views and administrator group controls. Both catalogs must contain these paths
-// so error evidence, response attribution, recovery actions, and web-search
-// pricing labels remain available after a language switch.
+// opsLocaleKeys.spec.ts checks locale keys required by operational error views,
+// administrator group controls, and notification configuration.
+// Both catalogs must contain these paths so error evidence, response
+// attribution, recovery actions, Feishu controls, and web-search pricing labels
+// remain available after a language switch.
 
 // flattenKeys returns dot-separated paths for leaf values in a nested catalog.
 // The optional prefix extends an existing path, and arrays remain leaves because
@@ -54,6 +55,12 @@ describe('ops locale key completeness', () => {
     'admin.ops.errorDetail.payloads.upstream_message',
     'admin.ops.errorDetail.payloads.upstream_detail',
     'admin.ops.errorDetail.payloads.upstream_events',
+    'admin.ops.settings.feishuTitle',
+    'admin.ops.settings.feishuEnabled',
+    'admin.ops.settings.feishuWebhook',
+    'admin.ops.settings.feishuSignSecret',
+    'admin.ops.settings.feishuTest',
+    'admin.ops.alertRules.form.notifyFeishu',
   ]
 
   for (const key of requiredKeys) {

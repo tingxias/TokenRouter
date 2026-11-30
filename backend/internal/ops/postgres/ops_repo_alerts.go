@@ -13,8 +13,9 @@ import (
 
 // ops_repo_alerts.go persists alert rules, events, silences, and delivery
 // markers and reconstructs their query results.
-// Alert events retain nullable measurements and dimensions alongside
-// independent status and email markers. A missing event becomes nil for
+// Alert rules retain independent email and Feishu destination flags, while
+// alert events retain nullable measurements and dimensions alongside the email marker.
+// A missing event becomes nil for
 // evaluator reads, while a missing rule update or deletion returns
 // sql.ErrNoRows for administration to classify. Active-event selection searches
 // firing status alone; it does not establish one active event per rule or
@@ -58,6 +59,7 @@ SELECT
   sustained_minutes,
   cooldown_minutes,
   COALESCE(notify_email, true),
+  COALESCE(notify_feishu, true),
   filters,
   last_triggered_at,
   created_at,
@@ -91,6 +93,7 @@ ORDER BY id DESC`
 			&rule.SustainedMinutes,
 			&rule.CooldownMinutes,
 			&rule.NotifyEmail,
+			&rule.NotifyFeishu,
 			&filtersRaw,
 			&lastTriggeredAt,
 			&rule.CreatedAt,
@@ -151,11 +154,12 @@ INSERT INTO ops_alert_rules (
   sustained_minutes,
   cooldown_minutes,
   notify_email,
+  notify_feishu,
   filters,
   created_at,
   updated_at
 ) VALUES (
-  $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,NOW(),NOW()
+  $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,NOW(),NOW()
 )
 RETURNING
   id,
@@ -170,6 +174,7 @@ RETURNING
   sustained_minutes,
   cooldown_minutes,
   COALESCE(notify_email, true),
+  COALESCE(notify_feishu, true),
   filters,
   last_triggered_at,
   created_at,
@@ -193,6 +198,7 @@ RETURNING
 		input.SustainedMinutes,
 		input.CooldownMinutes,
 		input.NotifyEmail,
+		input.NotifyFeishu,
 		filtersArg,
 	).Scan(
 		&out.ID,
@@ -207,6 +213,7 @@ RETURNING
 		&out.SustainedMinutes,
 		&out.CooldownMinutes,
 		&out.NotifyEmail,
+		&out.NotifyFeishu,
 		&filtersRaw,
 		&lastTriggeredAt,
 		&out.CreatedAt,
@@ -267,7 +274,8 @@ SET
   sustained_minutes = $10,
   cooldown_minutes = $11,
   notify_email = $12,
-  filters = $13,
+  notify_feishu = $13,
+  filters = $14,
   updated_at = NOW()
 WHERE id = $1
 RETURNING
@@ -283,6 +291,7 @@ RETURNING
   sustained_minutes,
   cooldown_minutes,
   COALESCE(notify_email, true),
+  COALESCE(notify_feishu, true),
   filters,
   last_triggered_at,
   created_at,
@@ -307,6 +316,7 @@ RETURNING
 		input.SustainedMinutes,
 		input.CooldownMinutes,
 		input.NotifyEmail,
+		input.NotifyFeishu,
 		filtersArg,
 	).Scan(
 		&out.ID,
@@ -321,6 +331,7 @@ RETURNING
 		&out.SustainedMinutes,
 		&out.CooldownMinutes,
 		&out.NotifyEmail,
+		&out.NotifyFeishu,
 		&filtersRaw,
 		&lastTriggeredAt,
 		&out.CreatedAt,

@@ -14,8 +14,8 @@ import (
 // and command checks. The historical OpenAI token-statistics path binds the
 // same general token handler as the current path.
 
-// RegisterOpsRoutes binds monitoring, runtime settings, diagnostic, and
-// dashboard handlers below the supplied admin group. Callers install
+// RegisterOpsRoutes binds monitoring, notification, runtime settings,
+// diagnostic, and dashboard handlers below the supplied admin group. Callers install
 // authentication, rate limits, and auditing on that group and provide a usable
 // endpoint before registration. Register once for its prefix before serving
 // requests.
@@ -41,6 +41,11 @@ func RegisterOpsRoutes(admin *gin.RouterGroup, endpoint *OpsHandler) {
 		// Persisted email notification configuration.
 		adminapi.Register(ops, ManagementOperations["ops.email_notification.config.list"], endpoint.GetEmailNotificationConfig)
 		adminapi.Register(ops, ManagementOperations["ops.email_notification.config.update"], endpoint.UpdateEmailNotificationConfig)
+
+		// Persisted Feishu group-bot configuration and a saved-config delivery test.
+		adminapi.Register(ops, ManagementOperations["ops.feishu_notification.config.list"], endpoint.GetFeishuNotificationConfig)
+		adminapi.Register(ops, ManagementOperations["ops.feishu_notification.config.update"], endpoint.UpdateFeishuNotificationConfig)
+		adminapi.Register(ops, ManagementOperations["ops.feishu_notification.test.create"], endpoint.TestFeishuNotification)
 
 		// Persisted runtime settings.
 		runtime := ops.Group("/runtime")

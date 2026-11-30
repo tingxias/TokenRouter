@@ -634,6 +634,7 @@ export interface AlertRule {
   severity: OpsSeverity // Recorded severity level.
   cooldown_minutes: number // Recorded cooldown minutes.
   notify_email: boolean // Recorded notify email.
+  notify_feishu: boolean // Recorded notify Feishu.
   filters?: Record<string, unknown> // Applied query filters.
   created_at?: string // Record creation timestamp.
   updated_at?: string // Last modification timestamp.
@@ -718,6 +719,30 @@ export interface EmailNotificationConfig {
     provider_health_schedule: string // Provider health schedule.
     provider_health_error_rate_threshold: number // Provider health error rate threshold.
   } // Scheduled report settings.
+}
+
+/**
+ * FeishuNotificationConfig exposes saved preferences and credential presence
+ * without returning webhook values.
+ */
+export interface FeishuNotificationConfig {
+  enabled: boolean // Feature activation flag.
+  min_severity: AlertSeverity | '' // Lowest accepted severity.
+  webhook_configured: boolean // Whether a webhook URL is saved.
+  sign_secret_configured: boolean // Whether a signature secret is saved.
+}
+
+/**
+ * FeishuNotificationConfigUpdate supplies replacements and explicit clear
+ * controls for the saved webhook credentials.
+ */
+export interface FeishuNotificationConfigUpdate {
+  enabled: boolean // Requested alert delivery switch.
+  min_severity: AlertSeverity | '' // Requested lowest severity.
+  webhook_url: string // Optional replacement webhook URL.
+  sign_secret: string // Optional replacement signature secret.
+  clear_webhook: boolean // Remove the saved webhook URL.
+  clear_sign_secret: boolean // Remove the saved signature secret.
 }
 
 /**

@@ -14,6 +14,8 @@ export type {
   MetricType,
   Operator,
   EmailNotificationConfig,
+  FeishuNotificationConfig,
+  FeishuNotificationConfigUpdate,
   OpsDistributedLockSettings,
   OpsAlertRuntimeSettings,
   OpsMetricThresholds,

@@ -13,7 +13,7 @@ import (
 )
 
 // alert_evaluator_service.go evaluates alert thresholds, maintains firing
-// events, and dispatches admitted email notifications.
+// events, and dispatches configured email and Feishu notifications.
 // Alert evaluation combines stored system samples and returned availability
 // with raw request windows and process-local consecutive-breach counts. Missing
 // observations reset those counts and leave firing events unchanged. A valid
@@ -21,13 +21,15 @@ import (
 // cooldown checks permit it; an existing firing event can instead be resolved
 // when the combined breach condition fails.
 //
-// Event persistence precedes email callbacks, whose per-recipient failures are
-// suppressed and whose rolling limit consumes admitted attempts. A successful
-// heartbeat can therefore include failed rule actions or mail, while only
-// failure to list rules takes the error-heartbeat path. Redis leadership is
-// optional and uses an unrenewed lease; state continuity and email reservations
-// remain per instance. Startup and shutdown require caller ordering because
-// separate once guards do not serialize loop registration against waiting.
+// Event persistence precedes channel callbacks, whose failures do not roll back
+// the alert or become automatic retries. Email callbacks apply recipient
+// admission and durable email markers; Feishu uses a separate rule flag and
+// severity floor without changing that marker. A successful heartbeat can
+// include failed rule actions or deliveries, while only failure to list rules
+// takes the error-heartbeat path. Redis leadership is optional and unrenewed;
+// state continuity and email reservations remain per instance. Startup and
+// shutdown require caller ordering because separate once guards do not
+// serialize loop registration against waiting.
 
 // opsAlertEvaluatorJobName and the evaluator constants govern job status, cycle
 // timeout, Redis lease fallback values, and the shared contention-diagnostic
@@ -47,7 +49,7 @@ const (
 )
 
 // OpsAlertEvaluatorService applies alert rules, stores event transitions, and
-// attempts configured email delivery.
+// attempts configured email and Feishu delivery.
 type OpsAlertEvaluatorService struct {
 	// opsService supplies monitoring, runtime preferences, and availability
 	// reads when present. Without it, request metrics use a
@@ -294,11 +296,11 @@ func (s *OpsAlertEvaluatorService) getInterval() time.Duration {
 // count is still insufficient.
 //
 // Creating an event follows scoped silence and persisted cooldown checks, then
-// email is attempted for a returned positive identity. Per-rule storage errors
-// are logged and skipped, and recipient failures are suppressed. Success
-// summarizes these handled attempts; emails_sent counts events with at least
-// one nil-returning delivery callback, not recipients or independently
-// confirmed SMTP receipts.
+// configured channel attempts use its returned positive identity. Per-rule
+// storage errors are logged and skipped, email recipient failures are
+// suppressed, and Feishu failures are logged without retry. Success summarizes
+// these handled attempts; each sent counter counts events with at least one
+// accepted callback rather than recipients or independently confirmed delivery.
 func (s *OpsAlertEvaluatorService) evaluateOnce(interval time.Duration) {
 	if s == nil || s.opsRepo == nil {
 		return
@@ -353,6 +355,7 @@ func (s *OpsAlertEvaluatorService) evaluateOnce(interval time.Duration) {
 	eventsCreated := 0
 	eventsResolved := 0
 	emailsSent := 0
+	feishuSent := 0
 
 	now := time.Now().UTC()
 	// Exclude the incomplete minute from request-rate windows.
@@ -456,11 +459,10 @@ func (s *OpsAlertEvaluatorService) evaluateOnce(interval time.Duration) {
 				CreatedAt:      now,
 			}
 
-			// Persist the firing event before mail work; a later
-			// callback or marker failure leaves the created
-			// observation available for administrators. A returned
-			// insertion error skips this rule's mail and continues
-			// evaluation.
+			// Persist the firing event before channel delivery so a later
+			// callback failure leaves the observation available for
+			// administrators. A returned insertion error skips both
+			// destinations and continues evaluation.
 			created, err := s.opsRepo.CreateAlertEvent(ctx, firedEvent)
 			if err != nil {
 				reportOptions(s.cfg, "[OpsAlertEvaluator] create event failed (rule=%d): %v", rule.ID, err)
@@ -471,6 +473,9 @@ func (s *OpsAlertEvaluatorService) evaluateOnce(interval time.Duration) {
 			if created != nil && created.ID > 0 {
 				if s.maybeSendAlertEmail(ctx, runtimeCfg, rule, created) {
 					emailsSent++
+				}
+				if s.maybeSendAlertFeishu(ctx, runtimeCfg, rule, created) {
+					feishuSent++
 				}
 			}
 			continue
@@ -494,7 +499,7 @@ func (s *OpsAlertEvaluatorService) evaluateOnce(interval time.Duration) {
 
 	// Bound the summary under the job's UTF-8 byte cap; individual rule
 	// failures already skipped can coexist with this success status.
-	result := truncateString(fmt.Sprintf("rules=%d enabled=%d evaluated=%d created=%d resolved=%d emails_sent=%d", rulesTotal, rulesEnabled, rulesEvaluated, eventsCreated, eventsResolved, emailsSent), 2048)
+	result := truncateString(fmt.Sprintf("rules=%d enabled=%d evaluated=%d created=%d resolved=%d emails_sent=%d feishu_sent=%d", rulesTotal, rulesEnabled, rulesEvaluated, eventsCreated, eventsResolved, emailsSent, feishuSent), 2048)
 	s.recordHeartbeatSuccess(runAt, time.Since(startedAt), result)
 }
 
@@ -973,7 +978,7 @@ func (s *OpsAlertEvaluatorService) maybeSendAlertEmail(ctx context.Context, runt
 	if len(emailCfg.Alert.Recipients) == 0 {
 		return false
 	}
-	if !shouldSendOpsAlertEmailByMinSeverity(strings.TrimSpace(emailCfg.Alert.MinSeverity), strings.TrimSpace(rule.Severity)) {
+	if !shouldSendOpsAlertByMinSeverity(strings.TrimSpace(emailCfg.Alert.MinSeverity), strings.TrimSpace(rule.Severity)) {
 		return false
 	}
 
@@ -1038,6 +1043,39 @@ func (s *OpsAlertEvaluatorService) maybeSendAlertEmail(ctx context.Context, runt
 		_ = s.opsRepo.UpdateAlertEventEmailSent(context.Background(), event.ID, true)
 	}
 	return anySent
+}
+
+// maybeSendAlertFeishu attempts one configured group-bot message for a newly
+// created event. Disabled rules, delivery settings, severity floors, silences,
+// missing adapters, or missing credentials skip the attempt; callback failures
+// are logged without retaining an independent retry marker.
+func (s *OpsAlertEvaluatorService) maybeSendAlertFeishu(ctx context.Context, runtimeCfg *OpsAlertRuntimeSettings, rule *OpsAlertRule, event *OpsAlertEvent) bool {
+	if s == nil || s.opsService == nil || rule == nil || event == nil || !rule.NotifyFeishu {
+		return false
+	}
+
+	config, err := s.opsService.GetFeishuNotificationConfig(ctx)
+	if err != nil {
+		reportOptions(s.cfg, "[OpsAlertEvaluator] Feishu settings read failed (event=%d)", event.ID)
+		return false
+	}
+	if config == nil || !config.Enabled || strings.TrimSpace(config.WebhookURL) == "" {
+		return false
+	}
+	if !shouldSendOpsAlertByMinSeverity(config.MinSeverity, rule.Severity) {
+		return false
+	}
+	if runtimeCfg != nil && runtimeCfg.Silencing.Enabled &&
+		isOpsAlertSilenced(time.Now().UTC(), rule, event, runtimeCfg.Silencing) {
+		return false
+	}
+
+	message := buildOpsAlertFeishuMessage(rule, event)
+	if err := s.opsService.SendFeishuNotification(ctx, config, message); err != nil {
+		reportOptions(s.cfg, "[OpsAlertEvaluator] Feishu delivery failed (event=%d)", event.ID)
+		return false
+	}
+	return true
 }
 
 // opsAlertEmailVariables builds a new template map from the current rule and
@@ -1137,27 +1175,49 @@ func buildOpsAlertEmailBody(rule *OpsAlertRule, event *OpsAlertEvent) string {
 	)
 }
 
-// shouldSendOpsAlertEmailByMinSeverity compares the evaluator's rule-priority
-// mapping with a configured mail severity. Blank minimum permits sending; other
-// minimums are trimmed and lowercased.
+// buildOpsAlertFeishuMessage formats the current rule and stored firing event as
+// plain text. Nil inputs produce an empty message, and event measurements,
+// description, status, and timestamp take precedence where the event captured
+// them so edits to a rule do not rewrite its recorded firing evidence.
+func buildOpsAlertFeishuMessage(rule *OpsAlertRule, event *OpsAlertEvent) string {
+	if rule == nil || event == nil {
+		return ""
+	}
+	values := opsAlertEmailVariables(rule, event)
+	return fmt.Sprintf(
+		"[TokenRouter Ops Alert]\nRule: %s\nSeverity: %s\nStatus: %s\nMetric: %s %s %s (threshold %s)\nFired at: %s\nDescription: %s",
+		values["rule_name"],
+		values["severity"],
+		values["alert_status"],
+		values["metric_type"],
+		values["operator"],
+		values["metric_value"],
+		values["threshold_value"],
+		values["triggered_at"],
+		values["alert_description"],
+	)
+}
+
+// shouldSendOpsAlertByMinSeverity compares rule priority with a configured
+// notification severity. Blank minimum permits sending; other minimums are
+// trimmed and lowercased.
 //
 // P0 maps to critical, P1 to warning, and every other rule priority maps to
 // info. The ordering is critical above warning above info. Unknown minimum
 // labels receive rank zero and therefore permit every mapped priority. This
 // decision reads the current rule severity rather than the event's saved
 // severity.
-func shouldSendOpsAlertEmailByMinSeverity(minSeverity string, ruleSeverity string) bool {
+func shouldSendOpsAlertByMinSeverity(minSeverity string, ruleSeverity string) bool {
 	minSeverity = strings.ToLower(strings.TrimSpace(minSeverity))
 	if minSeverity == "" {
 		return true
 	}
 
-	eventLevel := opsEmailSeverityForOps(ruleSeverity)
+	eventLevel := opsAlertSeverityClass(ruleSeverity)
 	minLevel := strings.ToLower(minSeverity)
 
-	// Use the mail preference classes for ordering, with unknown minimum
-	// labels ranked below every mapped rule class and therefore accepting
-	// them.
+	// Use the configured channel's shared severity classes for ordering, with
+	// unknown minimum labels ranked below every known rule class.
 	rank := func(level string) int {
 		switch level {
 		case "critical":
@@ -1173,10 +1233,9 @@ func shouldSendOpsAlertEmailByMinSeverity(minSeverity string, ruleSeverity strin
 	return rank(eventLevel) >= rank(minLevel)
 }
 
-// opsEmailSeverityForOps maps trimmed, case-insensitive P0 and P1 rule
-// priorities to critical and warning mail classes. Every other value, including
-// blank input, becomes info for the evaluator's minimum-severity comparison.
-func opsEmailSeverityForOps(severity string) string {
+// opsAlertSeverityClass maps trimmed P0 and P1 rule priorities to channel
+// classes; every other value, including blank input, becomes info.
+func opsAlertSeverityClass(severity string) string {
 	switch strings.ToUpper(strings.TrimSpace(severity)) {
 	case "P0":
 		return "critical"
@@ -1187,10 +1246,10 @@ func opsEmailSeverityForOps(severity string) string {
 	}
 }
 
-// isOpsAlertSilenced selects runtime mail suppression from a global deadline or
-// the first applicable entry. Disabled silencing returns false and zero now
-// uses the current UTC instant. Callers provide nonnil rule and event when
-// entries contain severity filters, because those checks read their fields.
+// isOpsAlertSilenced selects channel suppression from a global deadline or the
+// first applicable entry. Disabled silencing returns false and zero now uses
+// the current UTC instant. Callers provide nonnil rule and event when entries
+// contain severity filters, because those checks read their fields.
 //
 // Valid global silence applies strictly before its end. Valid entries remain
 // active at equality and can restrict a supplied positive rule identity or

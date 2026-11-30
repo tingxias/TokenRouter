@@ -595,7 +595,11 @@ func initializeApplication(ctx context.Context, cfg *config.Config, info BuildIn
 	groupAvailabilityProbeRunnerService := provideGroupProbeRunner(groupAvailabilityProbeRepository, testService, generic, compatible, gemini, cfg, modelAttributeService)
 	appMaintenanceRuntimeReady := provideMaintenanceRuntime(backgroundRefreshService, expiryService, proxyExpiryService, subscriptionExpiryService, announcementExpiryService, scheduledTestRunnerService, groupAvailabilityProbeRunnerService, cfg, manager, concurrencyService, userMessageQueueService)
 	opsMetricsCollector := provideOpsCollector(opsRepository, store, providerStore, concurrencyService, db, redisClient, opsOptions)
-	opsAlertEvaluatorService := provideOpsEvaluator(opsService, opsRepository, mailer, notificationEmailService, redisClient, opsOptions, proxyStore)
+	sender, err := provideFeishuWebhookSender()
+	if err != nil {
+		return nil, err
+	}
+	opsAlertEvaluatorService := provideOpsEvaluator(opsService, opsRepository, mailer, notificationEmailService, sender, redisClient, opsOptions, proxyStore)
 	opsCleanupService := provideOpsCleanup(opsRepository, store, opsService, db, redisClient, opsOptions)
 	opsScheduledReportService := provideOpsReports(opsService, userStore, mailer, notificationEmailService, redisClient, opsOptions)
 	opsIngressRejectAggregator := provideOpsIngress(opsRepository, opsService)

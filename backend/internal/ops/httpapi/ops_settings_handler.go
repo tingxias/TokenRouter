@@ -16,8 +16,10 @@ import (
 // endpoints. Email configuration uses strict JSON decoding, while other update
 // bodies use Gin's ordinary binding. After monitoring checks, configuration
 // read failures become generic 500 responses and service update failures become
-// 400. Logging updates and resets require a positive authenticated subject ID,
-// which the service records as the operator.
+// 400. Feishu settings expose credential presence only, retain blank credential
+// updates, and send test messages with saved values; logging updates and resets
+// require a positive authenticated subject ID, which the service records as the
+// operator.
 
 // GetEmailNotificationConfig returns the service's saved or default email
 // preferences after checking monitoring. A missing service returns unavailable,
@@ -75,6 +77,78 @@ func (h *OpsHandler) UpdateEmailNotificationConfig(c *gin.Context) {
 		return
 	}
 	response.Success(c, updated)
+}
+
+// GetFeishuNotificationConfig returns alert delivery preferences without raw
+// webhook credentials after the administrator and monitoring checks. Storage
+// failures use a generic server response so credential material never enters
+// the response body.
+// GET /api/v1/admin/ops/feishu-notification/config
+func (h *OpsHandler) GetFeishuNotificationConfig(c *gin.Context) {
+	if h.opsService == nil {
+		response.Error(c, http.StatusServiceUnavailable, "Ops service not available")
+		return
+	}
+	if err := h.opsService.RequireMonitoringEnabled(c.Request.Context()); err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+
+	config, err := h.opsService.GetFeishuNotificationConfigView(c.Request.Context())
+	if err != nil {
+		response.Error(c, http.StatusInternalServerError, "Failed to get Feishu notification config")
+		return
+	}
+	response.Success(c, config)
+}
+
+// UpdateFeishuNotificationConfig strictly decodes alert preferences and secret
+// inputs after monitoring checks. Blank credentials retain saved values unless
+// their clear flags are set; successful responses expose configuration status
+// only, while validation errors are safe to return as bad requests.
+// PUT /api/v1/admin/ops/feishu-notification/config
+func (h *OpsHandler) UpdateFeishuNotificationConfig(c *gin.Context) {
+	if h.opsService == nil {
+		response.Error(c, http.StatusServiceUnavailable, "Ops service not available")
+		return
+	}
+	if err := h.opsService.RequireMonitoringEnabled(c.Request.Context()); err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+
+	var request ops.OpsFeishuNotificationConfigUpdateRequest
+	if err := response.BindJSONStrict(c, &request); err != nil {
+		response.BadRequest(c, "Invalid request body")
+		return
+	}
+
+	config, err := h.opsService.UpdateFeishuNotificationConfig(c.Request.Context(), &request)
+	if err != nil {
+		response.Error(c, http.StatusBadRequest, err.Error())
+		return
+	}
+	response.Success(c, config)
+}
+
+// TestFeishuNotification sends a fixed message to the saved group bot after
+// administrator and monitoring checks. It accepts no credentials in the test
+// request and returns only an acknowledgement or generic delivery failure.
+// POST /api/v1/admin/ops/feishu-notification/test
+func (h *OpsHandler) TestFeishuNotification(c *gin.Context) {
+	if h.opsService == nil {
+		response.Error(c, http.StatusServiceUnavailable, "Ops service not available")
+		return
+	}
+	if err := h.opsService.RequireMonitoringEnabled(c.Request.Context()); err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	if err := h.opsService.SendFeishuNotificationTest(c.Request.Context()); err != nil {
+		response.Error(c, http.StatusBadGateway, "Feishu test notification failed")
+		return
+	}
+	response.Success(c, gin.H{"sent": true})
 }
 
 // GetAlertRuntimeSettings returns the service's alert interval, leadership, and

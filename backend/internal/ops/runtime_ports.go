@@ -13,7 +13,8 @@ import (
 // attempts, consumer-scoped repository interfaces, and the shared
 // pre-aggregation settings reader. Each job chooses its recovery policy when
 // storage is unavailable. Email callbacks connect alert and report data to the
-// application notification service and plain-mail sender.
+// application notification service and plain-mail sender, while Feishu uses a
+// narrow webhook sender port for alert delivery and saved-config tests.
 
 // JobHeartbeatWriter records background worker execution status and outcomes.
 type JobHeartbeatWriter interface {
@@ -179,6 +180,12 @@ type EmailDelivery struct {
 	// delivery. False skips that recipient, and the calling report or alert
 	// continues its recipient loop.
 	ShouldFallback func(error) bool
+}
+
+// FeishuWebhookSender delivers one text message through a configured Feishu group bot.
+type FeishuWebhookSender interface {
+	// Send delivers text with the supplied endpoint and optional signature secret.
+	Send(context.Context, string, string, string) error
 }
 
 // Notification carries Ops event identity and variables to the notification

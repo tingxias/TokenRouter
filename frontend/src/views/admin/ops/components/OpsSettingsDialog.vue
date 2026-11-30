@@ -13,22 +13,24 @@ import Toggle from '@/components/common/Toggle.vue'
 import type {
   OpsAlertRuntimeSettings,
   EmailNotificationConfig,
+  FeishuNotificationConfig,
+  FeishuNotificationConfigUpdate,
   AlertSeverity,
   OpsAdvancedSettings,
   OpsMetricThresholds,
 } from '../types'
 
-// OpsSettingsDialog.vue edits alert evaluation, email delivery, retention,
-// dashboard display, and metric threshold settings. Each settings family has its
-// own API response and update endpoint, while the dialog presents one validation
-// result and one save action. Missing status-code configuration receives the
-// standard ignored-code defaults when loaded.
+// OpsSettingsDialog.vue edits alert evaluation, email and Feishu delivery,
+// retention, dashboard display, and metric threshold settings. Each settings
+// family has its own API response and update endpoint, while the dialog presents
+// one validation result and one save action. Webhook credentials remain local
+// drafts and the API reports only whether saved values exist.
 //
 // Save normalizes ignored codes and disables enabled email sections with no
 // recipients before issuing independent updates in parallel. A failed update
 // does not roll back successful sibling writes, and the dialog stays open with
-// an error message. Saved and close events are emitted after every requested
-// update succeeds so the dashboard can reload its presentation settings.
+// an error message. Saved and close events follow all requested writes so the
+// dashboard can reload its presentation settings.
 
 // Translation and application notifications supply dialog labels, validation
 // feedback, and settings persistence results for this editor.
@@ -60,6 +62,15 @@ const runtimeSettings = ref<OpsAlertRuntimeSettings | null>(null)
 // emailConfig owns editable alert and report recipient lists and enablement
 // flags before the combined save action.
 const emailConfig = ref<EmailNotificationConfig | null>(null)
+// feishuConfig contains only public preferences and saved-credential presence.
+const feishuConfig = ref<FeishuNotificationConfig | null>(null)
+// Webhook and signature inputs stay in local drafts because server reads omit
+// their saved values; clear flags request explicit removal during save.
+const feishuWebhookInput = ref('')
+const feishuSignSecretInput = ref('')
+const clearFeishuWebhook = ref(false)
+const clearFeishuSignSecret = ref(false)
+const testingFeishu = ref(false)
 // advancedSettings holds retention and dashboard options, including the
 // normalized ignored status codes sent on save.
 const advancedSettings = ref<OpsAdvancedSettings | null>(null)
@@ -128,21 +139,27 @@ function formatIgnoredStatusCodes(codes: number[] | null | undefined): string {
   return parsed.valid ? parsed.codes.join(', ') : '401, 403'
 }
 
-// loadAllSettings retrieves four settings families together before publishing
+// loadAllSettings retrieves five settings families together before publishing
 // their editable values. Missing ignored-code arrays and omitted threshold
 // fields receive defaults, while a failed request reports an error and leaves
 // previous drafts available.
 async function loadAllSettings() {
   loading.value = true
   try {
-    const [runtime, email, advanced, thresholds] = await Promise.all([
+    const [runtime, email, feishu, advanced, thresholds] = await Promise.all([
       opsAPI.getAlertRuntimeSettings(),
       opsAPI.getEmailNotificationConfig(),
+      opsAPI.getFeishuNotificationConfig(),
       opsAPI.getAdvancedSettings(),
       opsAPI.getMetricThresholds(),
     ])
     runtimeSettings.value = runtime
     emailConfig.value = email
+    feishuConfig.value = feishu
+    feishuWebhookInput.value = ''
+    feishuSignSecretInput.value = ''
+    clearFeishuWebhook.value = false
+    clearFeishuSignSecret.value = false
     advancedSettings.value = advanced
     // Older or incomplete settings responses can omit the ignored-code array;
     // seed the editable list so saving has a concrete status selection.
@@ -242,7 +259,7 @@ function removeRecipient(target: 'alert' | 'report', email: string) {
 
 // validation collects evaluator, retention, ignored-code, and metric errors
 // before saving; enabled email lists with no recipients are handled during
-// normalization.
+// normalization, and enabled Feishu delivery requires a saved or replacement URL.
 const validation = computed(() => {
   const errors: string[] = []
 
@@ -252,6 +269,13 @@ const validation = computed(() => {
     if (!Number.isFinite(evalSeconds) || evalSeconds < 1 || evalSeconds > 86400) {
       errors.push(t('admin.ops.runtime.validation.evalIntervalRange'))
     }
+  }
+  if (
+    feishuConfig.value?.enabled &&
+    (!feishuConfig.value.webhook_configured || clearFeishuWebhook.value) &&
+    !feishuWebhookInput.value.trim()
+  ) {
+    errors.push(t('admin.ops.settings.feishuWebhookRequired'))
   }
 
   // Recipient-free email sections pass validation because saveAllSettings
@@ -327,10 +351,10 @@ const validation = computed(() => {
 })
 
 // saveAllSettings validates the dialog and persists each loaded settings family.
-// Email sections with no recipients are disabled, and ignored HTTP codes are
-// normalized before requests begin.
+// Email sections with no recipients are disabled, ignored HTTP codes are
+// normalized, and Feishu credentials are sent only as draft replacements.
 //
-// The four update operations run independently in Promise.all, so one rejection
+// The five update operations run independently in Promise.all, so one rejection
 // can leave other server updates completed and the local drafts already
 // normalized. Failure keeps the dialog open and reports available API detail.
 // Saved and close events follow complete success, and the saving flag resets on
@@ -361,18 +385,34 @@ async function saveAllSettings() {
     // These independent updates can partly succeed before another rejects; success
     // events wait for all results, while failures leave drafts available for
     // correction.
-    await Promise.all([
+    const [, , savedFeishuConfig] = await Promise.all([
       runtimeSettings.value
         ? opsAPI.updateAlertRuntimeSettings(runtimeSettings.value)
         : Promise.resolve(),
       emailConfig.value
         ? opsAPI.updateEmailNotificationConfig(emailConfig.value)
         : Promise.resolve(),
+      feishuConfig.value
+        ? opsAPI.updateFeishuNotificationConfig({
+            ...feishuConfig.value,
+            webhook_url: feishuWebhookInput.value,
+            sign_secret: feishuSignSecretInput.value,
+            clear_webhook: clearFeishuWebhook.value,
+            clear_sign_secret: clearFeishuSignSecret.value,
+          } satisfies FeishuNotificationConfigUpdate)
+        : Promise.resolve(null),
       advancedSettings.value
         ? opsAPI.updateAdvancedSettings(advancedSettings.value)
         : Promise.resolve(),
       opsAPI.updateMetricThresholds(metricThresholds.value),
     ])
+    if (savedFeishuConfig) {
+      feishuConfig.value = savedFeishuConfig
+      feishuWebhookInput.value = ''
+      feishuSignSecretInput.value = ''
+      clearFeishuWebhook.value = false
+      clearFeishuSignSecret.value = false
+    }
     appStore.showSuccess(t('admin.ops.settings.saveSuccess'))
     emit('saved')
     emit('close')
@@ -385,6 +425,26 @@ async function saveAllSettings() {
     )
   } finally {
     saving.value = false
+  }
+}
+
+// testSavedFeishu sends one diagnostic message using saved credentials only.
+// The button requires an existing saved URL, so unsaved local input never
+// reaches the test endpoint; transport errors display a generic localized result.
+async function testSavedFeishu() {
+  if (!feishuConfig.value?.webhook_configured) {
+    appStore.showError(t('admin.ops.settings.feishuSaveBeforeTest'))
+    return
+  }
+  testingFeishu.value = true
+  try {
+    await opsAPI.testFeishuNotification()
+    appStore.showSuccess(t('admin.ops.settings.feishuTestSuccess'))
+  } catch (err) {
+    console.error('[OpsSettingsDialog] Feishu test notification failed', err)
+    appStore.showError(t('admin.ops.settings.feishuTestFailed'))
+  } finally {
+    testingFeishu.value = false
   }
 }
 </script>
@@ -426,7 +486,10 @@ async function saveAllSettings() {
       </div>
     </div>
 
-    <div v-else-if="runtimeSettings && emailConfig && advancedSettings" class="space-y-6">
+    <div
+      v-else-if="runtimeSettings && emailConfig && feishuConfig && advancedSettings"
+      class="space-y-6"
+    >
       <!-- Configuration validation errors -->
       <div
         v-if="!validation.valid"
@@ -515,6 +578,87 @@ async function saveAllSettings() {
           <div v-if="emailConfig.alert.enabled">
             <label class="input-label">{{ t('admin.ops.settings.minSeverity') }}</label>
             <Select v-model="emailConfig.alert.min_severity" :options="severityOptions" />
+          </div>
+        </div>
+      </div>
+
+      <div class="rounded-surface bg-gray-50 p-4 dark:bg-dark-950">
+        <div class="mb-3 flex items-center justify-between gap-4">
+          <div>
+            <h4 class="text-sm font-semibold text-gray-900 dark:text-white">
+              {{ t('admin.ops.settings.feishuTitle') }}
+            </h4>
+            <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+              {{ t('admin.ops.settings.feishuHint') }}
+            </p>
+          </div>
+          <Toggle v-model="feishuConfig.enabled" />
+        </div>
+
+        <div class="space-y-4">
+          <div>
+            <label class="input-label">{{ t('admin.ops.settings.feishuWebhook') }}</label>
+            <input
+              v-model="feishuWebhookInput"
+              type="url"
+              class="input"
+              autocomplete="off"
+              :placeholder="t('admin.ops.settings.feishuWebhookPlaceholder')"
+            />
+            <p
+              v-if="feishuConfig.webhook_configured"
+              class="mt-1 text-xs text-gray-500 dark:text-gray-400"
+            >
+              {{ t('admin.ops.settings.feishuWebhookConfigured') }}
+            </p>
+            <label
+              class="mt-2 inline-flex items-center gap-2 text-xs text-gray-600 dark:text-gray-300"
+            >
+              <input v-model="clearFeishuWebhook" type="checkbox" class="h-4 w-4" />
+              {{ t('admin.ops.settings.feishuClearWebhook') }}
+            </label>
+          </div>
+
+          <div>
+            <label class="input-label">{{ t('admin.ops.settings.feishuSignSecret') }}</label>
+            <input
+              v-model="feishuSignSecretInput"
+              type="password"
+              class="input"
+              autocomplete="new-password"
+              :placeholder="t('admin.ops.settings.feishuSecretPlaceholder')"
+            />
+            <p
+              v-if="feishuConfig.sign_secret_configured"
+              class="mt-1 text-xs text-gray-500 dark:text-gray-400"
+            >
+              {{ t('admin.ops.settings.feishuSignSecretConfigured') }}
+            </p>
+            <label
+              class="mt-2 inline-flex items-center gap-2 text-xs text-gray-600 dark:text-gray-300"
+            >
+              <input v-model="clearFeishuSignSecret" type="checkbox" class="h-4 w-4" />
+              {{ t('admin.ops.settings.feishuClearSignSecret') }}
+            </label>
+          </div>
+
+          <div>
+            <label class="input-label">{{ t('admin.ops.settings.feishuMinSeverity') }}</label>
+            <Select v-model="feishuConfig.min_severity" :options="severityOptions" />
+          </div>
+
+          <div class="flex items-center justify-between gap-4">
+            <p class="text-xs text-gray-500 dark:text-gray-400">
+              {{ t('admin.ops.settings.feishuSaveBeforeTest') }}
+            </p>
+            <button
+              class="btn btn-secondary whitespace-nowrap"
+              type="button"
+              :disabled="testingFeishu || saving || !feishuConfig.webhook_configured"
+              @click="testSavedFeishu"
+            >
+              {{ t('admin.ops.settings.feishuTest') }}
+            </button>
           </div>
         </div>
       </div>

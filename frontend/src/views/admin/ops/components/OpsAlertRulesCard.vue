@@ -20,8 +20,9 @@ import { formatDateTime } from '../utils/opsFormatters'
 // OpsAlertRulesCard.vue edits persisted Ops alert rules through a local draft
 // and validation messages. Metric definitions supply translated descriptions and
 // recommendations, while group-specific metrics require a positive group
-// identifier before submission. Existing rules are cloned for editing so changes
-// remain local until the save request.
+// identifier before submission. Email and Feishu notification switches remain
+// independent rule choices, and existing rules are cloned so changes stay local
+// until the save request.
 //
 // The group selector writes into the optional filters object and removes that
 // object when its last entry is cleared. Create, update, and delete operations
@@ -360,8 +361,8 @@ const windowOptions = computed(() => {
 })
 
 // newRuleDraft creates an enabled error-rate rule with editor defaults.
-// Durations are in minutes, email notification starts enabled, and the caller
-// receives a fresh object for local edits.
+// Durations are in minutes, both notification destinations start enabled, and
+// the caller receives a fresh object for local edits.
 function newRuleDraft(): AlertRule {
   return {
     name: '',
@@ -375,6 +376,7 @@ function newRuleDraft(): AlertRule {
     severity: 'P1',
     cooldown_minutes: 10,
     notify_email: true,
+    notify_feishu: true,
   }
 }
 
@@ -838,6 +840,18 @@ function cancelDelete() {
             }}</span>
             <input
               v-model="draft!.notify_email"
+              type="checkbox"
+              class="h-4 w-4 rounded-compact border-gray-300 text-primary-600 focus:ring-primary-500"
+            />
+          </div>
+          <div
+            class="flex items-center justify-between rounded-surface bg-gray-50 px-4 py-3 dark:bg-dark-900/50 md:col-span-2"
+          >
+            <span class="text-xs font-bold text-gray-700 dark:text-gray-200">{{
+              t('admin.ops.alertRules.form.notifyFeishu')
+            }}</span>
+            <input
+              v-model="draft!.notify_feishu"
               type="checkbox"
               class="h-4 w-4 rounded-compact border-gray-300 text-primary-600 focus:ring-primary-500"
             />

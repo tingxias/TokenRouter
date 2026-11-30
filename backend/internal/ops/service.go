@@ -110,6 +110,7 @@ type OpsService struct {
 	ingressRejectAggregator     *OpsIngressRejectAggregator // bound ingress aggregate observer
 	authCacheInvalidationWorker AuthHealthReader            // bound auth invalidation health reader
 	apiKeyService               KeyHealthReader             // bound key-cache health reader
+	feishuWebhookSender         FeishuWebhookSender         // alert webhook delivery adapter
 
 	// cleanupReloader is assigned after cleanup construction because cleanup reads
 	// these preferences. UpdateOpsAdvancedSettings invokes it synchronously after

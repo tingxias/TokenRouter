@@ -54,8 +54,9 @@ func TestOpsAlertRuleValidation(t *testing.T) {
 }
 
 // TestOpsAlertRuleHTTPDefaultsAndNormalization submits creation and replacement
-// requests with omitted, false, null, and normalized controls. It checks every
-// rule value passed to storage and the successful JSON returned to clients.
+// requests with omitted, false, null, and normalized controls. It checks both
+// channel flags, each rule value passed to storage, and the successful JSON
+// returned to clients.
 func TestOpsAlertRuleHTTPDefaultsAndNormalization(t *testing.T) {
 	metadataTime := time.Date(2026, time.October, 14, 1, 2, 3, 0, time.UTC)
 	tests := []struct {
@@ -66,20 +67,20 @@ func TestOpsAlertRuleHTTPDefaultsAndNormalization(t *testing.T) {
 		{
 			name: "omitted_controls",
 			want: ops.OpsAlertRule{
-				Enabled: true, NotifyEmail: true, Severity: "P2",
+				Enabled: true, NotifyEmail: true, NotifyFeishu: true, Severity: "P2",
 				WindowMinutes: 1, SustainedMinutes: 1,
 			},
 		},
 		{
 			name:    "false_controls",
-			members: `,"enabled":false,"notify_email":false`,
+			members: `,"enabled":false,"notify_email":false,"notify_feishu":false`,
 			want: ops.OpsAlertRule{
 				Severity: "P2", WindowMinutes: 1, SustainedMinutes: 1,
 			},
 		},
 		{
 			name:    "null_controls",
-			members: `,"enabled":null,"notify_email":null,"severity":null,"cooldown_minutes":null,"description":null,"filters":null`,
+			members: `,"enabled":null,"notify_email":null,"notify_feishu":null,"severity":null,"cooldown_minutes":null,"description":null,"filters":null`,
 			want: ops.OpsAlertRule{
 				Severity: "P2", WindowMinutes: 1, SustainedMinutes: 1,
 			},
@@ -88,7 +89,7 @@ func TestOpsAlertRuleHTTPDefaultsAndNormalization(t *testing.T) {
 			name:    "blank_severity",
 			members: `,"severity":"   "`,
 			want: ops.OpsAlertRule{
-				Enabled: true, NotifyEmail: true, Severity: "P2",
+				Enabled: true, NotifyEmail: true, NotifyFeishu: true, Severity: "P2",
 				WindowMinutes: 1, SustainedMinutes: 1,
 			},
 		},
@@ -96,20 +97,20 @@ func TestOpsAlertRuleHTTPDefaultsAndNormalization(t *testing.T) {
 			name:    "empty_filters",
 			members: `,"filters":{}`,
 			want: ops.OpsAlertRule{
-				Enabled: true, NotifyEmail: true, Severity: "P2",
+				Enabled: true, NotifyEmail: true, NotifyFeishu: true, Severity: "P2",
 				WindowMinutes: 1, SustainedMinutes: 1, Filters: map[string]any{},
 			},
 		},
 		{
 			name: "complete_typed_fields",
-			members: `,"enabled":true,"notify_email":false,"severity":" p1 ",` +
+			members: `,"enabled":true,"notify_email":false,"notify_feishu":true,"severity":" p1 ",` +
 				`"window_minutes":60,"sustained_minutes":17,"cooldown_minutes":23,` +
 				`"description":"  retained description  ",` +
 				`"filters":{"platform":"openai","group_id":7,"nested":{"regions":["west",null]}},` +
 				`"created_at":"2026-10-14T01:02:03Z","updated_at":"2026-10-14T01:02:03Z",` +
 				`"last_triggered_at":"2026-10-14T01:02:03Z","unknown_member":{"ignored":true}`,
 			want: ops.OpsAlertRule{
-				Enabled: true, Severity: "P1", WindowMinutes: 60,
+				Enabled: true, NotifyFeishu: true, Severity: "P1", WindowMinutes: 60,
 				SustainedMinutes: 17, CooldownMinutes: 23,
 				Description: "  retained description  ",
 				Filters: map[string]any{
@@ -180,6 +181,7 @@ func TestOpsAlertRuleHTTPValidationOrder(t *testing.T) {
 		{name: "severity_before_boolean_and_description", body: `{` + core + `,"severity":false,"enabled":"false","description":9}`, message: "severity must be a string"},
 		{name: "enabled_before_notify", body: `{` + core + `,"enabled":"false","notify_email":"false"}`, message: "enabled must be a boolean"},
 		{name: "notify_before_window", body: `{` + core + `,"notify_email":"false","window_minutes":null}`, message: "notify_email must be a boolean"},
+		{name: "notify_feishu_type", body: `{` + core + `,"notify_feishu":"false"}`, message: "notify_feishu must be a boolean"},
 		{name: "window_before_sustained", body: `{` + core + `,"window_minutes":null,"sustained_minutes":null}`, message: "window_minutes must be one of: 1, 5, 60"},
 		{name: "window_type", body: `{` + core + `,"window_minutes":1.5}`, message: "window_minutes must be an integer"},
 		{name: "sustained_before_cooldown", body: `{` + core + `,"sustained_minutes":null,"cooldown_minutes":-1}`, message: "sustained_minutes must be between 1 and 1440"},
@@ -322,9 +324,9 @@ func invokeOpsAlertRuleHTTP(t *testing.T, handler *OpsHandler, method, id, body 
 }
 
 // TestAlertRuleCatalogueMatchesNullControls applies one HTTP-valid null request to both catalogue entries.
-// Schema admission and actual create/update handling retain false booleans and normalized defaults rather than dropping those members.
+// Schema admission and create/update handling retain false values for both notification channels instead of dropping explicit null members.
 func TestAlertRuleCatalogueMatchesNullControls(t *testing.T) {
-	raw := `{"name":"rule","metric_type":"error_rate","operator":">","threshold":null,"enabled":null,"notify_email":null,"severity":null,"cooldown_minutes":null,"description":null}`
+	raw := `{"name":"rule","metric_type":"error_rate","operator":">","threshold":null,"enabled":null,"notify_email":null,"notify_feishu":null,"severity":null,"cooldown_minutes":null,"description":null}`
 	for _, method := range []string{http.MethodPost, http.MethodPut} {
 		id := "ops.alert_rules.create"
 		if method == http.MethodPut {
@@ -347,6 +349,7 @@ func TestAlertRuleCatalogueMatchesNullControls(t *testing.T) {
 		}
 		require.False(t, saved.Enabled)
 		require.False(t, saved.NotifyEmail)
+		require.False(t, saved.NotifyFeishu)
 		require.Equal(t, "P2", saved.Severity)
 		require.Zero(t, saved.Threshold)
 	}

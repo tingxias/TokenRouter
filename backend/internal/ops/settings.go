@@ -43,6 +43,7 @@ const (
 	SettingKeyOpsRuntimeLogConfig          = "ops_runtime_log_config"          // runtime logger override storage
 	SettingKeyOpsAlertRuntimeSettings      = "ops_alert_runtime_settings"      // evaluator cadence/silence/lease storage
 	SettingKeyOpsEmailNotificationConfig   = "ops_email_notification_config"   // alert and report preference storage
+	SettingKeyOpsFeishuNotificationConfig  = "ops_feishu_notification_config"  // Feishu alert delivery preferences
 	SettingKeyOpsAdvancedSettings          = "ops_advanced_settings"           // capture/quota/cleanup/display preference storage
 	SettingKeyOpsMetricsIntervalSeconds    = "ops_metrics_interval_seconds"    // system collector cadence storage
 )
