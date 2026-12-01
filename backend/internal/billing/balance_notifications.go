@@ -10,13 +10,13 @@ import (
 )
 
 // balance_notifications.go selects balance and provider-quota alerts and
-// dispatches their email notifications.
+// dispatches their selected operations notification routes.
 // Balance and quota notices are selected after funds or provider usage have
 // changed. Balance checking compares the supplied previous funds with the
 // deducted amount, while quota checking reconstructs earlier usage by
 // subtracting the increment from committed totals. Global switches control both
-// paths. Provider quota dispatch also requires a nonempty verified recipient list;
-// balance dispatch passes the filtered recipient list to the sender.
+// paths. Provider quota addresses are resolved by the Ops notification center;
+// the legacy recipient list remains available as its migration fallback.
 //
 // A transaction quota result takes precedence over rereading usage, but
 // provider dimensions still determine which thresholds apply. When that result
@@ -180,9 +180,9 @@ func (s *BalanceNotifyService) DispatchBalanceLowEmail(ctx context.Context, user
 }
 
 // CheckProviderQuotaAfterIncrement selects alert crossings for a positive
-// committed provider increment. Missing provider/sender/settings, a disabled
-// global switch or absent verified administrator recipients suppresses this
-// check. A selected crossing requires a callable runner. With quotaState,
+// committed provider increment. Missing provider/sender/settings or a disabled
+// global switch suppresses this check; destinations are owned by Ops routing.
+// A selected crossing requires a callable runner. With quotaState,
 // provider dimensions supply alert settings while the transaction result
 // supplies usage and limits.
 //
@@ -198,9 +198,6 @@ func (s *BalanceNotifyService) CheckProviderQuotaAfterIncrement(ctx context.Cont
 		return
 	}
 	adminEmails := s.GetProviderQuotaNotifyEmails(ctx)
-	if len(adminEmails) == 0 {
-		return
-	}
 
 	siteName := s.GetSiteName(ctx)
 	var dims []QuotaNotifyDimension

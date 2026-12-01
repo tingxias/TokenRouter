@@ -34,7 +34,9 @@ import (
 // settings read. User-facing historical error queries use a supplied
 // authenticated owner identity independently of the monitoring gate;
 // administrator reads and writes apply that gate. Filter copies and JSON
-// shrinking preserve only their stated sharing and identity rules.
+// shrinking preserve only their stated sharing and identity rules. The
+// operations notification center is bound before concurrent producers start
+// and remains separate from user-facing notification delivery.
 
 // opsMaxStoredErrorBodyBytes limits prepared diagnostic body/detail bytes;
 // runtime refresh constants govern polling, jitter, query budget, and
@@ -110,6 +112,8 @@ type OpsService struct {
 	ingressRejectAggregator     *OpsIngressRejectAggregator // bound ingress aggregate observer
 	authCacheInvalidationWorker AuthHealthReader            // bound auth invalidation health reader
 	apiKeyService               KeyHealthReader             // bound key-cache health reader
+	feishuWebhookSender         FeishuWebhookSender         // alert webhook delivery adapter
+	opsNotificationCenter       *OpsNotificationCenter      // operations-only channel dispatcher
 
 	// cleanupReloader is assigned after cleanup construction because cleanup reads
 	// these preferences. UpdateOpsAdvancedSettings invokes it synchronously after

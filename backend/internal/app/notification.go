@@ -125,8 +125,8 @@ func provideAlertDelivery(mail *notification.Mailer, n *notification.Notificatio
 
 // provideBalanceNotifications combines balance and provider quota notices with
 // tracked background work.
-func provideBalanceNotifications(sender *notification.AlertDelivery, settings *settings.Store, providers *providerpostgres.ProviderStore, tasks *lifecycle.Tasks) *billing.BalanceNotifyService {
-	return billing.NewBalanceNotifyService(sender, settings, billingQuotaNotifyReader{providers}, func(name string, fn func()) { tasks.Go(name, fn) })
+func provideBalanceNotifications(sender *notification.AlertDelivery, settings *settings.Store, providers *providerpostgres.ProviderStore, opsService *ops.OpsService, tasks *lifecycle.Tasks) *billing.BalanceNotifyService {
+	return billing.NewBalanceNotifyService(&opsBillingAlertSender{legacy: sender, opsService: opsService}, settings, billingQuotaNotifyReader{providers}, func(name string, fn func()) { tasks.Go(name, fn) })
 }
 
 // GetByID converts stored provider data into the billing quota notice view.

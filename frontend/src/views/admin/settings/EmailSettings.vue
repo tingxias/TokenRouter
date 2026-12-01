@@ -233,7 +233,7 @@
     </SettingsSection>
   </SettingsCard>
 
-  <!-- Administrator-managed recipient rows receive provider quota notifications. -->
+  <!-- This setting selects quota events; transport destinations belong to Ops. -->
   <SettingsCard
     :title="t('admin.settings.quotaNotify.title')"
     :description="t('admin.settings.quotaNotify.description')"
@@ -246,33 +246,9 @@
       />
       <Collapse :open="form.provider_quota_notify_enabled" unmount-on-hide>
         <SettingsSubpanel>
-          <RuleListEditor
-            :items="form.provider_quota_notify_emails || []"
-            :title="t('admin.settings.quotaNotify.emails')"
-            :hint="t('admin.settings.quotaNotify.emailsHint')"
-            :add-label="t('admin.settings.quotaNotify.addEmail')"
-            test-id="quota-notify-emails"
-            @add="addQuotaNotifyEmail"
-            @remove="form.provider_quota_notify_emails.splice($event, 1)"
-          >
-            <template #row="{ item: entry }">
-              <div class="flex items-center gap-3">
-                <Toggle
-                  :model-value="!entry.disabled"
-                  size="md"
-                  :aria-label="entry.email || t('admin.settings.quotaNotify.emailPlaceholder')"
-                  @update:model-value="entry.disabled = !entry.disabled"
-                />
-                <input
-                  v-model="entry.email"
-                  type="email"
-                  class="input min-w-0 flex-1"
-                  :aria-label="t('admin.settings.quotaNotify.emails')"
-                  :placeholder="t('admin.settings.quotaNotify.emailPlaceholder')"
-                />
-              </div>
-            </template>
-          </RuleListEditor>
+          <p class="text-sm text-gray-600 dark:text-gray-300">
+            {{ t('admin.settings.quotaNotify.destinationsHint') }}
+          </p>
         </SettingsSubpanel>
       </Collapse>
     </SettingsSection>
@@ -293,8 +269,6 @@ import LocalizedEditor from '@/components/common/LocalizedEditor.vue'
 import { getLocale } from '@/i18n'
 import { useI18n } from 'vue-i18n'
 import Icon from '@/components/icons/Icon.vue'
-import RuleListEditor from '@/components/common/RuleListEditor.vue'
-import Toggle from '@/components/common/Toggle.vue'
 import EmailTemplateEditor from '@/views/admin/settings/EmailTemplateEditor.vue'
 import type { useEmailSettings, EmailSettingsForm } from './useEmailSettings'
 
@@ -324,7 +298,6 @@ const {
   sendingTestEmail,
   smtpPasswordManuallyEdited,
   testEmailAddress,
-  addQuotaNotifyEmail,
   testSmtpConnection,
   sendTestEmail,
 } = props.controller

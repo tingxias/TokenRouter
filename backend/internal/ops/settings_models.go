@@ -4,11 +4,11 @@ import providercore "github.com/TokenFlux/TokenRouter/internal/provider"
 
 // settings_models.go defines the stored Ops preferences consumed by alerting,
 // reporting, logging, and dashboard readers.
-// Ops stores mail, logging, alert runtime, and advanced preferences as separate
-// JSON settings with different readers. Report recipients can fall back to an
-// administrator, while alert mail requires configured addresses. Display
-// thresholds affect dashboard colors, and capture exclusions and retention
-// settings determine the observations retained for diagnosis.
+// Ops stores mail, Feishu webhook, logging, alert runtime, and advanced
+// preferences as separate JSON settings with different readers. Alert delivery
+// credentials stay in the private configuration shape while HTTP responses use
+// a separate presence-only view; report recipients, display thresholds, and
+// capture retention retain their independent policies.
 
 // OpsEmailNotificationConfig holds persisted alert-mail and scheduled-report
 // preferences in one setting.
@@ -93,6 +93,34 @@ type OpsEmailNotificationConfigUpdateRequest struct {
 	Report *OpsEmailReportConfig `json:"report"` // optional report settings replacement
 }
 
+// OpsFeishuNotificationConfig stores private group-webhook credentials and
+// alert delivery preferences in one setting.
+type OpsFeishuNotificationConfig struct {
+	Enabled     bool   `json:"enabled"`      // enable Feishu alert delivery
+	MinSeverity string `json:"min_severity"` // lowest accepted severity
+	WebhookURL  string `json:"webhook_url"`  // credential-bearing Feishu endpoint
+	SignSecret  string `json:"sign_secret"`  // optional Feishu signature secret
+}
+
+// OpsFeishuNotificationConfigView exposes delivery state without returning credentials.
+type OpsFeishuNotificationConfigView struct {
+	Enabled              bool   `json:"enabled"`                // saved alert delivery switch
+	MinSeverity          string `json:"min_severity"`           // saved lowest severity
+	WebhookConfigured    bool   `json:"webhook_configured"`     // whether the webhook is saved
+	SignSecretConfigured bool   `json:"sign_secret_configured"` // whether the signature secret is saved
+}
+
+// OpsFeishuNotificationConfigUpdateRequest replaces preferences while retaining
+// blank credentials unless their matching clear flag is set.
+type OpsFeishuNotificationConfigUpdateRequest struct {
+	Enabled         bool   `json:"enabled"`           // requested delivery switch
+	MinSeverity     string `json:"min_severity"`      // requested lowest severity
+	WebhookURL      string `json:"webhook_url"`       // optional replacement webhook
+	SignSecret      string `json:"sign_secret"`       // optional replacement signature secret
+	ClearWebhook    bool   `json:"clear_webhook"`     // remove the stored webhook
+	ClearSignSecret bool   `json:"clear_sign_secret"` // remove the stored signature secret
+}
+
 // OpsDistributedLockSettings controls Redis leader acquisition for alert
 // evaluation cycles.
 type OpsDistributedLockSettings struct {
@@ -110,7 +138,7 @@ type OpsDistributedLockSettings struct {
 }
 
 // OpsAlertSilenceEntry matches rule or severity selections for suppressing
-// alert email attempts.
+// configured alert notification channels.
 type OpsAlertSilenceEntry struct {
 	// RuleID narrows this silence to a matching evaluated rule when supplied. A
 	// nil pointer leaves the rule identity unconstrained in isOpsAlertSilenced.
@@ -126,18 +154,18 @@ type OpsAlertSilenceEntry struct {
 	Reason       string `json:"reason"` // stored silence explanation text
 }
 
-// OpsAlertSilencingSettings supplies global and selected-rule mail suppression
-// to the evaluator.
+// OpsAlertSilencingSettings supplies global and selected-rule notification
+// suppression to the evaluator.
 type OpsAlertSilencingSettings struct {
 	Enabled bool `json:"enabled"` // enable runtime mail silencing
 
-	// GlobalUntilRFC3339 supplies a global mail-silence deadline in RFC3339 text.
-	// The evaluator accepts valid text and silences while now is strictly before
-	// the parsed end.
+	// GlobalUntilRFC3339 supplies a global notification-silence deadline in
+	// RFC3339 text. The evaluator accepts valid text and silences while now is
+	// strictly before the parsed end.
 	GlobalUntilRFC3339 string `json:"global_until_rfc3339"`
 	GlobalReason       string `json:"global_reason"` // stored global silence explanation
 
-	// Entries contains rule and severity mail silences checked after the global
+	// Entries contains rule and severity silences checked after the global
 	// deadline. The evaluator uses the first applicable entry and leaves raw
 	// metric collection unchanged.
 	Entries []OpsAlertSilenceEntry `json:"entries,omitempty"`

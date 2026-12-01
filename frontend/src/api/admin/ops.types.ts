@@ -634,6 +634,7 @@ export interface AlertRule {
   severity: OpsSeverity // Recorded severity level.
   cooldown_minutes: number // Recorded cooldown minutes.
   notify_email: boolean // Recorded notify email.
+  notify_feishu: boolean // Recorded notify Feishu.
   filters?: Record<string, unknown> // Applied query filters.
   created_at?: string // Record creation timestamp.
   updated_at?: string // Last modification timestamp.
@@ -718,6 +719,88 @@ export interface EmailNotificationConfig {
     provider_health_schedule: string // Provider health schedule.
     provider_health_error_rate_threshold: number // Provider health error rate threshold.
   } // Scheduled report settings.
+}
+
+/**
+ * FeishuNotificationConfig exposes saved preferences and credential presence
+ * without returning webhook values.
+ */
+export interface FeishuNotificationConfig {
+  enabled: boolean // Feature activation flag.
+  min_severity: AlertSeverity | '' // Lowest accepted severity.
+  webhook_configured: boolean // Whether a webhook URL is saved.
+  sign_secret_configured: boolean // Whether a signature secret is saved.
+}
+
+/**
+ * FeishuNotificationConfigUpdate supplies replacements and explicit clear
+ * controls for the saved webhook credentials.
+ */
+export interface FeishuNotificationConfigUpdate {
+  enabled: boolean // Requested alert delivery switch.
+  min_severity: AlertSeverity | '' // Requested lowest severity.
+  webhook_url: string // Optional replacement webhook URL.
+  sign_secret: string // Optional replacement signature secret.
+  clear_webhook: boolean // Remove the saved webhook URL.
+  clear_sign_secret: boolean // Remove the saved signature secret.
+}
+
+/**
+ * OpsNotificationEvent is a system-owned operational event family routed by
+ * the administrator channel center.
+ */
+export type OpsNotificationEvent =
+  'ops.alert' | 'ops.report' | 'provider.quota_alert' | 'provider.upstream_balance_low'
+
+/**
+ * OpsNotificationChannelView contains editable routing fields and presence-only
+ * flags for credentials withheld by the backend.
+ */
+export interface OpsNotificationChannelView {
+  id: string // Stable channel identity.
+  name: string // Administrator-facing name.
+  type: 'email' | 'feishu' // Outbound transport kind.
+  enabled: boolean // Channel delivery switch.
+  events: OpsNotificationEvent[] // Subscribed event families.
+  recipients?: string[] // Email destinations.
+  min_severity?: AlertSeverity | '' // Alert severity floor.
+  rate_limit_per_hour?: number // Email attempt limit.
+  webhook_configured: boolean // Whether a Feishu webhook is saved.
+  sign_secret_configured: boolean // Whether a Feishu signature is saved.
+}
+
+/**
+ * OpsNotificationChannelUpdate replaces one route while blank secret inputs
+ * preserve stored credentials unless a clear flag is selected.
+ */
+export interface OpsNotificationChannelUpdate {
+  id: string // Stable channel identity.
+  name: string // Administrator-facing name.
+  type: 'email' | 'feishu' // Outbound transport kind.
+  enabled: boolean // Channel delivery switch.
+  events: OpsNotificationEvent[] // Subscribed event families.
+  recipients?: string[] // Email destinations.
+  min_severity?: AlertSeverity | '' // Alert severity floor.
+  rate_limit_per_hour?: number // Email attempt limit.
+  webhook_url?: string // Optional Feishu webhook replacement.
+  sign_secret?: string // Optional Feishu signature replacement.
+  clear_webhook?: boolean // Explicitly remove the saved webhook.
+  clear_sign_secret?: boolean // Explicitly remove the saved signature.
+}
+
+/**
+ * OpsNotificationCenterConfig is the complete set of operations-only delivery
+ * channels and subscriptions.
+ */
+export interface OpsNotificationCenterConfig {
+  channels: OpsNotificationChannelView[] // Configured routes.
+}
+
+/**
+ * OpsNotificationCenterConfigUpdate replaces all saved operations channels.
+ */
+export interface OpsNotificationCenterConfigUpdate {
+  channels: OpsNotificationChannelUpdate[] // Complete requested route list.
 }
 
 /**

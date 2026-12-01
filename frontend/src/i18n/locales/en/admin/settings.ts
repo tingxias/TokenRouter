@@ -1216,12 +1216,10 @@ export default {
     },
     quotaNotify: {
       title: 'Provider Quota Notification',
-      description: 'Notify admins when provider quota usage reaches alert threshold',
+      description:
+        'Create an Ops notification event when provider quota usage reaches its threshold',
       enabled: 'Enable Provider Quota Notification',
-      emails: 'Notification Emails',
-      emailsHint: 'Leave empty to disable notifications',
-      addEmail: 'Add Email',
-      emailPlaceholder: 'Enter email address',
+      destinationsHint: 'Manage recipients and delivery channels in Ops Monitoring Settings.',
     },
     subscriptionExpiryNotify: {
       title: 'Subscription Expiry Reminder',

@@ -1,6 +1,6 @@
 # 通知与邮件投递
 
-本文记录通知事件、模板渲染、退订偏好、投递去重、身份邮件队列和 SMTP 确认规则。验证码与密码重置凭据归 `identity`，余额、订阅和提供商阈值由各自业务模块判定，通知模块接收已确定的事件与收件人。
+本文记录用户邮件事件、模板渲染、退订偏好、投递去重、身份邮件队列和 SMTP 确认规则。验证码与密码重置凭据归 `identity`，余额、订阅和提供商阈值由各自业务模块判定，通知模块接收已确定的事件与收件人。运维告警、计划报告、提供商额度及上游余额提醒由 Ops 通知中心决定目标渠道，见[运维监控与告警](../operations/ops_monitoring_and_alerting.md#ops_notification_center)。
 
 ## 章节导航
 
@@ -14,19 +14,20 @@
 <a id="notification_events"></a>
 ## 事件与模板
 
-支持事件包括：认证验证码、密码重置、通知邮箱验证、团队邀请、团队所有权转让、订阅购买、订阅到期提醒、余额不足、充值成功、提供商额度告警（`provider.quota_alert`）、上游余额提醒（`provider.upstream_balance_low`）、审核违规、审核封禁（`content_moderation.account_disabled`）、Ops 告警、计划报告和插件消息（`plugin_message`）。
+用户邮件事件包括：认证验证码、密码重置、通知邮箱验证、团队邀请、团队所有权转让、订阅购买、订阅到期提醒、余额不足、充值成功、审核违规、审核封禁（`content_moderation.account_disabled`）和插件消息（`plugin_message`）。模板注册表仍包含提供商额度告警（`provider.quota_alert`）、上游余额提醒（`provider.upstream_balance_low`）、Ops 告警与计划报告所需的邮件模板；它们是管理员运维事件，由 Ops 通知中心选择邮件或其他运维渠道，不是发给用户的通知。
 
 模板与渲染约束：
 
 - 模板按事件和语言持久化在 settings 中，支持管理员覆盖、预览与占位符校验；自定义模板缺失或校验失败回退对应语言内置模板。HTML 变量默认转义，仅白名单占位符允许原始 HTML。
 - 余额展示单位：充值成功与余额不足读取 `balance_unit_symbol` 和按邮件语言解析的 `balance_unit_name`（缺省为 `$` 与 `USD`），旧模板中紧贴 `current_balance`/`recharge_amount`/`threshold` 的 `$` 自动替换为配置符号（不改数据库原文）。提供商额度与上游钱包沿用各自计量单位。
-- 上游余额提醒：`provider` 用 PostgreSQL 轮次认领防重，调用通知时省略来源标记，每轮最多发 1 次且 SMTP 失败本轮不重试，见[钱包余额邮件提醒](../interfaces/upstream_usage.md#钱包余额邮件提醒)。
+- 运维事件邮件：通知中心选中邮件渠道后，复用本服务的邮件模板与 SMTP 适配器；渠道选择不改变来源服务的触发条件和检查周期。Feishu 静态卡片不经过邮件模板或退订逻辑，失败不自动重试。
+- 上游余额提醒：`provider` 用 PostgreSQL 轮次认领防重，调用 Ops 通知中心前省略来源标记，每轮最多通知一次；若配置了邮件渠道则沿用上游余额模板，其他渠道使用各自格式。失败本轮不重试，见[钱包余额提醒](../interfaces/upstream_usage.md#upstream_balance_alerts)。
 - 插件消息：标题为「插件名: 主题」（按收件人语言解析，排空期可读上一版本名），正文转义 HTML 并将换行转 `<br>`，底部注明来源与退订链接；第三方占位邮箱视为无邮箱；退订覆盖该用户全部插件消息。
 
 <a id="notification_preferences"></a>
 ## 退订与语言
 
-- 可退订范围：仅订阅到期提醒、余额不足通知与插件消息允许退订；验证、交易与其他必需事件不可关闭。
+- 可退订范围：仅订阅到期提醒、用户余额不足通知与插件消息允许退订；验证、交易和运维通知不可通过用户退订关闭。
 - 退订令牌：含收件人、事件和 365 天有效期，使用持久密钥签名；首次生成密钥时进程内加锁串行，避免并发生成使刚签发令牌失效。
 - 退订链接地址：优先数据库 `frontend_url`，空或失败回退部署 `site.frontend_url`，均空时保留相对路径 `/api/v1/settings/email-unsubscribe?token=...`（不使用 `api_base_url`）。详见[站点链接与客户端 API 地址](../interfaces/configuration.md#site_link_addresses)。
 - 语言解析：支持 `en` 与 `zh-Hans`，依次取事件语言 > 账户偏好 > 历史用户偏好 > 邮箱偏好 > 站点默认，站点名、发件人名与充值链接随该语言解析，见[用户侧国际化](../interfaces/user_localization.md#language_selection)。

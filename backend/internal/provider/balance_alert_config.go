@@ -11,9 +11,9 @@ import (
 )
 
 // balance_alert_config.go validates administrator choices for periodic wallet
-// balance emails. Thresholds compare the upstream primary remaining amount as
-// reported, while the reported unit is presentation data. Missing configuration
-// leaves monitoring disabled so existing providers do not begin sending mail.
+// balance reminders. Thresholds compare the upstream primary remaining amount
+// as reported, while destinations are managed in the Ops notification center.
+// Missing configuration leaves monitoring disabled for existing providers.
 
 // Balance alert settings share one Extra key across creation, editing, and
 // polling; interval bounds keep automatic queries at least five minutes apart.
@@ -27,12 +27,12 @@ type BalanceAlertConfig struct {
 	Enabled         bool    `json:"enabled"`          // periodic reminder switch
 	Threshold       float64 `json:"threshold"`        // primary balance cutoff
 	IntervalMinutes int     `json:"interval_minutes"` // minutes
-	RecipientEmail  string  `json:"recipient_email"`  // designated reminder recipient
+	RecipientEmail  string  `json:"recipient_email"`  // legacy fallback recipient
 }
 
 // BalanceAlertConfiguration reads and validates the provider's reminder settings.
 // Missing settings use disabled defaults. Enabled settings require a wallet-capable
-// query; disabling upstream queries suspends monitoring while retaining reminder choices.
+// query, while a nonblank legacy fallback address is still validated when supplied.
 func BalanceAlertConfiguration(p *Record) (BalanceAlertConfig, error) {
 	c := BalanceAlertConfig{Threshold: 1000, IntervalMinutes: 60}
 	if p == nil {
@@ -64,9 +64,14 @@ func BalanceAlertConfiguration(p *Record) (BalanceAlertConfig, error) {
 	if math.IsNaN(c.Threshold) || math.IsInf(c.Threshold, 0) || c.Threshold < 0 || c.IntervalMinutes < 5 || c.IntervalMinutes > 1440 {
 		return c, ErrBalanceAlertConfigInvalid
 	}
-	if c.Enabled {
+	if c.Enabled && c.RecipientEmail != "" {
 		address, err := mail.ParseAddress(c.RecipientEmail)
-		if err != nil || address.Address != c.RecipientEmail || strings.ContainsAny(c.RecipientEmail, "\r\n") || !BalanceAlertSupported(p) {
+		if err != nil || address.Address != c.RecipientEmail || strings.ContainsAny(c.RecipientEmail, "\r\n") {
+			return c, ErrBalanceAlertConfigInvalid
+		}
+	}
+	if c.Enabled {
+		if !BalanceAlertSupported(p) {
 			return c, ErrBalanceAlertConfigInvalid
 		}
 	}

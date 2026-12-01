@@ -6,6 +6,7 @@ import (
 	"errors"
 	"runtime"
 	"runtime/debug"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/redis/go-redis/v9"
@@ -18,8 +19,10 @@ import (
 	egresspostgres "github.com/TokenFlux/TokenRouter/internal/egress/postgres"
 	gatewayhttp "github.com/TokenFlux/TokenRouter/internal/gateway/httpapi"
 	identitypostgres "github.com/TokenFlux/TokenRouter/internal/identity/postgres"
+	"github.com/TokenFlux/TokenRouter/internal/infra/httpclient"
 	logger "github.com/TokenFlux/TokenRouter/internal/infra/telemetry/logging"
 	"github.com/TokenFlux/TokenRouter/internal/notification"
+	notificationfeishu "github.com/TokenFlux/TokenRouter/internal/notification/provider/feishu"
 	"github.com/TokenFlux/TokenRouter/internal/ops"
 	"github.com/TokenFlux/TokenRouter/internal/ops/httpapi"
 	"github.com/TokenFlux/TokenRouter/internal/ops/maintenance"
@@ -36,8 +39,11 @@ import (
 
 // ops.go assembles operational queries, collectors, alerting, reporting, and
 // release maintenance services. Ops shares provider, user, concurrency, quota,
-// and authentication observers with the application. Error recording receives a
-// separately owned queue, while the services receive SQL, Redis, settings, and
+// and authentication observers with the application, and binds email plus
+// the operations notification center before background evaluation starts.
+// That center routes administrator events to email or static Feishu cards, while
+// user messages retain their existing email services. Error recording receives
+// a separately owned queue, and services receive SQL, Redis, settings, and
 // external adapters during construction.
 
 // provideOpsErrorQueue constructs error recording and registers its owned
@@ -81,10 +87,27 @@ func provideOpsAggregation(repo ops.OpsRepository, settings *settings.Store, db 
 	return ops.NewOpsAggregationService(repo, settings, opspostgres.NewAdvisory(db), opsredis.NewRuntime(r), options, pre)
 }
 
-// provideOpsEvaluator constructs alert evaluation with shared Ops data and
-// notification delivery.
-func provideOpsEvaluator(s *ops.OpsService, repo ops.OpsRepository, email *notification.Mailer, notifications *notification.NotificationEmailService, r *redis.Client, options *ops.Options, proxies *egresspostgres.ProxyStore) *ops.OpsAlertEvaluatorService {
+// provideOpsEvaluator binds shared email and Feishu adapters to the operations
+// notification center before constructing background alert evaluation.
+func provideOpsEvaluator(s *ops.OpsService, repo ops.OpsRepository, store *settings.Store, email *notification.Mailer, notifications *notification.NotificationEmailService, feishuSender *notificationfeishu.Sender, r *redis.Client, options *ops.Options, proxies *egresspostgres.ProxyStore) *ops.OpsAlertEvaluatorService {
+	s.SetFeishuWebhookSender(feishuSender)
+	s.SetOpsNotificationCenter(ops.NewOpsNotificationCenter(store, &opsNotificationChannelDelivery{
+		mailer:       email,
+		emailService: notifications,
+		feishuSender: feishuSender,
+	}))
 	return ops.NewOpsAlertEvaluatorService(s, repo, notificationOpsDelivery(email, notifications), opsredis.NewRuntime(r), options, proxies)
+}
+
+// provideFeishuWebhookSender constructs a Feishu sender over the shared HTTP
+// transport with a bounded request timeout. Transport construction failures
+// stop application assembly instead of starting an alert path without delivery.
+func provideFeishuWebhookSender() (*notificationfeishu.Sender, error) {
+	client, err := httpclient.GetClient(httpclient.Options{Timeout: 10 * time.Second})
+	if err != nil {
+		return nil, err
+	}
+	return notificationfeishu.NewSender(client), nil
 }
 
 // provideOpsCleanup constructs data cleanup and attaches its reloader to Ops

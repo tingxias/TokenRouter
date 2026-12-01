@@ -4,8 +4,8 @@ import type { UpstreamBalanceAlertConfig } from '@/api/admin/providers.types'
  * upstreamBalanceAlert.ts reads, validates, and compares provider balance
  * reminder settings for editing forms. Missing or invalid numeric fields use
  * the backend defaults, and unsupported provider modes are saved with
- * reminders disabled. Recipient strings remain editable and are trimmed when
- * constructing the submission.
+ * reminders disabled. Legacy recipient strings are retained for compatibility
+ * and trimmed when constructing the submission.
  */
 
 /**

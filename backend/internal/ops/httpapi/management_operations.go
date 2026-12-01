@@ -356,6 +356,87 @@ var ManagementOperations = map[string]*adminapi.Operation{
 		BrowserPath: "/admin/ops",
 		Input:       adminapi.Arguments("/api/v1/admin/ops/email-notification/config", []string{}, (*ops.OpsEmailNotificationConfigUpdateRequest)(nil)),
 	}),
+	"ops.feishu_notification.config.list": adminapi.Define(adminapi.Operation{
+		ID:     "ops.feishu_notification.config.list",
+		Module: "ops",
+		Title:  "Get Feishu Notification Config",
+		Description: "GetFeishuNotificationConfig returns saved delivery preferences and credential-presence " +
+			"flags after checking monitoring. It never returns the webhook URL or signature secret. " +
+			"Storage failures become generic internal-server responses. This operation is available " +
+			"through read_operation.",
+		Method:      "GET",
+		Path:        "/api/v1/admin/ops/feishu-notification/config",
+		ReadOnly:    true,
+		Response:    "json",
+		BrowserPath: "/admin/ops",
+		Input:       adminapi.Arguments("/api/v1/admin/ops/feishu-notification/config", []string{}, nil),
+	}),
+	"ops.feishu_notification.config.update": adminapi.Define(adminapi.Operation{
+		ID:     "ops.feishu_notification.config.update",
+		Module: "ops",
+		Title:  "Update Feishu Notification Config",
+		Description: "UpdateFeishuNotificationConfig strictly decodes delivery preferences and credential " +
+			"inputs after checking monitoring. Blank secrets retain saved values unless a clear flag is " +
+			"set; successful responses expose only presence flags. Validation failures return bad request. " +
+			"Browser confirmation by the token owner is required.",
+		Method:      "PUT",
+		Path:        "/api/v1/admin/ops/feishu-notification/config",
+		Sensitive:   true,
+		Response:    "json",
+		BrowserPath: "/admin/ops",
+		Input:       adminapi.Arguments("/api/v1/admin/ops/feishu-notification/config", []string{}, (*ops.OpsFeishuNotificationConfigUpdateRequest)(nil)),
+	}),
+	"ops.feishu_notification.test.create": adminapi.Define(adminapi.Operation{
+		ID:     "ops.feishu_notification.test.create",
+		Module: "ops",
+		Title:  "Send Feishu Test Notification",
+		Description: "TestFeishuNotification sends a fixed test message using saved group-bot credentials after " +
+			"administrator and monitoring checks. It accepts no credentials in the request and returns only " +
+			"an acknowledgement or generic delivery failure. Browser confirmation by the token owner is " +
+			"required.",
+		Method:      "POST",
+		Path:        "/api/v1/admin/ops/feishu-notification/test",
+		Sensitive:   true,
+		Response:    "json",
+		BrowserPath: "/admin/ops",
+		Input:       adminapi.Arguments("/api/v1/admin/ops/feishu-notification/test", []string{}, nil),
+	}),
+	"ops.notification_center.config.list": adminapi.Define(adminapi.Operation{
+		ID:          "ops.notification_center.config.list",
+		Module:      "ops",
+		Title:       "Get Ops Notification Channels",
+		Description: "Returns configured operations-only notification channels and credential-presence flags after the monitoring check. The response never includes webhook URLs or signing secrets.",
+		Method:      "GET",
+		Path:        "/api/v1/admin/ops/notification-center/config",
+		ReadOnly:    true,
+		Response:    "json",
+		BrowserPath: "/admin/ops",
+		Input:       adminapi.Arguments("/api/v1/admin/ops/notification-center/config", []string{}, nil),
+	}),
+	"ops.notification_center.config.update": adminapi.Define(adminapi.Operation{
+		ID:          "ops.notification_center.config.update",
+		Module:      "ops",
+		Title:       "Update Ops Notification Channels",
+		Description: "Replaces operations-only notification channel routes after strict request decoding and monitoring checks. Blank secret fields retain saved credentials unless their explicit clear flags are set; browser confirmation by the token owner is required.",
+		Method:      "PUT",
+		Path:        "/api/v1/admin/ops/notification-center/config",
+		Sensitive:   true,
+		Response:    "json",
+		BrowserPath: "/admin/ops",
+		Input:       adminapi.Arguments("/api/v1/admin/ops/notification-center/config", []string{}, (*ops.OpsNotificationCenterConfigUpdateRequest)(nil)),
+	}),
+	"ops.notification_center.channel.test": adminapi.Define(adminapi.Operation{
+		ID:          "ops.notification_center.channel.test",
+		Module:      "ops",
+		Title:       "Test Ops Notification Channel",
+		Description: "Sends a fixed one-way test message through a saved operations notification channel after administrator and monitoring checks. It accepts no credentials and requires browser confirmation by the token owner.",
+		Method:      "POST",
+		Path:        "/api/v1/admin/ops/notification-center/test",
+		Sensitive:   true,
+		Response:    "json",
+		BrowserPath: "/admin/ops",
+		Input:       adminapi.Arguments("/api/v1/admin/ops/notification-center/test", []string{}, (*opsNotificationChannelTestRequest)(nil)),
+	}),
 	"ops.errors.get": adminapi.Define(adminapi.Operation{
 		ID:     "ops.errors.get",
 		Module: "ops",
@@ -917,7 +998,7 @@ func alertRuleArguments(route string) *jsonschema.Schema {
 	body := input.Properties["body"]
 	body.Required = []string{"name", "metric_type", "operator", "threshold"}
 	input.Required = append(input.Required, "body")
-	for _, name := range []string{"enabled", "notify_email", "severity", "description", "cooldown_minutes", "threshold"} {
+	for _, name := range []string{"enabled", "notify_email", "notify_feishu", "severity", "description", "cooldown_minutes", "threshold"} {
 		body.Properties[name] = &jsonschema.Schema{AnyOf: []*jsonschema.Schema{body.Properties[name], {Type: "null"}}}
 	}
 	return input

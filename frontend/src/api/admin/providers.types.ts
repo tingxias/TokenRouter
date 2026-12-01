@@ -664,13 +664,13 @@ export interface BatchUpstreamUsageResponse {
 }
 
 // UpstreamBalanceAlertConfig is the reminder policy stored in
-// extra.upstream_balance_alert. The backend rejects unknown keys and null values, so
-// forms send all four fields.
+// extra.upstream_balance_alert. The backend rejects unknown keys and null values,
+// so forms retain the legacy destination field even though the center owns routing.
 export interface UpstreamBalanceAlertConfig {
   enabled: boolean // scheduled reminder switch
   threshold: number // compared with balance.remaining
   interval_minutes: number // minutes, 5 to 1440
-  recipient_email: string // single recipient address
+  recipient_email: string // optional legacy fallback address
 }
 
 // UpstreamBalanceAlertStatus is the latest persisted reminder attempt for one provider.

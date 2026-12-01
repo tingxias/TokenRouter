@@ -1135,12 +1135,9 @@ export default {
     },
     quotaNotify: {
       title: '提供商限额通知',
-      description: '当提供商配额用量达到告警阈值时通知管理员',
+      description: '当提供商配额用量达到告警阈值时生成运维通知事件',
       enabled: '启用提供商限额通知',
-      emails: '通知邮箱',
-      emailsHint: '留空则不发送通知',
-      addEmail: '添加邮箱',
-      emailPlaceholder: '输入邮箱地址',
+      destinationsHint: '通知目标和发送渠道请在“运维监控设置”的通知渠道中统一配置。',
     },
     subscriptionExpiryNotify: {
       title: '订阅到期提醒',

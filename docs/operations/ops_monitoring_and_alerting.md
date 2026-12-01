@@ -7,6 +7,8 @@
 - [信号流水线](#ops_signal_pipeline)：指标、错误与系统日志的采集与退避规则。
 - [实时与历史查询](#实时与历史查询)：dashboard、错误详情与 QPS WebSocket 的查询口径。
 - [告警评估](#告警评估)：告警规则、静默与通知投递边界。
+- [运维通知中心](#ops_notification_center)：运维事件路由、邮件和飞书卡片渠道及凭据保护。
+- [飞书群机器人通知](#feishu_alert_notifications)：飞书卡片格式、旧配置兼容与失败边界。
 - [计划报告](#计划报告)：日报、周报、Cron 防重与生命周期。
 - [健康与失效](#健康与失效)：排查面板为空、漏报或后台任务故障。
 - [发布查询与维护命令](#ops_release_and_maintenance)：版本检查、更新日志展示与历史拒绝日志清理。
@@ -43,15 +45,35 @@
 
 ## 告警评估
 
-- 评估流程：告警规则包含 `enabled`、metric type、operator、threshold、window、sustained minutes、scope/filter 与通知动作。评估器竞争任务锁周期运行，连续超阈值达到持续时间后创建或更新 active 事件，恢复后关闭或标为 resolved。
-- 静默与通知：静默仅在匹配范围与时间窗口内抑制通知与动作，不影响原始指标采集。邮件通知受全局与运行时限流约束，发送失败写入 heartbeat 与日志且不标为已送达。
+- 评估流程：告警规则包含 `enabled`、metric type、operator、threshold、window、sustained minutes、scope/filter 和通知开关。评估器竞争任务锁周期运行，连续超阈值达到持续时间后创建或更新 active 事件，恢复后关闭或标为 resolved。
+- 静默与通知：静默仅在匹配范围与时间窗口内抑制运维通知，不影响原始指标采集。规则通知开关只启用或关闭告警事件；通知中心按事件订阅、渠道启用状态和最低严重级别选择投递目标。旧配置投影阶段仍按原邮件/飞书规则开关限制渠道。投递失败不回滚事件、不自动重试，`email_sent` 只表示邮件状态。
 - 监控跳过边界：错误规则的 `skip_monitoring` 仅跳过指定客户端错误的常规监控记录，不影响健康、访问、计费与安全审计，详见[网关错误响应策略](../interfaces/gateway_error_policy.md)。
+
+<a id="ops_notification_center"></a>
+## 运维通知中心
+
+- 职责边界：Ops 通知中心管理运维事件与投递渠道，不负责用户通知。告警规则阈值、静默和通知启用开关仍由告警规则管理；报告开关和 Cron 仍由报告设置管理；提供商配额总开关和各提供商钱包阈值仍由原业务设置管理。
+- 当前运维事件：`ops.alert`、`ops.report`、`provider.quota_alert`、`provider.upstream_balance_low`。管理员可创建多个邮件或飞书渠道，并为每个渠道选择一个或多个事件；不同渠道可同时订阅同一事件。
+- 邮件地址：渠道可直接配置收件人。首次保存前，邮件渠道可使用旧事件收件人作为兼容回退；保存后，收件人留空的渠道不会发送。用户侧验证码、充值、余额、订阅等邮件不经过 Ops 通知中心。
+- 保存与迁移：首次读取时，中心把旧告警/报告收件人、飞书告警机器人和提供商限额邮箱投影为可编辑渠道；保存后以新渠道清单为准，事件来源的通知开关不再限制已配置的渠道类型。提供商钱包配置中的 `recipient_email` 仅作为兼容回退字段，管理员不必逐个提供商配置邮箱。
+- 失败边界：邮件和飞书分别尝试，单个渠道失败不阻止其他渠道；发送失败记录在现有任务诊断中，不回滚告警、报告或配额事件，也不自动重试。来源任务仍决定何时生成事件，中心不创建额外的阈值或调度。
+- API：`GET /api/v1/admin/ops/notification-center/config` 读取渠道，`PUT /api/v1/admin/ops/notification-center/config` 替换完整清单，`POST /api/v1/admin/ops/notification-center/test` 发送单渠道测试消息。
+
+<a id="feishu_alert_notifications"></a>
+### 飞书群机器人通知
+
+- 用途范围：Webhook 只发送 Ops 运维通知中心中的运维事件，不替换用户验证码、充值、订单或其他用户业务通知的邮件渠道。
+- 消息形式：发送 Feishu `interactive` 静态卡片，包含标题、摘要和只读字段，没有按钮、回调或双向交互。
+- 配置入口：管理员在 Ops 设置的通知渠道中填写群机器人 Webhook 地址，可选填写签名密钥并选择事件与告警最低级别；测试消息使用已保存的渠道配置。
+- 凭据保护：配置读取只返回“已配置”状态，不回显 Webhook 地址或签名密钥。空白凭据更新保留原值；显式勾选清除后才删除。服务端仅接受 HTTPS 的 `open.feishu.cn` 群机器人地址。
+- 触发规则：只有新建的 firing 事件会尝试告警通知；渠道订阅和最低严重级别参与筛选，运行时静默仍会抑制本次告警。该通道不更新邮件的 `email_sent` 状态。
+- 失败边界：每个匹配事件执行一次 Webhook 尝试；网络、HTTP 或平台拒绝不回显凭据、不自动重试。兼容的旧飞书设置在首次保存通知中心配置前仍可读取；新配置保存后由通知中心管理。
 
 ## 计划报告
 
 - 调度与防重：支持日报、周报、错误摘要与提供商健康报告，使用应用配置时区的 5 字段分钟级 Cron，通过 Redis 任务锁与 last-run key 防重发。
-- 配置校验：收件人、启用项与阈值存数据库运行设置，严格校验结构字段（旧 `report.account_health_*` 返回 400，须使用 `report.provider_health_*`）。
-- 边界与启停：Ops 负责业务触发与变量组装，邮件模板与 SMTP 投递归[通知与邮件投递](../domains/notification_delivery.md)（投递失败不回滚业务）。报告仅作观测摘要，不可作为计费、SLA 赔付或自动恢复依据。停止时等待在途采样、聚合与 cron（含 Reload 遗留任务）结束，受总关闭预算约束，见[启动与关闭](../architecture/system_architecture.md#startup_and_shutdown)。
+- 配置校验：报告开关、Cron 与阈值存数据库运行设置，渠道和事件订阅存运维通知中心；严格校验结构字段（旧 `report.account_health_*` 返回 400，须使用 `report.provider_health_*`）。
+- 边界与启停：Ops 负责报告触发和内容生成，中心按订阅投递邮件模板或飞书卡片，具体投递见[通知与邮件投递](../domains/notification_delivery.md)（失败不回滚业务）。报告仅作观测摘要，不可作为计费、SLA 赔付或自动恢复依据。停止时等待在途采样、聚合与 cron（含 Reload 遗留任务）结束，受总关闭预算约束，见[启动与关闭](../architecture/system_architecture.md#startup_and_shutdown)。
 
 ## 健康与失效
 

@@ -117,9 +117,9 @@ describe('UpstreamBalanceAlertEditor', () => {
     getStatusMock.mockReset()
   })
 
-  // The editor changes threshold, interval, and recipient fields through its visible
-  // controls. Model updates must carry the edited values and retain browser validation
-  // attributes on those inputs.
+  // The editor changes threshold and interval while routing hints direct
+  // administrators to the central channel settings. Numeric controls retain
+  // their browser validation constraints.
   it('emits field edits and applies native validation', async () => {
     const wrapper = mountEditor()
     await wrapper.get('[data-testid="balance-alert-threshold"]').setValue('999')
@@ -132,9 +132,8 @@ describe('UpstreamBalanceAlertEditor', () => {
     await interval.setValue('4')
     expect(interval.element.validity.valid).toBe(false)
 
-    const email = wrapper.get<HTMLInputElement>('[data-testid="balance-alert-email"]')
-    await email.setValue('invalid')
-    expect(email.element.validity.valid).toBe(false)
+    expect(wrapper.find('[data-testid="balance-alert-email"]').exists()).toBe(false)
+    expect(wrapper.text()).toContain('admin.providers.balanceAlert.routingHint')
   })
 
   // An enabled reminder policy is supplied for a provider lacking wallet balance support.

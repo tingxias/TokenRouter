@@ -61,21 +61,9 @@
           </div>
         </div>
 
-        <div>
-          <label :for="`${uid}-email`" class="input-label">{{
-            t('admin.providers.balanceAlert.email')
-          }}</label>
-          <input
-            :id="`${uid}-email`"
-            v-model="recipientEmail"
-            type="email"
-            required
-            autocomplete="email"
-            class="input"
-            placeholder="ops@example.com"
-            data-testid="balance-alert-email"
-          />
-        </div>
+        <SettingsNotice tone="info">
+          {{ t('admin.providers.balanceAlert.routingHint') }}
+        </SettingsNotice>
 
         <div
           v-if="providerId"
@@ -239,13 +227,6 @@ const threshold = computed({
 const interval = computed({
   get: () => model.value.interval_minutes,
   set: (value: number) => update({ interval_minutes: value }),
-})
-
-// recipientEmail proxies the destination address through update while retaining the other
-// fields of the parent-owned reminder policy.
-const recipientEmail = computed({
-  get: () => model.value.recipient_email,
-  set: (value: string) => update({ recipient_email: value }),
 })
 
 // balanceLabel formats a known balance with up to four decimals and its observed unit;

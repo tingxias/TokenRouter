@@ -7,8 +7,8 @@ import "time"
 // Alert evaluation stores the observed value and threshold in an event so
 // administrators can inspect the firing comparison after editing its rule.
 // Consecutive evaluations and the latest fire time control event creation,
-// while saved exact-scope silences can suppress it; runtime mail silencing is
-// represented in separate settings.
+// while email and Feishu rule preferences select independent destinations and
+// saved exact-scope silences can suppress both channels.
 
 // Alert status values distinguish active firing events, ordinary resolution,
 // and administrator-requested resolution in persisted events and the dashboard
@@ -46,7 +46,11 @@ type OpsAlertRule struct {
 	SustainedMinutes int `json:"sustained_minutes"` // minutes
 	CooldownMinutes  int `json:"cooldown_minutes"`  // minutes
 
-	NotifyEmail bool `json:"notify_email"` // request firing email attempts
+	// NotifyEmail and NotifyFeishu preserve the old split-channel schema. Either
+	// true enables the alert event; before center routes are saved, each flag
+	// also restricts compatibility delivery to its named channel.
+	NotifyEmail  bool `json:"notify_email"`  // legacy email delivery flag
+	NotifyFeishu bool `json:"notify_feishu"` // legacy Feishu delivery flag
 
 	// Filters carries optional platform, group_id, and region values read by
 	// parseOpsAlertRuleScope. Platform and group constrain supported metrics;

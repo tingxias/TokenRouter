@@ -14,14 +14,17 @@ func TestBalanceAlertConfiguration(t *testing.T) {
 	c, err := BalanceAlertConfiguration(p)
 	require.NoError(t, err)
 	require.Equal(t, BalanceAlertConfig{Threshold: 1000, IntervalMinutes: 60}, c)
-	for _, raw := range []any{nil, "bad", map[string]any{"enabled": true}, map[string]any{"threshold": -1}, map[string]any{"interval_minutes": 4}, map[string]any{"interval_minutes": 1441}, map[string]any{"interval_minutes": 5.5}, map[string]any{"extra": true}, map[string]any{"threshold": nil}} {
+	for _, raw := range []any{nil, "bad", map[string]any{"threshold": -1}, map[string]any{"interval_minutes": 4}, map[string]any{"interval_minutes": 1441}, map[string]any{"interval_minutes": 5.5}, map[string]any{"extra": true}, map[string]any{"threshold": nil}, map[string]any{"enabled": true, "recipient_email": "not-an-email"}} {
 		p.Extra = map[string]any{UpstreamBalanceAlertExtraKey: raw}
 		_, err := BalanceAlertConfiguration(p)
-		require.Error(t, err)
+		require.Error(t, err, "configuration %#v must be rejected", raw)
 	}
 	p.Extra = map[string]any{UpstreamBalanceAlertExtraKey: BalanceAlertConfig{Enabled: true, Threshold: 1000.5, IntervalMinutes: 5, RecipientEmail: "alerts@example.com"}}
 	_, err = BalanceAlertConfiguration(p)
 	require.NoError(t, err)
+	p.Extra[UpstreamBalanceAlertExtraKey] = BalanceAlertConfig{Enabled: true, Threshold: 1000.5, IntervalMinutes: 5}
+	_, err = BalanceAlertConfiguration(p)
+	require.NoError(t, err, "central channel routing does not require a provider-specific recipient")
 	p.Type = ProviderTypeOAuth
 	_, err = BalanceAlertConfiguration(p)
 	require.Error(t, err)

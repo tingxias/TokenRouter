@@ -295,7 +295,7 @@ func initializeApplication(ctx context.Context, cfg *config.Config, info BuildIn
 	oAuthRefreshAPI := provideProviderRefresh(providerStore, accessTokenCache, manager)
 	grokTokenSource := provideGrokTokens(providerStore, accessTokenCache, grokAuthorization, oAuthRefreshAPI)
 	alertDelivery := provideAlertDelivery(mailer, notificationEmailService)
-	balanceNotifyService := provideBalanceNotifications(alertDelivery, store, providerStore, tasks)
+	balanceNotifyService := provideBalanceNotifications(alertDelivery, store, providerStore, opsService, tasks)
 	systemUsageTransport := provideSystemUsageTransport(transportClient, providerStore, calculator, priceResolver, settlementStore, client, calendar, balanceNotifyService, tasks)
 	grokQuotaService := provideGrokQuota(providerStore, proxyStore, grokTokenSource, transportClient, cfg, postgresStore, runtimeSettings, systemUsageTransport)
 	archive := provideProviderArchive(admin, proxyTransfer, privacyService, grokImportProbeScheduler, grokQuotaService, tasks)
@@ -348,7 +348,7 @@ func initializeApplication(ctx context.Context, cfg *config.Config, info BuildIn
 	archiveHandler := httpapi6.NewArchiveHandler(archive)
 	userAttributeHandler := httpapi4.NewUserAttributeHandler(userAttributeService)
 	upstreamUsageService := provideUpstreamUsage(providerStore, transportClient, cfg, tlsProfiles, manager)
-	balanceAlertMonitor := provideBalanceAlertMonitor(providerStore, upstreamUsageService, notificationEmailService, manager)
+	balanceAlertMonitor := provideBalanceAlertMonitor(providerStore, upstreamUsageService, notificationEmailService, opsService, manager)
 	upstreamUsageHandler := provideUpstreamUsageHTTP(upstreamUsageService, balanceAlertMonitor)
 	scheduledTestPlanRepository := postgres11.NewScheduledTestPlanRepository(db)
 	scheduledTestResultRepository := postgres11.NewScheduledTestResultRepository(db)
@@ -595,7 +595,11 @@ func initializeApplication(ctx context.Context, cfg *config.Config, info BuildIn
 	groupAvailabilityProbeRunnerService := provideGroupProbeRunner(groupAvailabilityProbeRepository, testService, generic, compatible, gemini, cfg, modelAttributeService)
 	appMaintenanceRuntimeReady := provideMaintenanceRuntime(backgroundRefreshService, expiryService, proxyExpiryService, subscriptionExpiryService, announcementExpiryService, scheduledTestRunnerService, groupAvailabilityProbeRunnerService, cfg, manager, concurrencyService, userMessageQueueService)
 	opsMetricsCollector := provideOpsCollector(opsRepository, store, providerStore, concurrencyService, db, redisClient, opsOptions)
-	opsAlertEvaluatorService := provideOpsEvaluator(opsService, opsRepository, mailer, notificationEmailService, redisClient, opsOptions, proxyStore)
+	sender, err := provideFeishuWebhookSender()
+	if err != nil {
+		return nil, err
+	}
+	opsAlertEvaluatorService := provideOpsEvaluator(opsService, opsRepository, store, mailer, notificationEmailService, sender, redisClient, opsOptions, proxyStore)
 	opsCleanupService := provideOpsCleanup(opsRepository, store, opsService, db, redisClient, opsOptions)
 	opsScheduledReportService := provideOpsReports(opsService, userStore, mailer, notificationEmailService, redisClient, opsOptions)
 	opsIngressRejectAggregator := provideOpsIngress(opsRepository, opsService)

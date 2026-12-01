@@ -69,8 +69,8 @@ func TestProviderBalanceAlertDelivery(t *testing.T) {
 	settings := mailtest.NewMemorySettings()
 	require.NoError(t, settings.SetMultiple(ctx, server.Settings()))
 	mail := notification.NewNotificationEmailService(settings, notification.NewMailer(settings, smtp.New()))
-	a := provideBalanceAlertMonitor(store, queries, mail, lifecycle.New())
-	b := provideBalanceAlertMonitor(store, queries, mail, lifecycle.New())
+	a := provideBalanceAlertMonitor(store, queries, mail, nil, lifecycle.New())
+	b := provideBalanceAlertMonitor(store, queries, mail, nil, lifecycle.New())
 	defer func() { require.NoError(t, a.StopContext(ctx)); require.NoError(t, b.StopContext(ctx)) }()
 	var group sync.WaitGroup
 	group.Go(func() { a.RunOnce(ctx) })

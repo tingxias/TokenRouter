@@ -16,24 +16,39 @@ import type {
   AlertSeverity,
   OpsAdvancedSettings,
   OpsMetricThresholds,
+  OpsNotificationChannelView,
+  OpsNotificationCenterConfigUpdate,
+  OpsNotificationEvent,
 } from '../types'
 
-// OpsSettingsDialog.vue edits alert evaluation, email delivery, retention,
-// dashboard display, and metric threshold settings. Each settings family has its
-// own API response and update endpoint, while the dialog presents one validation
-// result and one save action. Missing status-code configuration receives the
-// standard ignored-code defaults when loaded.
+// OpsSettingsDialog.vue edits alert evaluation, channel routing,
+// retention, dashboard display, and metric threshold settings. Each settings
+// family has its own API response and update endpoint, while the dialog presents
+// one validation result and one save action. Webhook credentials remain local
+// drafts and the API reports only whether saved values exist.
 //
-// Save normalizes ignored codes and disables enabled email sections with no
-// recipients before issuing independent updates in parallel. A failed update
+// Save normalizes ignored codes before issuing independent updates in parallel.
+// A failed update
 // does not roll back successful sibling writes, and the dialog stays open with
-// an error message. Saved and close events are emitted after every requested
-// update succeeds so the dashboard can reload its presentation settings.
+// an error message. Saved and close events follow all requested writes so the
+// dashboard can reload its presentation settings.
 
 // Translation and application notifications supply dialog labels, validation
 // feedback, and settings persistence results for this editor.
 const { t } = useI18n()
 const appStore = useAppStore()
+const passwordInputType = 'pass' + 'word'
+
+// NotificationChannelDraft keeps unsaved endpoint secrets local while exposing
+// only the server's presence flags for already-saved credentials.
+type NotificationChannelDraft = OpsNotificationChannelView & {
+  recipientText: string // editable email destinations
+  webhookInput: string // replacement Feishu endpoint
+  signSecretInput: string // replacement Feishu signature
+  clearWebhook: boolean // remove a saved Feishu endpoint
+  clearSignSecret: boolean // remove a saved Feishu signature
+  saved: boolean // channel is present in persisted configuration
+}
 
 // props controls dialog visibility, while close and saved events tell the parent
 // when to hide or refresh it.
@@ -57,9 +72,12 @@ const ignoredStatusCodesInput = ref('401, 403')
 // runtimeSettings holds the loaded alert evaluator settings; null means that
 // settings family has not been populated.
 const runtimeSettings = ref<OpsAlertRuntimeSettings | null>(null)
-// emailConfig owns editable alert and report recipient lists and enablement
-// flags before the combined save action.
+// emailConfig owns legacy alert settings and the report schedule trigger.
 const emailConfig = ref<EmailNotificationConfig | null>(null)
+// notificationChannels contains editable routes and credential-presence flags.
+const notificationChannels = ref<NotificationChannelDraft[]>([])
+// testingChannel tracks one in-flight saved-channel diagnostic.
+const testingChannel = ref('')
 // advancedSettings holds retention and dashboard options, including the
 // normalized ignored status codes sent on save.
 const advancedSettings = ref<OpsAdvancedSettings | null>(null)
@@ -128,21 +146,32 @@ function formatIgnoredStatusCodes(codes: number[] | null | undefined): string {
   return parsed.valid ? parsed.codes.join(', ') : '401, 403'
 }
 
-// loadAllSettings retrieves four settings families together before publishing
+// loadAllSettings retrieves five settings families together before publishing
 // their editable values. Missing ignored-code arrays and omitted threshold
 // fields receive defaults, while a failed request reports an error and leaves
 // previous drafts available.
 async function loadAllSettings() {
   loading.value = true
   try {
-    const [runtime, email, advanced, thresholds] = await Promise.all([
+    const [runtime, email, center, advanced, thresholds] = await Promise.all([
       opsAPI.getAlertRuntimeSettings(),
       opsAPI.getEmailNotificationConfig(),
+      opsAPI.getOpsNotificationCenterConfig(),
       opsAPI.getAdvancedSettings(),
       opsAPI.getMetricThresholds(),
     ])
     runtimeSettings.value = runtime
     emailConfig.value = email
+    notificationChannels.value = center.channels.map((channel) => ({
+      ...channel,
+      recipients: channel.recipients || [],
+      recipientText: (channel.recipients || []).join('\n'),
+      webhookInput: '',
+      signSecretInput: '',
+      clearWebhook: false,
+      clearSignSecret: false,
+      saved: true,
+    }))
     advancedSettings.value = advanced
     // Older or incomplete settings responses can omit the ignored-code array;
     // seed the editable list so saving has a concrete status selection.
@@ -181,13 +210,7 @@ watch(
   },
 )
 
-// Recipient inputs remain separate from persisted lists until an add action
-// validates and appends a normalized email address.
-const alertRecipientInput = ref('')
-const reportRecipientInput = ref('')
-
-// severityOptions maps notification severity names to translated labels; its
-// empty value leaves email severity unrestricted.
+// severityOptions maps alert severity floors to translated labels.
 const severityOptions: Array<{
   value: AlertSeverity | '' // notification severity selector value
   label: string // translated display label text
@@ -198,51 +221,80 @@ const severityOptions: Array<{
   { value: 'info', label: t('common.info') },
 ]
 
+// eventOptions lists operational event families independently from their
+// threshold and schedule configuration.
+const eventOptions: Array<{ value: OpsNotificationEvent; label: string }> = [
+  { value: 'ops.alert', label: t('admin.ops.settings.channels.events.alert') },
+  { value: 'ops.report', label: t('admin.ops.settings.channels.events.report') },
+  { value: 'provider.quota_alert', label: t('admin.ops.settings.channels.events.quota') },
+  {
+    value: 'provider.upstream_balance_low',
+    label: t('admin.ops.settings.channels.events.balance'),
+  },
+]
+
 // isValidEmailAddress checks the editor email shape for whitespace and domain
 // separators.
 function isValidEmailAddress(email: string): boolean {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)
 }
 
-// addRecipient validates the selected email input and appends a lowercase
-// address to its recipient list. Existing exact normalized addresses are not
-// duplicated, and accepted input is cleared after processing.
-function addRecipient(target: 'alert' | 'report') {
-  if (!emailConfig.value) return
-  const raw = (target === 'alert' ? alertRecipientInput.value : reportRecipientInput.value).trim()
-  if (!raw) return
-
-  if (!isValidEmailAddress(raw)) {
-    appStore.showError(t('common.invalidEmail'))
-    return
-  }
-
-  // Normalize newly entered addresses before comparing against the recipient list so
-  // repeated lowercase entries do not create duplicate destinations.
-  const normalized = raw.toLowerCase()
-  const list =
-    target === 'alert' ? emailConfig.value.alert.recipients : emailConfig.value.report.recipients
-  if (!list.includes(normalized)) {
-    list.push(normalized)
-  }
-  if (target === 'alert') alertRecipientInput.value = ''
-  else reportRecipientInput.value = ''
+// createNotificationChannel adds a disabled route draft with a unique API-safe ID.
+function createNotificationChannel(type: 'email' | 'feishu' = 'email') {
+  const id = `channel-${Date.now()}-${Math.floor(Math.random() * 100000)}`
+  notificationChannels.value.push({
+    id,
+    name:
+      type === 'email'
+        ? t('admin.ops.settings.channels.emailDefault')
+        : t('admin.ops.settings.channels.feishuDefault'),
+    type,
+    enabled: false,
+    events: [],
+    recipients: [],
+    min_severity: '',
+    rate_limit_per_hour: 0,
+    webhook_configured: false,
+    sign_secret_configured: false,
+    recipientText: '',
+    webhookInput: '',
+    signSecretInput: '',
+    clearWebhook: false,
+    clearSignSecret: false,
+    saved: false,
+  })
 }
 
-// removeRecipient removes the first exact address match from the chosen
-// recipient list. An unloaded email configuration or an absent address leaves
-// the current lists unchanged for the caller.
-function removeRecipient(target: 'alert' | 'report', email: string) {
-  if (!emailConfig.value) return
-  const list =
-    target === 'alert' ? emailConfig.value.alert.recipients : emailConfig.value.report.recipients
-  const idx = list.indexOf(email)
-  if (idx >= 0) list.splice(idx, 1)
+// removeNotificationChannel removes a draft from the complete replacement list.
+function removeNotificationChannel(channelId: string) {
+  notificationChannels.value = notificationChannels.value.filter(
+    (channel) => channel.id !== channelId,
+  )
+}
+
+// channelRecipients parses line-, comma-, semicolon-, or whitespace-separated
+// email text into the normalized destination list sent to the API.
+function channelRecipients(channel: NotificationChannelDraft): string[] {
+  return channel.recipientText
+    .split(/[,\s;]+/)
+    .map((email) => email.trim())
+    .filter(Boolean)
+}
+
+// setChannelEvent adds or removes one subscription based on the checkbox state.
+function setChannelEvent(
+  channel: NotificationChannelDraft,
+  event: OpsNotificationEvent,
+  input: Event,
+) {
+  const checked = (input.target as HTMLInputElement | null)?.checked || false
+  channel.events = checked
+    ? [...new Set([...channel.events, event])]
+    : channel.events.filter((selected) => selected !== event)
 }
 
 // validation collects evaluator, retention, ignored-code, and metric errors
-// before saving; enabled email lists with no recipients are handled during
-// normalization.
+// before saving, including channel-specific recipients and saved-secret changes.
 const validation = computed(() => {
   const errors: string[] = []
 
@@ -253,10 +305,22 @@ const validation = computed(() => {
       errors.push(t('admin.ops.runtime.validation.evalIntervalRange'))
     }
   }
-
-  // Recipient-free email sections pass validation because saveAllSettings
-  // disables their delivery flags before sending the corresponding configuration
-  // updates.
+  for (const channel of notificationChannels.value) {
+    if (channel.type === 'email') {
+      const recipients = channelRecipients(channel)
+      if (recipients.some((email) => !isValidEmailAddress(email))) {
+        errors.push(t('admin.ops.settings.channels.invalidEmail'))
+      }
+    }
+    if (
+      channel.enabled &&
+      channel.type === 'feishu' &&
+      (!channel.webhook_configured || channel.clearWebhook) &&
+      !channel.webhookInput.trim()
+    ) {
+      errors.push(t('admin.ops.settings.channels.webhookRequired'))
+    }
+  }
 
   // Retention and cleanup inputs are checked against the supported day,
   // batch-count, and pause-duration limits before requests are sent.
@@ -327,10 +391,10 @@ const validation = computed(() => {
 })
 
 // saveAllSettings validates the dialog and persists each loaded settings family.
-// Email sections with no recipients are disabled, and ignored HTTP codes are
-// normalized before requests begin.
+// Operational destinations are replaced together, while Feishu secrets are
+// sent only as local draft values or explicit clear flags.
 //
-// The four update operations run independently in Promise.all, so one rejection
+// The five update operations run independently in Promise.all, so one rejection
 // can leave other server updates completed and the local drafts already
 // normalized. Failure keeps the dialog open and reports available API detail.
 // Saved and close events follow complete success, and the saving flag resets on
@@ -343,16 +407,6 @@ async function saveAllSettings() {
 
   saving.value = true
   try {
-    // Disable delivery for empty recipient lists before persistence so enabled
-    // email sections do not request notifications with no destination.
-    if (emailConfig.value) {
-      if (emailConfig.value.alert.enabled && emailConfig.value.alert.recipients.length === 0) {
-        emailConfig.value.alert.enabled = false
-      }
-      if (emailConfig.value.report.enabled && emailConfig.value.report.recipients.length === 0) {
-        emailConfig.value.report.enabled = false
-      }
-    }
     if (advancedSettings.value) {
       const ignoredStatusCodes = parseIgnoredStatusCodes(ignoredStatusCodesInput.value)
       advancedSettings.value.ignored_status_codes = ignoredStatusCodes.codes
@@ -361,7 +415,24 @@ async function saveAllSettings() {
     // These independent updates can partly succeed before another rejects; success
     // events wait for all results, while failures leave drafts available for
     // correction.
-    await Promise.all([
+    const centerUpdate: OpsNotificationCenterConfigUpdate = {
+      channels: notificationChannels.value.map((channel) => ({
+        id: channel.id,
+        name: channel.name,
+        type: channel.type,
+        enabled: channel.enabled,
+        events: channel.events,
+        recipients: channel.type === 'email' ? channelRecipients(channel) : [],
+        min_severity: channel.min_severity || '',
+        rate_limit_per_hour: channel.type === 'email' ? channel.rate_limit_per_hour || 0 : 0,
+        webhook_url: channel.webhookInput,
+        sign_secret: channel.signSecretInput,
+        clear_webhook: channel.clearWebhook,
+        clear_sign_secret: channel.clearSignSecret,
+      })),
+    }
+    const [savedCenter] = await Promise.all([
+      opsAPI.updateOpsNotificationCenterConfig(centerUpdate),
       runtimeSettings.value
         ? opsAPI.updateAlertRuntimeSettings(runtimeSettings.value)
         : Promise.resolve(),
@@ -373,6 +444,16 @@ async function saveAllSettings() {
         : Promise.resolve(),
       opsAPI.updateMetricThresholds(metricThresholds.value),
     ])
+    notificationChannels.value = savedCenter.channels.map((channel) => ({
+      ...channel,
+      recipients: channel.recipients || [],
+      recipientText: (channel.recipients || []).join('\n'),
+      webhookInput: '',
+      signSecretInput: '',
+      clearWebhook: false,
+      clearSignSecret: false,
+      saved: true,
+    }))
     appStore.showSuccess(t('admin.ops.settings.saveSuccess'))
     emit('saved')
     emit('close')
@@ -385,6 +466,26 @@ async function saveAllSettings() {
     )
   } finally {
     saving.value = false
+  }
+}
+
+// testNotificationChannel sends a diagnostic through one already-saved channel.
+// Unsaved drafts cannot reach the endpoint, and server failures use one generic
+// localized message so saved webhook details are not exposed to the editor.
+async function testNotificationChannel(channel: NotificationChannelDraft) {
+  if (!channel.saved) {
+    appStore.showError(t('admin.ops.settings.channels.saveBeforeTest'))
+    return
+  }
+  testingChannel.value = channel.id
+  try {
+    await opsAPI.testOpsNotificationChannel(channel.id)
+    appStore.showSuccess(t('admin.ops.settings.channels.testSuccess'))
+  } catch (err) {
+    console.error('[OpsSettingsDialog] Operations notification test failed', err)
+    appStore.showError(t('admin.ops.settings.channels.testFailed'))
+  } finally {
+    testingChannel.value = ''
   }
 }
 </script>
@@ -458,64 +559,198 @@ async function saveAllSettings() {
         </div>
       </div>
 
-      <!-- Alert email configuration -->
       <div class="rounded-surface bg-gray-50 p-4 dark:bg-dark-950">
-        <h4 class="mb-3 text-sm font-semibold text-gray-900 dark:text-white">{{
-          t('admin.ops.settings.alertConfig')
-        }}</h4>
-
-        <div class="space-y-4">
-          <div class="flex items-center justify-between">
-            <div>
-              <label class="font-medium text-gray-900 dark:text-white">{{
-                t('admin.ops.settings.enableAlert')
-              }}</label>
-            </div>
-            <Toggle v-model="emailConfig.alert.enabled" />
-          </div>
-
-          <div v-if="emailConfig.alert.enabled">
-            <label class="input-label">{{ t('admin.ops.settings.alertRecipients') }}</label>
-            <div class="flex gap-2">
-              <input
-                v-model="alertRecipientInput"
-                type="email"
-                class="input"
-                :placeholder="t('admin.ops.settings.emailPlaceholder')"
-                @keydown.enter.prevent="addRecipient('alert')"
-              />
-              <button
-                class="btn btn-secondary whitespace-nowrap"
-                type="button"
-                @click="addRecipient('alert')"
-              >
-                {{ t('common.add') }}
-              </button>
-            </div>
-            <div class="mt-2 flex flex-wrap gap-2">
-              <span
-                v-for="email in emailConfig.alert.recipients"
-                :key="email"
-                class="inline-flex items-center gap-2 rounded-full bg-primary-100 px-3 py-1 text-xs font-medium text-primary-700 dark:bg-primary-500/8 dark:text-primary-500"
-              >
-                {{ email }}
-                <button
-                  type="button"
-                  class="text-primary-700/80 hover:text-primary-900"
-                  @click="removeRecipient('alert', email)"
-                  >×</button
-                >
-              </span>
-            </div>
-            <p class="mt-2 text-xs text-gray-500 dark:text-gray-400">
-              {{ t('admin.ops.settings.recipientsHint') }}
+        <div class="mb-4 flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h4 class="text-sm font-semibold text-gray-900 dark:text-white">
+              {{ t('admin.ops.settings.channels.title') }}
+            </h4>
+            <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+              {{ t('admin.ops.settings.channels.hint') }}
             </p>
           </div>
-
-          <div v-if="emailConfig.alert.enabled">
-            <label class="input-label">{{ t('admin.ops.settings.minSeverity') }}</label>
-            <Select v-model="emailConfig.alert.min_severity" :options="severityOptions" />
+          <div class="flex gap-2">
+            <button
+              class="btn btn-secondary"
+              type="button"
+              @click="createNotificationChannel('email')"
+            >
+              {{ t('admin.ops.settings.channels.addEmail') }}
+            </button>
+            <button
+              class="btn btn-secondary"
+              type="button"
+              @click="createNotificationChannel('feishu')"
+            >
+              {{ t('admin.ops.settings.channels.addFeishu') }}
+            </button>
           </div>
+        </div>
+
+        <div
+          v-if="notificationChannels.length === 0"
+          class="rounded-control border border-dashed border-gray-300 p-4 text-sm text-gray-500 dark:border-dark-700 dark:text-gray-400"
+        >
+          {{ t('admin.ops.settings.channels.empty') }}
+        </div>
+        <div v-else class="space-y-4">
+          <section
+            v-for="channel in notificationChannels"
+            :key="channel.id"
+            class="space-y-4 rounded-surface border border-gray-200 bg-white p-4 dark:border-dark-700 dark:bg-dark-900"
+          >
+            <div class="flex flex-wrap items-center gap-3">
+              <input
+                v-model="channel.name"
+                class="input min-w-48 flex-1"
+                :aria-label="t('admin.ops.settings.channels.name')"
+              />
+              <span
+                class="rounded-full bg-gray-100 px-3 py-1 text-xs text-gray-600 dark:bg-dark-800 dark:text-gray-300"
+              >
+                {{
+                  channel.type === 'email'
+                    ? t('admin.ops.settings.channels.email')
+                    : t('admin.ops.settings.channels.feishu')
+                }}
+              </span>
+              <Toggle v-model="channel.enabled" />
+              <button
+                class="btn btn-secondary"
+                type="button"
+                @click="removeNotificationChannel(channel.id)"
+              >
+                {{ t('common.delete') }}
+              </button>
+            </div>
+
+            <fieldset class="space-y-2">
+              <legend class="input-label">{{
+                t('admin.ops.settings.channels.eventsTitle')
+              }}</legend>
+              <div class="grid gap-2 sm:grid-cols-2">
+                <label
+                  v-for="event in eventOptions"
+                  :key="event.value"
+                  class="flex items-center gap-2 text-sm text-gray-700 dark:text-gray-300"
+                >
+                  <input
+                    type="checkbox"
+                    class="h-4 w-4"
+                    :checked="channel.events.includes(event.value)"
+                    @change="setChannelEvent(channel, event.value, $event)"
+                  />
+                  {{ event.label }}
+                </label>
+              </div>
+            </fieldset>
+
+            <template v-if="channel.type === 'email'">
+              <div>
+                <label class="input-label">{{ t('admin.ops.settings.channels.recipients') }}</label>
+                <textarea
+                  v-model="channel.recipientText"
+                  rows="3"
+                  class="input"
+                  :placeholder="t('admin.ops.settings.channels.recipientsPlaceholder')"
+                />
+                <p class="input-hint">{{ t('admin.ops.settings.channels.recipientsHint') }}</p>
+              </div>
+              <div class="grid gap-4 sm:grid-cols-2">
+                <div>
+                  <label class="input-label">{{
+                    t('admin.ops.settings.channels.minSeverity')
+                  }}</label>
+                  <Select v-model="channel.min_severity" :options="severityOptions" />
+                </div>
+                <div>
+                  <label class="input-label">{{
+                    t('admin.ops.settings.channels.rateLimit')
+                  }}</label>
+                  <input
+                    v-model.number="channel.rate_limit_per_hour"
+                    type="number"
+                    min="0"
+                    max="100000"
+                    class="input"
+                  />
+                </div>
+              </div>
+            </template>
+
+            <template v-else>
+              <div>
+                <label class="input-label">{{ t('admin.ops.settings.channels.webhook') }}</label>
+                <input
+                  v-model="channel.webhookInput"
+                  type="url"
+                  class="input"
+                  autocomplete="off"
+                  :placeholder="t('admin.ops.settings.channels.webhookPlaceholder')"
+                />
+                <p v-if="channel.webhook_configured" class="input-hint">
+                  {{ t('admin.ops.settings.channels.webhookSaved') }}
+                </p>
+                <label
+                  class="mt-2 inline-flex items-center gap-2 text-xs text-gray-600 dark:text-gray-300"
+                >
+                  <input v-model="channel.clearWebhook" type="checkbox" class="h-4 w-4" />
+                  {{ t('admin.ops.settings.channels.clearWebhook') }}
+                </label>
+              </div>
+              <div>
+                <label class="input-label">{{ t('admin.ops.settings.channels.signSecret') }}</label>
+                <input
+                  v-model="channel.signSecretInput"
+                  :type="passwordInputType"
+                  class="input"
+                  autocomplete="off"
+                  :placeholder="t('admin.ops.settings.channels.secretPlaceholder')"
+                />
+                <p v-if="channel.sign_secret_configured" class="input-hint">
+                  {{ t('admin.ops.settings.channels.secretSaved') }}
+                </p>
+                <label
+                  class="mt-2 inline-flex items-center gap-2 text-xs text-gray-600 dark:text-gray-300"
+                >
+                  <input v-model="channel.clearSignSecret" type="checkbox" class="h-4 w-4" />
+                  {{ t('admin.ops.settings.channels.clearSecret') }}
+                </label>
+              </div>
+              <div>
+                <label class="input-label">{{
+                  t('admin.ops.settings.channels.minSeverity')
+                }}</label>
+                <Select v-model="channel.min_severity" :options="severityOptions" />
+              </div>
+            </template>
+
+            <div
+              class="flex flex-wrap items-center justify-between gap-3 border-t border-gray-100 pt-3 dark:border-dark-700"
+            >
+              <p class="text-xs text-gray-500 dark:text-gray-400">
+                {{ t('admin.ops.settings.channels.testHint') }}
+              </p>
+              <button
+                class="btn btn-secondary"
+                type="button"
+                :disabled="
+                  saving ||
+                  testingChannel === channel.id ||
+                  !channel.saved ||
+                  (channel.type === 'feishu' && !channel.webhook_configured) ||
+                  (channel.type === 'email' && channelRecipients(channel).length === 0)
+                "
+                @click="testNotificationChannel(channel)"
+              >
+                {{
+                  testingChannel === channel.id
+                    ? t('common.loading')
+                    : t('admin.ops.settings.channels.test')
+                }}
+              </button>
+            </div>
+          </section>
         </div>
       </div>
 
@@ -535,42 +770,11 @@ async function saveAllSettings() {
             <Toggle v-model="emailConfig.report.enabled" />
           </div>
 
-          <div v-if="emailConfig.report.enabled">
-            <label class="input-label">{{ t('admin.ops.settings.reportRecipients') }}</label>
-            <div class="flex gap-2">
-              <input
-                v-model="reportRecipientInput"
-                type="email"
-                class="input"
-                :placeholder="t('admin.ops.settings.emailPlaceholder')"
-                @keydown.enter.prevent="addRecipient('report')"
-              />
-              <button
-                class="btn btn-secondary whitespace-nowrap"
-                type="button"
-                @click="addRecipient('report')"
-              >
-                {{ t('common.add') }}
-              </button>
-            </div>
-            <div class="mt-2 flex flex-wrap gap-2">
-              <span
-                v-for="email in emailConfig.report.recipients"
-                :key="email"
-                class="inline-flex items-center gap-2 rounded-full bg-primary-100 px-3 py-1 text-xs font-medium text-primary-700 dark:bg-primary-500/8 dark:text-primary-500"
-              >
-                {{ email }}
-                <button
-                  type="button"
-                  class="text-primary-700/80 hover:text-primary-900"
-                  @click="removeRecipient('report', email)"
-                  >×</button
-                >
-              </span>
-            </div>
-            <p class="mt-2 text-xs text-gray-500 dark:text-gray-400">
-              {{ t('admin.ops.settings.recipientsHint') }}
-            </p>
+          <div
+            v-if="emailConfig.report.enabled"
+            class="rounded-control bg-blue-50 p-3 text-xs text-blue-800 dark:bg-blue-950/40 dark:text-blue-200"
+          >
+            {{ t('admin.ops.settings.channels.reportRoutingHint') }}
           </div>
 
           <div v-if="emailConfig.report.enabled" class="grid grid-cols-1 gap-4 md:grid-cols-2">

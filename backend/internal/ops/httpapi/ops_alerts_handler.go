@@ -119,11 +119,13 @@ type opsAlertRuleValidatedInput struct {
 	SustainedMinutes int // minutes
 	CooldownMinutes  int // minutes
 
-	// Enabled and NotifyEmail default true when their raw members are absent. A
-	// present false or JSON null produces false. The binder applies these values
-	// after decoding the complete rule.
-	Enabled     bool // rule evaluation enable flag
-	NotifyEmail bool // firing email request flag
+	// Enabled, NotifyEmail, and NotifyFeishu default true when their raw members
+	// are absent. Either notification flag enables delivery through saved center
+	// routes, while each flag limits the matching legacy channel before routes
+	// are saved; false or JSON null remains false.
+	Enabled      bool // rule evaluation enable flag
+	NotifyEmail  bool // legacy email notification flag
+	NotifyFeishu bool // legacy Feishu notification flag
 }
 
 // isPercentOrRateMetric reports whether an exact metric label uses the
@@ -153,10 +155,10 @@ func isPercentOrRateMetric(metricType string) bool {
 // indicators capped at one hundred. JSON null threshold decodes as zero.
 //
 // Missing optional controls select window one, sustained one, cooldown zero, P2
-// severity, and enabled/email true. Present null booleans decode as false,
-// while null severity selects P2. Unknown raw members are ignored here and
-// remain available to the complete typed rule decode, which runs after this
-// validation succeeds.
+// severity, and enabled/email/Feishu true. Present null booleans decode as
+// false, while null severity selects P2. Unknown raw members are ignored here
+// and remain available to the complete typed rule decode, which runs after
+// this validation succeeds.
 func validateOpsAlertRulePayload(raw map[string]json.RawMessage) (*opsAlertRuleValidatedInput, error) {
 	if raw == nil {
 		return nil, fmt.Errorf("invalid request body")
@@ -251,6 +253,13 @@ func validateOpsAlertRulePayload(raw map[string]json.RawMessage) (*opsAlertRuleV
 		}
 	} else {
 		validated.NotifyEmail = true
+	}
+	if v, ok := raw["notify_feishu"]; ok {
+		if err := json.Unmarshal(v, &validated.NotifyFeishu); err != nil {
+			return nil, fmt.Errorf("notify_feishu must be a boolean")
+		}
+	} else {
+		validated.NotifyFeishu = true
 	}
 
 	if v, ok := raw["window_minutes"]; ok {
@@ -418,6 +427,7 @@ func bindOpsAlertRule(c *gin.Context) *ops.OpsAlertRule {
 	rule.Severity = validated.Severity
 	rule.Enabled = validated.Enabled
 	rule.NotifyEmail = validated.NotifyEmail
+	rule.NotifyFeishu = validated.NotifyFeishu
 
 	return &rule
 }

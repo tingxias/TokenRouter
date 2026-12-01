@@ -1,6 +1,6 @@
 # API Key 上游用量查询
 
-本文定义 `type=apikey` 提供商的上游用量查询、钱包余额邮件提醒，以及国产供应商可选的周期监控。`type=bedrock` 不在本文范围内；OAuth 和 Setup Token 的官方用量窗口由 `provider.OAuthUsageService` 单独维护。
+本文定义 `type=apikey` 提供商的上游用量查询、钱包余额运维提醒，以及国产供应商可选的周期监控。`type=bedrock` 不在本文范围内；OAuth 和 Setup Token 的官方用量窗口由 `provider.OAuthUsageService` 单独维护。
 
 管理员手动查询仅用于展示，不影响调度、自动暂停、提供商倍率、本地配额和结算；只有手动开启的上游用量周期监控会写入统一快照，并在余额过低时临时停调。
 
@@ -151,23 +151,26 @@ API Key 提供商（含 Kimi、Zhipu、DeepSeek）用量栏按固定顺序展示
 - Outbox 与 coding 快照：健康状态暂停与恢复事务提交后尽力写 outbox，健康状态与 Redis 更新不在同一事务。coding 模式百分比窗口快照供已有额度阈值和重置时间判断，表示百分比而非货币余额。
 - 访问安全：官方域名可直接监控；自定义中继仅在开启 URL allowlist 且 host 命中 `security.url_allowlist.upstream_hosts` 时后台自动访问。复用提供商代理、TLS 指纹、受保护 Header Override 和 `UpstreamUsageService`。
 
-## 钱包余额邮件提醒
+## 钱包余额提醒
 
-管理员在提供商创建或编辑页配置 `extra.upstream_balance_alert`：
+<a id="upstream_balance_alerts"></a>
+
+管理员在提供商创建或编辑页配置 `extra.upstream_balance_alert`。此设置仅控制是否检查、余额阈值与间隔；收件人和投递渠道在 Ops 运维通知中心配置：
 
 | 字段 | 默认值与约束 |
 | --- | --- |
 | `enabled` | 默认 `false`；仅支持钱包查询适配器，OAuth、Coding Plan 周期额度和 Zhipu payg 不支持 |
 | `threshold` | 默认 `1000` |
 | `interval_minutes` | 默认 `60`，范围 5 至 1440 |
-| `recipient_email` | 单个收件邮箱 |
+| `recipient_email` | 可选的旧版兼容收件邮箱；新表单不再要求填写 |
 
 编辑时省略该对象保留原配置，复制提供商时删除提醒配置；关闭上游查询或停用提供商会暂停检查。
 
-- 前端表单保存（`frontend/src/utils/upstreamBalanceAlert.ts`）：创建页只在开启提醒时写入该对象。编辑页有改动时提交完整对象（关闭开关时阈值、间隔和邮箱随 `enabled=false` 保存）；无改动保留已有对象，原无提醒不新增默认对象；不支持的提供商开关置灰且提交时 `enabled=false`。
+- 通知路由：余额严格低于阈值时生成 `provider.upstream_balance_low` 运维事件，由 Ops 通知中心按事件订阅扇出到已启用渠道。邮件渠道复用既有上游余额模板；没有可用渠道或所有发送失败时，状态接口记录脱敏失败码。本提供商的旧 `recipient_email` 只在兼容路由需要默认邮件收件人时使用。
+- 前端表单保存（`frontend/src/utils/upstreamBalanceAlert.ts`）：创建页只在开启提醒时写入该对象。编辑页有改动时提交完整对象（阈值、间隔和旧收件人字段一起保留）；无改动保留已有对象，原无提醒不新增默认对象；不支持的提供商开关置灰且提交时 `enabled=false`。
 - 前端状态拉取：编辑页展开提醒设置后读取状态接口，切换提供商或关闭面板时使在途请求失效，并清空旧展示和加载状态。
 - 后台扫描与认领：`provider.BalanceAlertMonitor` 每分钟扫描启用的 API Key 提供商，最多并行 4 个检查，单次检查和发信合计最多 2 分钟。`provider_balance_alert_states` 在查询前原子认领轮次并持久化推进下次检查时间。
 - 停机与超时语义：首次启用在下一次扫描检查，停机后只执行当前到期一轮；进程中断或 SMTP 结果不确定时本轮不重试，下次到期重查。超时或服务停止取消后，结果落库仍有独立 5 秒预算，应用等该步结束后再关闭共享存储。
 - 查询与触发条件：查询复用 `UpstreamUsageService`，地址校验同管理员手动查询（全局白名单关闭按配置 URL 格式和 HTTP 规则，开启检上游域名白名单和私网权限）。`balance.remaining` 严格小于阈值时每轮发送一次 `provider.upstream_balance_low` 事件，币种仅展示不参与比较。
-- 失真防护与复核：查询失败或余额缺失不当作零余额，也不使用旧结果发信。发送前复核查询身份和提醒配置，修改凭据、收件人或阈值后旧结果失效。
-- 状态查询：`GET /api/v1/admin/providers/:id/upstream-balance-alert` 返回最近轮次、检查时间、下次检查时间、余额、单位、观测时间、发送确认时间和脱敏错误码（尚无当前配置观测时只返回提供商 ID）。该接口只读持久状态，不发起查询或发信；后台运行状态独立于提供商配置及调度快照，提醒任务不暂停或恢复提供商。
+- 失真防护与复核：查询失败或余额缺失不当作零余额，也不使用旧结果通知。发送前复核查询身份和提醒配置，修改凭据或阈值后旧结果失效。
+- 状态查询：`GET /api/v1/admin/providers/:id/upstream-balance-alert` 返回最近轮次、检查时间、下次检查时间、余额、单位、观测时间、通知确认时间和脱敏错误码（尚无当前配置观测时只返回提供商 ID）。该接口只读持久状态，不发起查询或通知；后台运行状态独立于提供商配置及调度快照，提醒任务不暂停或恢复提供商。

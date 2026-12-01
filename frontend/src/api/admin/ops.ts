@@ -6,6 +6,8 @@ import type {
   AlertRule,
   AlertSilenceCreateRequest,
   EmailNotificationConfig,
+  FeishuNotificationConfig,
+  FeishuNotificationConfigUpdate,
   OpsAdvancedSettings,
   OpsAlertRuntimeSettings,
   OpsConcurrencyStatsResponse,
@@ -20,6 +22,8 @@ import type {
   OpsLatencyHistogramParams,
   OpsLatencyHistogramResponse,
   OpsMetricThresholds,
+  OpsNotificationCenterConfig,
+  OpsNotificationCenterConfigUpdate,
   OpsProviderAvailabilityStatsResponse,
   OpsRealtimeTrafficSummaryResponse,
   OpsRequestDetailsParams,
@@ -444,6 +448,76 @@ export async function updateEmailNotificationConfig(
 }
 
 /**
+ * getFeishuNotificationConfig reads alert preferences without webhook credentials.
+ */
+export async function getFeishuNotificationConfig(): Promise<FeishuNotificationConfig> {
+  const { data } = await apiClient.get<FeishuNotificationConfig>(
+    '/admin/ops/feishu-notification/config',
+  )
+  return data
+}
+
+/**
+ * updateFeishuNotificationConfig serializes editable Feishu preferences and credential changes.
+ * It sends only backend update fields, excluding response-only presence flags rejected by strict JSON decoding.
+ */
+export async function updateFeishuNotificationConfig(
+  config: FeishuNotificationConfigUpdate,
+): Promise<FeishuNotificationConfig> {
+  const request: FeishuNotificationConfigUpdate = {
+    enabled: config.enabled,
+    min_severity: config.min_severity,
+    webhook_url: config.webhook_url,
+    sign_secret: config.sign_secret,
+    clear_webhook: config.clear_webhook,
+    clear_sign_secret: config.clear_sign_secret,
+  }
+  const { data } = await apiClient.put<FeishuNotificationConfig>(
+    '/admin/ops/feishu-notification/config',
+    request,
+  )
+  return data
+}
+
+/**
+ * testFeishuNotification sends a fixed message using the saved bot credentials.
+ */
+export async function testFeishuNotification(): Promise<void> {
+  await apiClient.post('/admin/ops/feishu-notification/test')
+}
+
+/**
+ * getOpsNotificationCenterConfig reads routes without returning secret values.
+ */
+export async function getOpsNotificationCenterConfig(): Promise<OpsNotificationCenterConfig> {
+  const { data } = await apiClient.get<OpsNotificationCenterConfig>(
+    '/admin/ops/notification-center/config',
+  )
+  return data
+}
+
+/**
+ * updateOpsNotificationCenterConfig replaces channel routing and returns the
+ * sanitized saved representation.
+ */
+export async function updateOpsNotificationCenterConfig(
+  config: OpsNotificationCenterConfigUpdate,
+): Promise<OpsNotificationCenterConfig> {
+  const { data } = await apiClient.put<OpsNotificationCenterConfig>(
+    '/admin/ops/notification-center/config',
+    config,
+  )
+  return data
+}
+
+/**
+ * testOpsNotificationChannel sends one fixed diagnostic through a saved route.
+ */
+export async function testOpsNotificationChannel(channelId: string): Promise<void> {
+  await apiClient.post('/admin/ops/notification-center/test', { channel_id: channelId })
+}
+
+/**
  * getAlertRuntimeSettings retrieves alert evaluation, locking, silencing and
  * threshold configuration.
  */
@@ -594,6 +668,12 @@ export const opsAPI = {
   createAlertSilence,
   getEmailNotificationConfig,
   updateEmailNotificationConfig,
+  getFeishuNotificationConfig,
+  updateFeishuNotificationConfig,
+  testFeishuNotification,
+  getOpsNotificationCenterConfig,
+  updateOpsNotificationCenterConfig,
+  testOpsNotificationChannel,
   getAlertRuntimeSettings,
   updateAlertRuntimeSettings,
   getRuntimeLogConfig,

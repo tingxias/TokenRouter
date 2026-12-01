@@ -372,8 +372,8 @@ describe('CreateProviderModal OpenAI provider options', () => {
     )
   })
 
-  // An API-key provider created with reminders on sends the full policy in Extra,
-  // with the recipient trimmed and the numeric fields kept as numbers.
+  // An API-key provider created with reminders on sends the full policy in Extra
+  // without requiring a per-provider destination; channel routing lives in Ops.
   // The balance reminder editor enables a threshold for a supported provider.
   // Creation must persist that enabled policy and amount in the provider
   // metadata.
@@ -386,7 +386,6 @@ describe('CreateProviderModal OpenAI provider options', () => {
     await setSwitch(wrapper.get('[data-testid="balance-alert-enabled"]'), true)
     await wrapper.get('[data-testid="balance-alert-threshold"]').setValue('25.5')
     await wrapper.get('[data-testid="balance-alert-interval"]').setValue('30')
-    await wrapper.get('[data-testid="balance-alert-email"]').setValue(' ops@example.com ')
     await wrapper.get('form#create-provider-form').trigger('submit.prevent')
     await flushPromises()
 
@@ -394,7 +393,7 @@ describe('CreateProviderModal OpenAI provider options', () => {
       enabled: true,
       threshold: 25.5,
       interval_minutes: 30,
-      recipient_email: 'ops@example.com',
+      recipient_email: '',
     })
   })
 
