@@ -54,7 +54,7 @@ func (p *inputTokensAttemptBridge) Context() context.Context { return p.c.Reques
 // current selection.
 func (p *inputTokensAttemptBridge) Select(excluded map[int64]struct{}) (textflow.Selection, bool, error) {
 	start := time.Now()
-	selected, err := p.ports.Execution.SelectInputTokens(p.Context(), p.key.GroupID, p.call.SessionHash, p.call.Model, p.call.RoutingModel, excluded, p.call.Platform)
+	selected, err := p.ports.Execution.SelectInputTokens(p.Context(), p.key.GroupID, p.call.PreviousResponseID, p.call.SessionHash, p.call.Model, p.call.RoutingModel, excluded, p.call.Platform)
 	SetOpsLatencyMs(p.c, OpsRoutingLatencyMsKey, time.Since(start).Milliseconds())
 	if err != nil {
 		return textflow.Selection{}, false, err
@@ -69,12 +69,16 @@ func (p *inputTokensAttemptBridge) Select(excluded map[int64]struct{}) (textflow
 }
 
 // SelectionFailed writes a final preflight error after target selection fails.
-// A previous classified attempt takes precedence through Exhausted. Initial
-// empty selection writes unavailable output; selection business errors and
-// model diagnostics format the remaining cases.
+// Local capability and continuation errors take precedence before a previous
+// classified attempt is formatted through Exhausted. Initial empty selection
+// writes unavailable output; selection business errors and model diagnostics
+// format the remaining cases.
 func (p *inputTokensAttemptBridge) SelectionFailed(err error, last *textflow.AttemptFailure, _ bool) {
 	if err != nil {
 		p.call.Log.Warn("openai_responses_input_tokens.provider_select_failed", zap.Error(err))
+	}
+	if WriteOpenAIModelAttributeError(p.c, err, false) {
+		return
 	}
 	// Retain the last classified upstream error when subsequent selection
 	// fails, giving the client the exhausted attempt's response policy
@@ -126,9 +130,17 @@ func (p *inputTokensAttemptBridge) Forward(_ textflow.Selection) *textflow.Attem
 	return &textflow.AttemptFailure{Cause: err}
 }
 
-// ForwardFailed logs an unclassified count failure with its selected provider
-// ID.
+// ForwardFailed logs an unclassified input-token count failure with its
+// selected provider ID. When the client disconnected mid-request, it marks
+// unwritten responses with 499 via FailoverClientGone and downgrades logging to
+// info instead of emitting an error-level forward failure.
 func (p *inputTokensAttemptBridge) ForwardFailed(selected textflow.Selection, err error) {
+	// Mark canceled unwritten input-token requests with 499 and avoid error-level
+	// logs when the client disconnected mid-request.
+	if FailoverClientGone(p.c) {
+		p.call.Log.Info("openai_responses_input_tokens.client_disconnected", zap.Int64("provider_id", selected.Provider.ID), zap.Error(err))
+		return
+	}
 	p.call.Log.Error("openai_responses_input_tokens.forward_failed", zap.Int64("provider_id", selected.Provider.ID), zap.Error(err))
 }
 

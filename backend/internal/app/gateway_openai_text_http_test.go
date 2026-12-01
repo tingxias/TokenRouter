@@ -1480,7 +1480,7 @@ func TestOpenAIResponses_RejectsUnownedHTTPContinuation(t *testing.T) {
 
 // TestOpenAIResponses_FunctionCallOutputHTTPGuidanceDoesNotSuggestPreviousResponseReuse
 // sends an incomplete function-call output through HTTP Responses. It checks
-// WebSocket v2 guidance and absence of advice to reuse previous_response_id.
+// HTTP 400 call_id guidance and absence of outdated WebSocket-only continuation text.
 func TestOpenAIResponses_FunctionCallOutputHTTPGuidanceDoesNotSuggestPreviousResponseReuse(t *testing.T) {
 	w := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(w)
@@ -1504,8 +1504,39 @@ func TestOpenAIResponses_FunctionCallOutputHTTPGuidanceDoesNotSuggestPreviousRes
 	h.Responses(c)
 
 	require.Equal(t, http.StatusBadRequest, w.Code)
-	require.Contains(t, w.Body.String(), "Responses WebSocket v2")
-	require.NotContains(t, w.Body.String(), "reuse previous_response_id")
+	require.Contains(t, w.Body.String(), "function_call_output requires call_id")
+	require.NotContains(t, w.Body.String(), "Responses WebSocket v2")
+}
+
+// TestOpenAIResponses_CodexStandaloneFunctionCallOutputNormalizedBeforeValidation
+// sends a post-compaction payload containing a missing-call-ID tool output from
+// an official Codex client. Ingress normalization must convert the standalone
+// output before validation so the request passes past HTTP 400 validation.
+func TestOpenAIResponses_CodexStandaloneFunctionCallOutputNormalizedBeforeValidation(t *testing.T) {
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodPost, "/openai/v1/responses", strings.NewReader(
+		`{"model":"gpt-6.2-astra","stream":false,"input":[{"type":"compaction","encrypted_content":"enc_1"},{"type":"function_call_output","namespace":"codex_tui","name":"goal_objective","call_id":null,"output":"Finish the task"}]}`,
+	))
+	c.Request.Header.Set("Content-Type", "application/json")
+	c.Request.Header.Set("User-Agent", "codex-tui/0.172.0 (Windows 10.0.26300; x86_64) WindowsTerminal (codex-tui; 0.172.0)")
+
+	groupID := int64(2)
+	c.Set(string(keyhttp.ContextKeyAPIKey), &apikey.APIKey{
+		ID:      101,
+		GroupID: &groupID,
+		User:    &identity.User{ID: 1},
+	})
+	c.Set(string(authctx.ContextKeyUser), authctx.AuthSubject{
+		UserID:      1,
+		Concurrency: 1,
+	})
+
+	h := newOpenAIHandlerForPreviousResponseIDValidation(t, nil)
+	h.Responses(c)
+
+	require.NotEqual(t, http.StatusBadRequest, w.Code)
+	require.NotContains(t, w.Body.String(), "function_call_output requires call_id")
 }
 
 // GetSessionProviderID returns a fixed cache miss for provider lookup.

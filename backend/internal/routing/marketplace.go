@@ -18,12 +18,12 @@ import (
 )
 
 // marketplace.go assembles authorized group model listings with quotes, route
-// attributes, and optional observations.
-// Visible groups must have active provider counts and requestable model
-// definitions before prices or observations are assembled. Group visibility
-// requires explicit grants for exclusive groups and a resolved catalog.
-// Exclusive results precede public groups; repository order remains stable
-// within each category. Public entrypoints supply no exclusive grants.
+// attributes, and optional observations. Visible groups must have active
+// provider counts and requestable model definitions before prices or
+// observations are assembled. Group visibility requires explicit grants for
+// exclusive groups, excludes denied public groups, and requires a resolved
+// catalog. Exclusive results precede public groups; repository order remains
+// stable within each category. Public entrypoints supply zero-value access.
 //
 // Provider prefetch can share rows across groups; failure selects per-group
 // model resolution instead. Visible definitions retain public IDs, pricing
@@ -110,6 +110,17 @@ type ModelMarketplaceModel struct {
 	// all execute natively. This distinguishes the native subset from the overall
 	// requestable entries carried in Protocols.
 	NativeProtocols []capability.ProtocolID // protocols native across resolved routes
+}
+
+// MarketplaceAccess carries per-account group visibility restrictions for
+// personal marketplace queries. The zero value grants no exclusive groups and
+// denies no public groups.
+type MarketplaceAccess struct {
+	// AllowedGroups admits exclusive groups by ID, while DisabledPublicGroups
+	// excludes public groups by ID; cross-category IDs have no effect on the
+	// other group kind.
+	AllowedGroups        []int64 // authorized exclusive group IDs
+	DisabledPublicGroups []int64 // denied public group IDs
 }
 
 // MarketplaceListOptions chooses whether a marketplace query includes runtime
@@ -277,26 +288,30 @@ func NewMarketplace(groups MarketplaceGroups, settings MarketplaceSettings, mode
 }
 
 // ListPublic returns only public groups using the shared marketplace assembly.
-// No exclusive grants are supplied, even when the HTTP caller happens to have
-// a session. Repository failures and model-resolution failures return errors.
+// No exclusive grants or public-group denials are supplied, even when the HTTP
+// caller happens to have a session. Repository failures and model-resolution
+// failures return errors.
 func (s *Marketplace) ListPublic(ctx context.Context, options MarketplaceListOptions) ([]ModelMarketplaceGroup, error) {
-	return s.ListVisible(ctx, nil, options)
+	return s.ListVisible(ctx, MarketplaceAccess{}, options)
 }
 
-// ListVisible assembles public groups and explicitly authorized exclusive groups.
-// Callers obtain exclusiveGroupIDs from trusted, current user permissions;
-// nil grants restrict the result to public groups. Active repository records
-// require active providers and requestable models before display enrichment.
+// ListVisible assembles eligible public groups and explicitly authorized
+// exclusive groups for an account. Callers populate access from trusted,
+// current user permissions: AllowedGroups admits exclusive groups,
+// DisabledPublicGroups excludes public groups, and the zero value restricts
+// results to all eligible public groups. Active repository records also require
+// active providers and requestable models before display enrichment.
 //
-// Authorization filtering precedes model resolution, attribute batching, and
-// optional observation reads. Exclusive groups precede public groups while
-// preserving repository order within each category. Provider prefetch failures
-// fall back to individual reads; model-resolution failures abort the query.
-// Optional attributes, observations, and currency metadata may remain absent
-// without hiding otherwise eligible groups. IncludeCapacity disables capacity
-// work when false, while probe history remains limited to visible groups.
+// Group access filtering precedes provider prefetch, model resolution,
+// attribute batching, and optional observation reads so excluded groups incur
+// no catalog work. Exclusive groups precede public groups while preserving
+// repository order within each category. Provider prefetch failures fall back
+// to individual reads; model-resolution failures abort the query. Optional
+// attributes, observations, and currency metadata may remain absent without
+// hiding otherwise eligible groups. IncludeCapacity disables capacity work when
+// false, while probe history remains limited to visible groups.
 // @project-doc docs/interfaces/model_catalog_and_marketplace.md#marketplace_visibility
-func (s *Marketplace) ListVisible(ctx context.Context, exclusiveGroupIDs []int64, options MarketplaceListOptions) ([]ModelMarketplaceGroup, error) {
+func (s *Marketplace) ListVisible(ctx context.Context, access MarketplaceAccess, options MarketplaceListOptions) ([]ModelMarketplaceGroup, error) {
 	if s.requestable.Attributes != nil && ModelAttributesFromContext(ctx) == nil {
 		ctx = WithModelAttributes(ctx, s.requestable.Attributes)
 	}
@@ -305,20 +320,48 @@ func (s *Marketplace) ListVisible(ctx context.Context, exclusiveGroupIDs []int64
 		return nil, fmt.Errorf("list active groups: %w", err)
 	}
 
-	allowed := make(map[int64]struct{}, len(exclusiveGroupIDs))
-	for _, id := range exclusiveGroupIDs {
+	allowed := make(map[int64]struct{}, len(access.AllowedGroups))
+	for _, id := range access.AllowedGroups {
 		allowed[id] = struct{}{}
+	}
+	disabledPublic := make(map[int64]struct{}, len(access.DisabledPublicGroups))
+	for _, id := range access.DisabledPublicGroups {
+		disabledPublic[id] = struct{}{}
+	}
+
+	eligibleGroups := make([]Group, 0, len(groups))
+	for i := range groups {
+		group := &groups[i]
+		if group.ActiveProviderCount <= 0 {
+			continue
+		}
+		if group.IsExclusive {
+			if _, authorized := allowed[group.ID]; !authorized {
+				continue
+			}
+		} else {
+			if _, denied := disabledPublic[group.ID]; denied {
+				continue
+			}
+		}
+		eligibleGroups = append(eligibleGroups, *group)
+	}
+	if len(eligibleGroups) == 0 {
+		return []ModelMarketplaceGroup{}, nil
+	}
+	if session := ModelAttributesFromContext(ctx); session != nil {
+		eligibleIDs := make([]int64, 0, len(eligibleGroups))
+		for i := range eligibleGroups {
+			eligibleIDs = append(eligibleIDs, eligibleGroups[i].ID)
+		}
+		session.PrimeGroups(ctx, eligibleIDs)
 	}
 
 	providersByGroup, providersPrefetched := s.PrefetchProviders(ctx)
-	visibleGroups := make([]Group, 0, len(groups))
-	definitions := make(map[int64][]MarketplaceModelDef, len(groups))
-	for i := range groups {
-		group := &groups[i]
-		_, authorized := allowed[group.ID]
-		if (group.IsExclusive && !authorized) || group.ActiveProviderCount <= 0 {
-			continue
-		}
+	visibleGroups := make([]Group, 0, len(eligibleGroups))
+	definitions := make(map[int64][]MarketplaceModelDef, len(eligibleGroups))
+	for i := range eligibleGroups {
+		group := &eligibleGroups[i]
 
 		var models []MarketplaceModelDef
 		var resolveErr error
@@ -760,10 +803,22 @@ func (s *Marketplace) readAttributes(ctx context.Context, definitions map[int64]
 // retain their source allocations. The returned presentation remains read-only.
 func (s *Marketplace) buildPublicModels(ctx context.Context, group *Group, modelDefs []MarketplaceModelDef, attributes map[string]MarketplaceModelAttributes, tierPolicy MarketplaceTierPolicy) []ModelMarketplaceModel {
 	models := make([]ModelMarketplaceModel, 0, len(modelDefs))
+	var openAIPolicy string
+	var quoteFn func(context.Context, MarketplaceQuoteRequest) pricing.ModelDisplayPricing
+	if s.prices != nil && group != nil && len(modelDefs) > 0 {
+		openAIPolicy = group.EffectiveOpenAIFastPolicy()
+		quoteFn = s.prices.Quote
+		if groupQuoter, ok := s.prices.(interface {
+			// GroupQuoter captures one group's billing settings for repeated model quotes.
+			GroupQuoter(context.Context, int64) func(context.Context, MarketplaceQuoteRequest) pricing.ModelDisplayPricing
+		}); ok {
+			quoteFn = groupQuoter.GroupQuoter(ctx, group.ID)
+		}
+	}
 	for _, modelDef := range modelDefs {
 		pricing := pricing.UnknownDisplayPricing()
-		if s.prices != nil && !modelDef.PricingAmbiguous {
-			pricing = s.requestableModelPricing(ctx, group, modelDef, tierPolicy)
+		if quoteFn != nil && !modelDef.PricingAmbiguous {
+			pricing = s.requestableModelPricingWithGroupState(ctx, group, openAIPolicy, modelDef, tierPolicy, quoteFn)
 		}
 		var inputModalities, outputModalities []string
 		var presentation *EffectiveModelAttributes
@@ -848,16 +903,29 @@ func (s *Marketplace) requestableModelPricing(ctx context.Context, group *Group,
 	if s.prices == nil {
 		return pricing.UnknownDisplayPricing()
 	}
+	return s.requestableModelPricingWithGroupState(ctx, group, group.EffectiveOpenAIFastPolicy(), model, policy, s.prices.Quote)
+}
+
+// requestableModelPricingWithGroupState quotes one definition using the group's
+// precomputed OpenAI fast-mode policy and per-group billing quote function.
+func (s *Marketplace) requestableModelPricingWithGroupState(
+	ctx context.Context,
+	group *Group,
+	openAIPolicy string,
+	model MarketplaceModelDef,
+	policy MarketplaceTierPolicy,
+	quoteFn func(context.Context, MarketplaceQuoteRequest) pricing.ModelDisplayPricing,
+) pricing.ModelDisplayPricing {
 	pricingModel := strings.TrimSpace(model.PricingModel)
 	if pricingModel == "" {
 		pricingModel = model.ID
 	}
 	var serviceTiers *pricing.ServiceTierSupport
 	if len(model.AttributeTargets) > 0 {
-		supported := marketplaceRouteServiceTiers(group, model.AttributeTargets, policy)
+		supported := marketplaceRouteServiceTiers(openAIPolicy, model.AttributeTargets, policy)
 		serviceTiers = &supported
 	}
-	return s.prices.Quote(ctx, MarketplaceQuoteRequest{
+	return quoteFn(ctx, MarketplaceQuoteRequest{
 		Model:          pricingModel,
 		GroupID:        group.ID,
 		RateMultiplier: group.RateMultiplier,
@@ -866,12 +934,12 @@ func (s *Marketplace) requestableModelPricing(ctx context.Context, group *Group,
 }
 
 // marketplaceRouteServiceTiers computes the union of non-standard token service
-// tiers that at least one resolved group route can execute and settle. The
-// caller supplies the same non-nil policy snapshot for every target, so a
-// settings change cannot split the advertised prices within one listing.
-func marketplaceRouteServiceTiers(group *Group, targets []modelrules.Target, policy MarketplaceTierPolicy) pricing.ServiceTierSupport {
+// tiers that at least one resolved group route can execute and settle using the
+// group's precomputed OpenAI fast-mode policy. The caller supplies the same
+// non-nil policy snapshot for every target so settings changes cannot split
+// advertised prices within one listing.
+func marketplaceRouteServiceTiers(openAIPolicy string, targets []modelrules.Target, policy MarketplaceTierPolicy) pricing.ServiceTierSupport {
 	var out pricing.ServiceTierSupport
-	openAIPolicy := group.EffectiveOpenAIFastPolicy()
 	for _, target := range targets {
 		tier := policy(target, openAIPolicy)
 		out.Fast = out.Fast || tier.Fast
@@ -930,7 +998,15 @@ func (s *Marketplace) resolveGroupModelsWithProviders(ctx context.Context, group
 		return nil, nil
 	}
 	groupID := group.ID
-	resolution := s.requestable.ResolveWithProviders(ctx, &groupID, "", nil, providers)
+	var resolution RequestableModelsResult
+	// Reuse the already-loaded Group's routing and protocol view when backed by
+	// a PricingConfigService configured with a group reader, preserving nil-policy
+	// semantics when ReadGroup is unconfigured while skipping N redundant SQL reads.
+	if svc, ok := s.requestable.GroupPolicies.(*PricingConfigService); ok && svc.HasGroupReader() {
+		resolution = s.requestable.ResolveWithGroupPolicy(ctx, &groupID, BuildGroupPolicyView(group), "", nil, providers)
+	} else {
+		resolution = s.requestable.ResolveWithProviders(ctx, &groupID, "", nil, providers)
+	}
 	if resolution.Err != nil {
 		return nil, resolution.Err
 	}

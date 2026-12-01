@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 
 	coderws "github.com/coder/websocket"
 	"github.com/gin-gonic/gin"
@@ -167,7 +168,7 @@ func (s *OpenAIWebSocketExecutor) executeWSIngressAdapter(
 
 	state := &gatewayws.IngressState{TurnState: strings.TrimSpace(c.GetHeader(openAIWSTurnStateHeader))}
 
-	normalizer := &gatewayws.RequestNormalizer{State: state, Options: gatewayws.NormalizeOptions{ProviderID: provider.Record.ID, OAuth: provider.View().IsOpenAIOAuth(), ForceHTTPBridge: forceHTTPBridge}, Port: &wsRequestAdapter{wsPassthroughAdapter: &wsPassthroughAdapter{service: s, request: c, provider: provider, hooks: hooks}, client: clientConn, isCodex: isCodexCLI}}
+	normalizer := &gatewayws.RequestNormalizer{State: state, Options: gatewayws.NormalizeOptions{ProviderID: provider.Record.ID, OAuth: provider.View().IsOpenAIOAuth(), ForceHTTPBridge: forceHTTPBridge, Codex: isCodexCLI}, Port: &wsRequestAdapter{wsPassthroughAdapter: &wsPassthroughAdapter{service: s, request: c, provider: provider, hooks: hooks}, client: clientConn, isCodex: isCodexCLI}}
 	parseClientPayload := func(raw []byte, replace bool, turn int) (gatewayws.ClientPayload, error) {
 		// Refresh acquisition and relay settings for this turn. The normalizer keeps
 		// its initially bound service reference, including the blocked-frame write budget.
@@ -175,10 +176,26 @@ func (s *OpenAIWebSocketExecutor) executeWSIngressAdapter(
 		return normalizer.Normalize(ctx, raw, replace, turn)
 	}
 
+	var boundResponsesMu sync.Mutex
+	boundResponses := make(map[string]struct{}, 4)
 	writeClientMessage := func(message []byte) error {
 		writeCtx, cancel := newOpenAIWSDownstreamWriteContext(ctx, hooks, s.openAIWSWriteTimeout())
 		defer cancel()
 		message = gatewayhttp.RestoreCodexToolNamesFromContext(c, message)
+		// Publish provider affinity and user ownership before the client receives a
+		// response.id event, preventing an immediate follow-up HTTP or WS continuation
+		// from racing post-turn bookkeeping.
+		if _, respID, _ := protocolopenai.ParseWSEventEnvelope(message); respID != "" {
+			boundResponsesMu.Lock()
+			_, alreadyBound := boundResponses[respID]
+			if !alreadyBound {
+				boundResponses[respID] = struct{}{}
+			}
+			boundResponsesMu.Unlock()
+			if !alreadyBound {
+				s.bindOpenAIWSResponseIdentity(ctx, c, provider, respID)
+			}
+		}
 		return clientConn.Write(writeCtx, coderws.MessageText, message)
 	}
 
@@ -289,11 +306,11 @@ func (s *OpenAIWebSocketExecutor) executeWSIngressAdapter(
 		return nil
 	}
 
-	acquireTurnLease := func(turn int, preferred string, forcePreferredConn bool, allowRecovery bool) (*openaiws.WSConnLease, error) {
+	acquireTurnLease := func(turn int, preferred string, forcePreferredConn bool, forceNewConn bool, allowRecovery bool) (*openaiws.WSConnLease, error) {
 		req := openaiws.CloneWSAcquireRequest(baseAcquireReq)
 		req.PreferredConnID = strings.TrimSpace(preferred)
 		req.ForcePreferredConn = forcePreferredConn
-		req.ForceNewConn = false
+		req.ForceNewConn = forceNewConn && !forcePreferredConn
 		// Freeze one deadline across reuse, queue wakeups and dialing for this lease;
 		// later turns can take a newer Options snapshot before starting another acquire.
 		acquireTimeout := s.openAIWSAcquireTimeout()
@@ -432,8 +449,8 @@ func (s *OpenAIWebSocketExecutor) executeWSIngressAdapter(
 		RecoverAcquireFn: func(ctx context.Context) error {
 			return s.Requests.Identity.Recover(ctx, provider, provider.View().GetCredential("task_id"))
 		},
-		AcquireFn: func(turn int, preferred string, force bool, allowRecovery bool) (gatewayws.ConnLease, error) {
-			lease, err := acquireTurnLease(turn, preferred, force, allowRecovery)
+		AcquireFn: func(turn int, preferred string, force bool, forceNew bool, allowRecovery bool) (gatewayws.ConnLease, error) {
+			lease, err := acquireTurnLease(turn, preferred, force, forceNew, allowRecovery)
 			if err != nil || lease == nil {
 				return nil, err
 			}

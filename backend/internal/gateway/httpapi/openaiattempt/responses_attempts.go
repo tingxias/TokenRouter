@@ -130,17 +130,34 @@ type responsesAttemptBridge struct {
 	// exchange. Heartbeat subtraction makes RetryReady compare
 	// meaningful bytes rather than committed keepalive traffic.
 	writerSizeBeforeForward int
-	// cyberPolicyHandled and wroteFallback retain different terminal
-	// effects for this request. Cyber handling is passed to completion
-	// capture, while fallback emission controls failure logging after
-	// protocol output handling.
+	// cyberPolicyHandled, wroteFallback, and clientDisconnected retain terminal
+	// effects for this request. Cyber handling is passed to completion capture,
+	// wroteFallback guides failure log severity, and clientDisconnected suppresses
+	// Failed's forward_failed log after client cancellation.
 	// cyberPolicyHandled: current Cyber mark handled. wroteFallback:
-	// missing terminal error supplied.
-	cyberPolicyHandled, wroteFallback bool
+	// missing terminal error supplied. clientDisconnected: client closed request.
+	cyberPolicyHandled, wroteFallback, clientDisconnected bool
+	// requestPayloadHash and hasRequestPayloadHash memoize the SHA-256
+	// digest of the immutable admitted body across Cyber policy recording
+	// and synchronous completion capture.
+	requestPayloadHash    string // cached HashUsageRequestPayload(body)
+	hasRequestPayloadHash bool   // whether requestPayloadHash is populated
 	// retained cross-mode reasoning history
 	passthroughFailoverState openAIPassthroughFailoverState
 	// current terminal-failure diagnostic attributes
 	fields []zap.Field
+}
+
+// payloadHash computes and caches the SHA-256 usage payload digest for the
+// bridge's immutable admitted body. Callers invoke it synchronously before
+// handing snapshots to background workers, allowing marked Cyber handling and
+// completion capture to share a single digest computation.
+func (b *responsesAttemptBridge) payloadHash() string {
+	if !b.hasRequestPayloadHash {
+		b.requestPayloadHash = billing.HashUsageRequestPayload(b.body)
+		b.hasRequestPayloadHash = true
+	}
+	return b.requestPayloadHash
 }
 
 // Select resolves the current request under transport, capability, and
@@ -211,7 +228,7 @@ func (b *responsesAttemptBridge) Select(excluded map[int64]struct{}) (textflow.R
 			Scope:            forwardcore.GatewayFailureScopeRequest,
 			Reason:           forwardcore.OpenAIHTTPContinuationUnsupportedReason,
 			ClientStatusCode: http.StatusBadRequest,
-			ClientMessage:    "previous_response_id requires a native Responses API-key provider for HTTP requests",
+			ClientMessage:    "previous_response_id requires a native Responses API-key provider with HTTP continuation enabled",
 		}
 		b.reqLog.Debug("openai.provider_skipped_http_continuation_unsupported",
 			zap.Int64("provider_id", b.provider.Record.ID),
@@ -320,11 +337,24 @@ func (b *responsesAttemptBridge) Forward() textflow.ResponseOutcome {
 		}()
 		return b.binding().forward(b.c.Request.Context(), b.c, b.provider, attemptBody)
 	}()
-	var cyberBlockBodyHTTP []byte
 	if gatewayhttp.GetOpsCyberPolicy(b.c) != nil {
-		cyberBlockBodyHTTP = b.sessionHashBody
+		// Compute the payload digest only when a Cyber policy mark is present on
+		// the request context, avoiding eager SHA-256 hashing on ordinary attempts.
+		b.cyberPolicyHandled = b.binding().recordCyberPolicyIfMarked(
+			b.c,
+			b.apiKey,
+			b.provider,
+			b.subscription,
+			b.reqModel,
+			err != nil,
+			b.sessionHashBody,
+			gatewayhttp.ClientRequestedUsageFields(b.c, b.groupMapping, b.reqModel, ""),
+			b.payloadHash(),
+			b.nativeCompactionV2,
+		)
+	} else {
+		b.cyberPolicyHandled = false
 	}
-	b.cyberPolicyHandled = b.binding().recordCyberPolicyIfMarked(b.c, b.apiKey, b.provider, b.subscription, b.reqModel, err != nil, cyberBlockBodyHTTP, gatewayhttp.ClientRequestedUsageFields(b.c, b.groupMapping, b.reqModel, ""), billing.HashUsageRequestPayload(b.body), b.nativeCompactionV2)
 	forwardDurationMs := time.Since(forwardStart).Milliseconds()
 	upstreamLatencyMs, _ := GetContextInt64(b.c, gatewayhttp.OpsUpstreamLatencyMsKey)
 	responseLatencyMs := forwardDurationMs
@@ -359,7 +389,7 @@ func (b *responsesAttemptBridge) Complete() {
 	}
 	completionInput := b.captureCompletion(gatewaycapture.OpenAICapture{
 		Result:             res,
-		RequestPayloadHash: billing.HashUsageRequestPayload(b.body),
+		RequestPayloadHash: b.payloadHash(),
 		PricingUsageFields: b.groupMapping.ToUsageFields(b.reqModel, res.UpstreamModel),
 		NativeCompactionV2: b.nativeCompactionV2,
 	})
@@ -486,21 +516,37 @@ func (b *responsesAttemptBridge) Switching(failure *textflow.AttemptFailure, swi
 	b.reqLog.Warn("openai.upstream_failover_switching", failoverSwitchFields...)
 }
 
-// OtherFailure presents local capability errors before recording any upstream
-// failure feedback. For other errors it records Cyber warnings and scheduling
-// failure, then supplies missing Responses error output. It prefers warning evidence carried by the
-// error chain; absent evidence sends the error text to the warning recorder.
+// OtherFailure presents local capability errors and stops on client
+// disconnections before recording any upstream failure feedback. Disconnected
+// clients retain committed headers or select 499 without degrading provider
+// health scores, and clientDisconnected suppresses Failed's error log while
+// leaving outer partial-usage completion intact.
 //
-// After warning handling, communicated-error evidence and adjusted output size
-// decide whether another terminal response is needed. A recorded warning
-// permits fallback while adjusted size remains unchanged, and an already
-// communicated error suppresses fallback. The selected output state is retained
-// for Failed to choose log severity.
+// For remaining errors it records Cyber warnings and scheduling failure, then
+// supplies missing Responses error output. It prefers warning evidence carried
+// by the error chain; absent evidence sends the error text to the warning
+// recorder. After warning handling, communicated-error evidence and adjusted
+// output size decide whether another terminal response is needed. A recorded
+// warning permits fallback while adjusted size remains unchanged, and an
+// already communicated error suppresses fallback. The selected output state is
+// retained for Failed to choose log severity.
 func (b *responsesAttemptBridge) OtherFailure(err error) {
+	b.clientDisconnected = false
 	// Attribute admission can fail before transport. Present it once and stop
 	// here so a local configuration rejection cannot reduce provider health scores.
 	if routing.IsModelAttributeError(err) {
 		b.wroteFallback = b.binding().ensureOpenAIForwardErrorResponse(b.c, *b.streamStarted, err)
+		return
+	}
+	// Stop before provider penalties or fallback synthesis when the client
+	// disconnected, retaining committed headers or selecting 499 while suppressing
+	// Failed's forward_failed error log.
+	if gatewayhttp.MarkClientDisconnect(b.c, b.result != nil && b.result.ClientDisconnect) {
+		b.clientDisconnected = true
+		b.reqLog.Info("openai.client_disconnected",
+			zap.Int64("provider_id", b.provider.Record.ID),
+			zap.Error(err),
+		)
 		return
 	}
 	statusCode := 0
@@ -528,8 +574,14 @@ func (b *responsesAttemptBridge) OtherFailure(err error) {
 	}
 }
 
-// Failed logs the stored Responses forwarding failure at its selected severity.
+// Failed logs the stored Responses forwarding failure at the severity chosen by
+// ShouldLogOpenAIForwardFailureAsWarn. It returns immediately when OtherFailure
+// already logged a client disconnection, preventing duplicate error logs after
+// cancellation.
 func (b *responsesAttemptBridge) Failed() {
+	if b.clientDisconnected {
+		return
+	}
 	if gatewayhttp.ShouldLogOpenAIForwardFailureAsWarn(b.c, b.wroteFallback) {
 		b.reqLog.Warn("openai.forward_failed", b.fields...)
 		return

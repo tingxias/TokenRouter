@@ -108,7 +108,7 @@ docker compose -f deploy/docker-compose.dev.yml up --build
 - 文字与文档：文档、提交信息和界面文案遵循 [humanizer](../../.agents/skills/humanizer/SKILL.md)。跨模块不变量同步到 Project Doc，并在关键手写入口标注唯一 `@project-doc` 锚点。
 - 前端框架与文案：使用 Vue 3、TypeScript、Pinia、Vue Router、Vue I18n 与自建组件，组件和样式见[前端 UI 规范](../architecture/frontend_ui_conventions.md)。可见文案写入 `src/i18n/locales/` 且中英文 key 一致。
 - 状态、API 与锁文件：API 类型与请求集中在 `src/api/`（ESLint 禁止 `src/views/` 与 `src/components/` 直接调用全局 `fetch`），跨页状态放入 store 或 composable，避免在 view 中重复协议。改动依赖须同步更新 `frontend/pnpm-lock.yaml`（CI 使用冻结锁文件）。
-- 支付 SDK 分包：支付页动态导入 Stripe 和 Airwallex SDK，`frontend/vite.config.ts` 通过 Rolldown `codeSplitting` 拆成独立 vendor 包（Airwallex 加载时预取远程脚本，须与同命名空间依赖同包）。调整分包后须核对生产构建依赖图，确保仅由支付流程触发加载。
+- 按需 vendor 分包：入口静态依赖会触发 `vendor-misc` 的 `modulepreload`，`frontend/vite.config.ts` 通过 Rolldown `codeSplitting` 将支付页动态导入的 Stripe、Airwallex（加载时预取远程脚本，须与同命名空间依赖同包）以及创作台和认证背景使用的 Fabric、Cropper（含 `@cropper/*`）、Lottie 拆成独立 vendor 包。调整分包后须核对生产构建 `index.html` 的 `modulepreload` 与依赖图，确保仅由对应流程触发加载。
 
 <a id="backend_file_layout"></a>
 ## 后端文件组织
@@ -250,10 +250,10 @@ make -C backend generate
 | T3 | 跨协议转换矩阵 | `internal/protocol/convert`、`protocol/testkit` | 场景乘转换路线的严格请求规则、`Loss` 语义摘要对账、字节确定性、断流收尾、用量一致与多轮重放定律 | 每次 `make test-go` |
 | T4 | 录制语料回放与普查 | `internal/protocol/{codec/*,convert}`、`protocol/testkit/testdata/corpus` | 清洗入库的真实客户端请求与上游流通过全部定律、未建模字段普查快照（`golden/census`）及密钥与体积检查 | 每次 `make test-go` |
 | T5 | 网关路由场景测试 | `internal/app`（`TestProtocolLab*`、`TestStage7*`） | 完整网关路由配 `testkit/mockupstream`，验证 `routes.txt` 全路线选路、前导帧暂存切号、保活、中途断流、错误格式、转换与原生多轮切换及结算用量 | 每次 `make test-go` |
-| T6 | 客户端实验室 | `internal/app`（`TestClientLab*`）、`tools/clientlab` | 真实 Codex CLI、Claude Code 与 `pi` 子进程连入进程内网关和脚本化或代理上游 | 路径触发 PR、每晚、手动（`make test-clientlab`） |
+| T6 | 客户端实验室 | `internal/app`（`TestClientLab*`、`client_lab*_scenario_test.go`）、`tools/clientlab` | 真实 Codex CLI、Claude Code 与 `pi` 子进程连入进程内网关，覆盖全量 `routes.txt` 路线（含 Antigravity 与 Qoder）、多轮代理工作流、推理/缓存/400 恢复与传输故障边界 | 路径触发 PR、每晚、手动（`make test-clientlab`） |
 
 - 黄金快照：通过环境变量 `TOKENROUTER_UPDATE_GOLDEN=1` 控制 `testkit.Golden` 写回（不注册自定义 `-update` 参数，避免跨包 `go test` 因未知参数失败）。
-- T6 脚本模式：`make test-clientlab` 先在 `tools/clientlab` 执行 `npm ci` 安装锁定的 CLI 版本，再以 `TOKENROUTER_CLIENTLAB=1` 运行默认 `scripted` 模式，全程确定且无外网请求。
+- T6 脚本模式：`make test-clientlab` 先在 `tools/clientlab` 执行 `npm ci` 安装锁定的 CLI 版本，再以 `TOKENROUTER_CLIENTLAB=1` 运行默认 `scripted` 模式，全程确定且无外网请求。脚本模式通过 `TOKENROUTER_CLIENTLAB_CONCURRENCY`（1 到 8，默认 `min(max(GOMAXPROCS, 2), 4)`）控制并行子进程上限；`record` 与 `live` 模式保持串行。
 - 语料录制与清洗：设置 `TOKENROUTER_CLIENTLAB_MODE=record` 把客户端原始请求写入 `.gitignore` 忽略的 `testdata/corpus/_incoming/`，再用 `cmd/corpus import` 脱敏入库并经 `verify` 检查密钥与 15 MiB 上限。
 - T6 线上金丝雀：`TOKENROUTER_CLIENTLAB_MODE=live` 经 `mockupstream` 代理真实供应商；测试强制校验 `TOKENROUTER_CLIENTLAB_CONTAINER=1`，仅允许在 `tools/clientlab/Dockerfile` 一次性非特权容器内运行。
 

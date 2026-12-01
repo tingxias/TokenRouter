@@ -2,8 +2,8 @@
   "total_lines": 77,
   "route_table_lines": 64,
   "off_table_lines": 13,
-  "t6_covered_lines": 63,
-  "t6_exempt_lines": 14,
+  "t6_covered_lines": 69,
+  "t6_exempt_lines": 8,
   "entries": [
     {
       "line_number": 7,
@@ -19,7 +19,8 @@
       ],
       "t6_status": "covered",
       "t6_tests": [
-        "internal/app:TestClientLabIRStage7RouteMatrixScenarios"
+        "internal/app:TestClientLabIRStage7RouteMatrixScenarios",
+        "internal/app:TestClientLabCloudAndOAuthExtendedScenarios"
       ]
     },
     {
@@ -36,7 +37,8 @@
       ],
       "t6_status": "covered",
       "t6_tests": [
-        "internal/app:TestClientLabIRStage7RouteMatrixScenarios"
+        "internal/app:TestClientLabIRStage7RouteMatrixScenarios",
+        "internal/app:TestClientLabCloudAndOAuthExtendedScenarios"
       ]
     },
     {
@@ -126,7 +128,8 @@
       ],
       "t6_status": "covered",
       "t6_tests": [
-        "internal/app:TestClientLabIRStage7RouteMatrixScenarios"
+        "internal/app:TestClientLabIRStage7RouteMatrixScenarios",
+        "internal/app:TestClientLabCloudAndOAuthExtendedScenarios"
       ]
     },
     {
@@ -162,7 +165,8 @@
       ],
       "t6_status": "covered",
       "t6_tests": [
-        "internal/app:TestClientLabIRStage7RouteMatrixScenarios"
+        "internal/app:TestClientLabIRStage7RouteMatrixScenarios",
+        "internal/app:TestClientLabCloudAndOAuthExtendedScenarios"
       ]
     },
     {
@@ -196,7 +200,8 @@
       ],
       "t6_status": "covered",
       "t6_tests": [
-        "internal/app:TestClientLabIRStage7RouteMatrixScenarios"
+        "internal/app:TestClientLabIRStage7RouteMatrixScenarios",
+        "internal/app:TestClientLabCloudAndOAuthExtendedScenarios"
       ]
     },
     {
@@ -213,7 +218,8 @@
       ],
       "t6_status": "covered",
       "t6_tests": [
-        "internal/app:TestClientLabIRStage7RouteMatrixScenarios"
+        "internal/app:TestClientLabIRStage7RouteMatrixScenarios",
+        "internal/app:TestClientLabCloudAndOAuthExtendedScenarios"
       ]
     },
     {
@@ -307,7 +313,8 @@
       ],
       "t6_status": "covered",
       "t6_tests": [
-        "internal/app:TestClientLabIRStage7RouteMatrixScenarios"
+        "internal/app:TestClientLabIRStage7RouteMatrixScenarios",
+        "internal/app:TestClientLabCloudAndOAuthExtendedScenarios"
       ]
     },
     {
@@ -326,7 +333,8 @@
       ],
       "t6_status": "covered",
       "t6_tests": [
-        "internal/app:TestClientLabIRStage7RouteMatrixScenarios"
+        "internal/app:TestClientLabIRStage7RouteMatrixScenarios",
+        "internal/app:TestClientLabCloudAndOAuthExtendedScenarios"
       ]
     },
     {
@@ -480,8 +488,10 @@
         "internal/app:TestProtocolLabStage7RouteMatrixComplete",
         "internal/app:TestProtocolLabIRAntigravityUpstreamMatrix"
       ],
-      "t6_status": "exempt",
-      "t6_exempt_reason": "Section 6.5 Step 4 and Section 6.8 Step 2 exempt Antigravity OAuth v1internal from CLI T6; verified via T3, T4, and T5."
+      "t6_status": "covered",
+      "t6_tests": [
+        "internal/app:TestClientLabAntigravityAndQoderScenarios"
+      ]
     },
     {
       "line_number": 33,
@@ -497,8 +507,10 @@
         "internal/app:TestProtocolLabStage7RouteMatrixComplete",
         "internal/app:TestProtocolLabIRAntigravityUpstreamMatrix"
       ],
-      "t6_status": "exempt",
-      "t6_exempt_reason": "Section 6.5 Step 4 and Section 6.8 Step 2 exempt Antigravity OAuth v1internal from CLI T6; verified via T3, T4, and T5."
+      "t6_status": "covered",
+      "t6_tests": [
+        "internal/app:TestClientLabAntigravityAndQoderScenarios"
+      ]
     },
     {
       "line_number": 34,
@@ -514,8 +526,10 @@
         "internal/app:TestProtocolLabStage7RouteMatrixComplete",
         "internal/app:TestProtocolLabIRAntigravityUpstreamMatrix"
       ],
-      "t6_status": "exempt",
-      "t6_exempt_reason": "Section 6.5 Step 4 and Section 6.8 Step 2 exempt Antigravity OAuth v1internal from CLI T6; verified via T3, T4, and T5."
+      "t6_status": "covered",
+      "t6_tests": [
+        "internal/app:TestClientLabAntigravityAndQoderScenarios"
+      ]
     },
     {
       "line_number": 35,
@@ -682,8 +696,10 @@
         "internal/app:TestProtocolLabStage7RouteMatrixComplete",
         "internal/app:TestProtocolLabIRQoderUpstreamMatrix"
       ],
-      "t6_status": "exempt",
-      "t6_exempt_reason": "Section 6.7 Step 4 and Section 6.8 Step 2 exempt Qoder COSY desktop sessions from CLI T6; verified via T3, T4, and T5."
+      "t6_status": "covered",
+      "t6_tests": [
+        "internal/app:TestClientLabAntigravityAndQoderScenarios"
+      ]
     },
     {
       "line_number": 44,
@@ -700,8 +716,10 @@
         "internal/app:TestProtocolLabStage7RouteMatrixComplete",
         "internal/app:TestProtocolLabIRQoderUpstreamMatrix"
       ],
-      "t6_status": "exempt",
-      "t6_exempt_reason": "Section 6.7 Step 4 and Section 6.8 Step 2 exempt Qoder COSY desktop sessions from CLI T6; verified via T3, T4, and T5."
+      "t6_status": "covered",
+      "t6_tests": [
+        "internal/app:TestClientLabAntigravityAndQoderScenarios"
+      ]
     },
     {
       "line_number": 45,
@@ -718,8 +736,10 @@
         "internal/app:TestProtocolLabStage7RouteMatrixComplete",
         "internal/app:TestProtocolLabIRQoderUpstreamMatrix"
       ],
-      "t6_status": "exempt",
-      "t6_exempt_reason": "Section 6.7 Step 4 and Section 6.8 Step 2 exempt Qoder COSY desktop sessions from CLI T6; verified via T3, T4, and T5."
+      "t6_status": "covered",
+      "t6_tests": [
+        "internal/app:TestClientLabAntigravityAndQoderScenarios"
+      ]
     },
     {
       "line_number": 46,
@@ -735,7 +755,8 @@
       ],
       "t6_status": "covered",
       "t6_tests": [
-        "internal/app:TestClientLabIRStage7RouteMatrixScenarios"
+        "internal/app:TestClientLabIRStage7RouteMatrixScenarios",
+        "internal/app:TestClientLabCloudAndOAuthExtendedScenarios"
       ]
     },
     {
@@ -820,7 +841,8 @@
       ],
       "t6_status": "covered",
       "t6_tests": [
-        "internal/app:TestClientLabIRStage7RouteMatrixScenarios"
+        "internal/app:TestClientLabIRStage7RouteMatrixScenarios",
+        "internal/app:TestClientLabCloudAndOAuthExtendedScenarios"
       ]
     },
     {
@@ -854,7 +876,8 @@
       ],
       "t6_status": "covered",
       "t6_tests": [
-        "internal/app:TestClientLabIRStage7RouteMatrixScenarios"
+        "internal/app:TestClientLabIRStage7RouteMatrixScenarios",
+        "internal/app:TestClientLabCloudAndOAuthExtendedScenarios"
       ]
     },
     {
@@ -888,7 +911,8 @@
       ],
       "t6_status": "covered",
       "t6_tests": [
-        "internal/app:TestClientLabIRStage7RouteMatrixScenarios"
+        "internal/app:TestClientLabIRStage7RouteMatrixScenarios",
+        "internal/app:TestClientLabCloudAndOAuthExtendedScenarios"
       ]
     },
     {
