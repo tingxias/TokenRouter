@@ -194,6 +194,14 @@
             />
           </div>
 
+          <div
+            v-show="activeTab === 'opsNotifications'"
+            v-content-reveal="activeTab === 'opsNotifications'"
+            class="space-y-4"
+          >
+            <OpsNotificationChannelsSettings :active="activeTab === 'opsNotifications'" />
+          </div>
+
           <div v-show="activeTab === 'backup'" v-content-reveal="activeTab === 'backup'">
             <BackupSettings />
           </div>
@@ -297,6 +305,7 @@ import AgreementSettings from './settings/AgreementSettings.vue'
 import FeatureSettings from './settings/FeatureSettings.vue'
 import PaymentSettings from './settings/PaymentSettings.vue'
 import EmailSettings from './settings/EmailSettings.vue'
+import OpsNotificationChannelsSettings from './settings/OpsNotificationChannelsSettings.vue'
 import { createSettingsPayload } from './settings/settingsPayload'
 import { createSettingsHydration } from './settings/settingsHydration'
 import { useSettingsPersistence } from './settings/settingsPersistence'

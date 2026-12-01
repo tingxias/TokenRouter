@@ -105,8 +105,18 @@ export default {
       users: 'Users',
       gateway: 'Gateway',
       email: 'Email',
+      opsNotifications: 'Ops Notifications',
       backup: 'Backup',
       payment: 'Payment',
+    },
+    opsNotifications: {
+      title: 'Operations notification channels',
+      description:
+        'Configure email and Feishu delivery for operations alerts, evaluation reports, and provider notifications. User verification, recharge, balance, and subscription messages continue to use email.',
+      loadFailed:
+        'Failed to load operations notification channels. Leave this tab and return to retry.',
+      duplicateChannelsNotice:
+        'Found {emailCount} email channels and {feishuCount} Feishu channels. Saving keeps one of each: email recipients are merged, event subscriptions from all routes become shared rules, and the currently displayed Feishu configuration is kept while other Feishu webhooks are removed.',
     },
     gatewaySections: {
       label: 'Gateway setting categories',

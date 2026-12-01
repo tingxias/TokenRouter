@@ -101,8 +101,17 @@ export default {
       users: '用户默认值',
       gateway: '网关服务',
       email: '邮件设置',
+      opsNotifications: '运维通知',
       backup: '数据备份',
       payment: '支付设置',
+    },
+    opsNotifications: {
+      title: '运维通知渠道',
+      description:
+        '统一配置运维告警、评估报告和提供商通知的邮件及飞书渠道。用户验证码、充值、余额和订阅通知仍使用邮件。',
+      loadFailed: '加载运维通知渠道失败，请切换离开后重新进入此页签重试。',
+      duplicateChannelsNotice:
+        '检测到 {emailCount} 个邮件渠道和 {feishuCount} 个飞书渠道。保存后将固定为各一个：邮件收件人会合并，所有渠道的事件订阅会合并为统一规则；飞书保留当前显示的配置，其他飞书 Webhook 将被移除。',
     },
     gatewaySections: {
       label: '网关设置分类',

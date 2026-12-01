@@ -219,6 +219,24 @@ const gatewayCard = computed(() => gatewayCards[props.gatewaySection])
     </SettingsSection>
   </SettingsCard>
 
+  <SettingsCard
+    v-else-if="tab === 'opsNotifications'"
+    :title="t('admin.settings.opsNotifications.title')"
+    :description="t('admin.settings.opsNotifications.description')"
+  >
+    <template #actions><Skeleton :width="88" :height="36" class="rounded-control" /></template>
+    <SettingsSection
+      :title="t('admin.ops.settings.channels.title')"
+      :hint="t('admin.ops.settings.channels.hint')"
+    >
+      <div class="flex flex-wrap gap-2">
+        <Skeleton :width="124" :height="36" class="rounded-control" />
+        <Skeleton :width="124" :height="36" class="rounded-control" />
+      </div>
+      <ContentSkeleton variant="form" :rows="3" />
+    </SettingsSection>
+  </SettingsCard>
+
   <template v-else-if="tab === 'email'">
     <SettingsCard
       v-if="smtpEnabled"

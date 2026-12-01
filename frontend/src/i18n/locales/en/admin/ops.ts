@@ -703,15 +703,14 @@ export default {
       feishuWebhookRequired: 'Enter a webhook URL before enabling Feishu notifications.',
       channels: {
         title: 'Ops Notification Channels',
-        hint: 'Route Ops alerts, evaluation reports, provider quota alerts, and upstream balance alerts to multiple destinations. Thresholds and report schedules stay with their source settings; user notifications remain email-only.',
-        addEmail: 'Add Email Channel',
-        addFeishu: 'Add Feishu Channel',
-        empty: 'No Ops notification channels are configured.',
+        hint: 'Use one email channel and one Feishu channel. Notification events and alert severity are configured once and shared by every enabled, configured channel. Email supports multiple recipients.',
+        rulesTitle: 'Shared Notification Rules',
+        rulesHint:
+          'Select the operations events and minimum alert severity once for all enabled notification channels.',
         emailDefault: 'Ops Email',
         feishuDefault: 'Feishu Group Bot',
         email: 'Email',
         feishu: 'Feishu Card',
-        name: 'Channel Name',
         eventsTitle: 'Notification Events',
         events: {
           alert: 'Ops alerts',
@@ -722,8 +721,8 @@ export default {
         recipients: 'Recipients',
         recipientsPlaceholder: 'One email per line, or separate addresses with commas',
         recipientsHint:
-          'Existing recipients appear on migrated channels. After saving, a blank email channel sends nothing.',
-        minSeverity: 'Minimum alert severity',
+          'Enter multiple addresses separated by newlines, commas, semicolons, or spaces. A blank field sends no email.',
+        minSeverity: 'Shared minimum alert severity',
         rateLimit: 'Email limit per hour (0 means unlimited)',
         webhook: 'Group bot webhook URL',
         webhookPlaceholder: 'https://open.feishu.cn/open-apis/bot/v2/hook/…',
