@@ -111,7 +111,8 @@ export function usePaymentSettings(
 
   /**
    * ensurePaymentMethodFee returns the mutable fee entry belonging to the
-   * shared draft. A missing map or method is initialized with a disabled zero-valued entry, including when called by display getters.
+   * shared draft. Setters call it before applying an edit so absent methods
+   * get a disabled, zero-valued entry only when an operator changes the row.
    */
   function ensurePaymentMethodFee(method: string): PaymentMethodFeeConfig {
     if (!form.payment_method_fees) form.payment_method_fees = {}
@@ -123,11 +124,11 @@ export function usePaymentSettings(
 
   /**
    * methodFeeEnabled reports whether a method uses its own fee configuration.
-   * Reading an absent entry initializes the shared draft with disabled zero
-   * fees through ensurePaymentMethodFee before returning the flag.
+   * An absent entry displays as disabled without adding defaults to the draft
+   * and dirtying the fee settings during rendering.
    */
   function methodFeeEnabled(method: string): boolean {
-    return ensurePaymentMethodFee(method).enabled
+    return form.payment_method_fees?.[method]?.enabled ?? false
   }
 
   /**
@@ -154,11 +155,11 @@ export function usePaymentSettings(
 
   /**
    * methodFeeValue reads a fixed fee or percentage from the shared draft. It
-   * initializes missing method settings and returns zero for a falsy field,
-   * matching the numeric controls displayed by the panel.
+   * displays absent or falsy values as zero so missing defaults do not become
+   * draft changes when the panel renders its numeric controls.
    */
   function methodFeeValue(method: string, field: 'fixed_fee' | 'fee_rate'): number {
-    return ensurePaymentMethodFee(method)[field] || 0
+    return form.payment_method_fees?.[method]?.[field] || 0
   }
 
   /**
@@ -366,15 +367,15 @@ export function usePaymentSettings(
    * currency's smallest unit before combining with the fixed fee.
    */
   function methodFeePreview(method: string): string {
-    const cfg = ensurePaymentMethodFee(method)
     const currency = methodSettlementCurrency(method)
     const scale = 10 ** paymentCurrencyFractionDigits(currency)
     // Use one hundred settlement-currency units for the displayed example.
     const base = 100
     // The small tolerance prevents floating-point noise from adding an extra
     // minor unit when the percentage charge already lands on an exact boundary.
-    const rateFee = Math.ceil(((base * (Number(cfg.fee_rate) || 0)) / 100) * scale - 1e-9) / scale
-    const fixedFee = Math.round((Number(cfg.fixed_fee) || 0) * scale) / scale
+    const rate = Number(methodFeeValue(method, 'fee_rate')) || 0
+    const rateFee = Math.ceil(((base * rate) / 100) * scale - 1e-9) / scale
+    const fixedFee = Math.round((Number(methodFeeValue(method, 'fixed_fee')) || 0) * scale) / scale
     const totalFee = Math.round((fixedFee + rateFee + Number.EPSILON) * scale) / scale
     return t('admin.settings.payment.methodFeePreview', {
       base: formatPaymentAmount(base, currency),

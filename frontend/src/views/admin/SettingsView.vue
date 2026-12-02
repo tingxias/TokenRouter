@@ -425,7 +425,13 @@ const buildPayload = createSettingsPayload(form, {
 })
 const hydration = createSettingsHydration(form, { general, security, users, gateway, email })
 const { loading, loadFailed, settingsStepUp, loadSettings, saveSettings } = useSettingsPersistence({
-  buildPayload,
+  buildPayload: () => {
+    const payload = buildPayload()
+    // The API preserves omitted method fees, including legacy entries that
+    // would fail validation if the page submitted them during an unrelated save.
+    if (payload && !isSettingsDirty('paymentMethodFees')) delete payload.payment_method_fees
+    return payload
+  },
   ...hydration,
   loadWebSearchConfig,
   saveWebSearchConfig,
@@ -463,9 +469,9 @@ const saving = ref(false)
 
 const discarding = ref(false)
 
-// Bulk and search drafts have separate snapshots so a successful bulk write can
-// become clean when search fails. Usage resets write immediately, so quota_used
-// is excluded from the search configuration snapshot.
+// Track method fees separately from the bulk draft so unrelated saves can omit
+// stored fee entries. Search can stay dirty after a successful bulk write, and
+// quota resets write immediately, so quota_used is excluded from its snapshot.
 const { isDirty: isSettingsDirty, markClean: markSettingsClean } = useDirtyTracker({
   settings: () => ({
     form,
@@ -474,6 +480,7 @@ const { isDirty: isSettingsDirty, markClean: markSettingsClean } = useDirtyTrack
     tablePageSizeOptions: tablePageSizeOptionsInput.value,
     openaiFastPolicyRules: openaiFastPolicyLoaded.value ? openaiFastPolicyForm.rules : null,
   }),
+  paymentMethodFees: () => form.payment_method_fees,
   webSearch: () => ({
     enabled: webSearchConfig.enabled,
     providers: webSearchConfig.providers.map(({ quota_used: _quotaUsed, ...provider }) => provider),

@@ -28,6 +28,7 @@ import { extractApiErrorMessage } from '@/utils/apiError'
 /** SettingsSnapshotKey identifies each independently refreshed settings draft baseline. */
 export type SettingsSnapshotKey =
   | 'settings' // bulk settings draft
+  | 'paymentMethodFees' // fee-only baseline for the bulk payload
   | 'webSearch' // search configuration draft
   | 'overloadCooldown' // overload cooldown draft
   | 'openAI403Cooldown' // OpenAI forbidden cooldown
@@ -83,7 +84,7 @@ export function useSettingsPersistence(actions: SettingsPersistenceActions) {
    * panels visible during discard, while ordinary loads show the root skeleton.
    * Failures report the bulk loading error and suppress the save bar. After a
    * successful read, the next Vue tick lets child controls normalize their values
-   * before both bulk and search snapshots become clean.
+   * before the bulk, method-fee, and search snapshots become clean.
    */
   async function loadSettings({ silent = false } = {}) {
     if (!silent) loading.value = true
@@ -109,7 +110,7 @@ export function useSettingsPersistence(actions: SettingsPersistenceActions) {
       // Mounted controls may normalize loaded values. Snapshot after their
       // update tick so untouched fields do not appear dirty on first display.
       await nextTick()
-      actions.markSettingsClean('settings', 'webSearch')
+      actions.markSettingsClean('settings', 'paymentMethodFees', 'webSearch')
     }
   }
 
@@ -142,12 +143,11 @@ export function useSettingsPersistence(actions: SettingsPersistenceActions) {
 
       await nextTick()
 
-      // Search failure leaves its baseline untouched, while the successfully
-      // persisted bulk draft becomes clean and remains clean on the next retry.
+      // The bulk response establishes clean baselines for both its shared draft
+      // and method fees. A failed search write retains its own baseline for retry.
+      actions.markSettingsClean('settings', 'paymentMethodFees')
       if (wsOk) {
-        actions.markSettingsClean('settings', 'webSearch')
-      } else {
-        actions.markSettingsClean('settings')
+        actions.markSettingsClean('webSearch')
       }
 
       return wsOk

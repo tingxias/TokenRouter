@@ -1818,9 +1818,41 @@ describe('admin SettingsView payment visible method controls', () => {
     expect(payload).not.toHaveProperty('payment_visible_method_wxpay_enabled')
   })
 
+  // An existing payment fee may belong to a provider absent from the current
+  // build. Saving the API endpoint alone must omit the untouched fees because
+  // the server rejects submissions containing that legacy provider.
+  it('saves the API endpoint without resubmitting unchanged legacy payment fees', async () => {
+    const storedSettings = {
+      ...baseSettingsResponse,
+      payment_method_fees: {
+        waffo: { enabled: true, fixed_fee: 0.5, fee_rate: 2 },
+      },
+    }
+    getSettings.mockResolvedValueOnce(storedSettings)
+    updateSettings.mockImplementationOnce(async (payload) => {
+      if (payload.payment_method_fees?.waffo) {
+        throw new Error('payment method fee contains unsupported method')
+      }
+      return { ...storedSettings, ...payload }
+    })
+    const wrapper = mountView()
+    await flushPromises()
+    showError.mockClear()
+
+    await wrapper.get('#api-base-url').setValue('https://api.example.com/v1')
+    await saveFromSaveBar(wrapper)
+
+    expect(updateSettings).toHaveBeenCalledOnce()
+    const payload = updateSettings.mock.calls[0]?.[0]
+    expect(payload).toHaveProperty('api_base_url', 'https://api.example.com/v1')
+    expect(payload).not.toHaveProperty('payment_method_fees')
+    expect(showError).not.toHaveBeenCalled()
+    expect(showSuccess).toHaveBeenCalledWith('admin.settings.settingsSaved')
+  })
+
   // An administrator enables Stripe fees and edits fixed and percentage amounts.
-  // Saving retains the selected method and sends both numeric amounts in its fee
-  // configuration.
+  // Saving sends both amounts, then a later endpoint edit omits the now-clean
+  // fees from the next update request.
   it('submits per-method payment fee settings', async () => {
     const wrapper = mountView()
 
@@ -1861,6 +1893,12 @@ describe('admin SettingsView payment visible method controls', () => {
         }),
       }),
     )
+
+    await wrapper.get('#api-base-url').setValue('https://api.example.com/v1')
+    await saveFromSaveBar(wrapper)
+
+    expect(updateSettings).toHaveBeenCalledTimes(2)
+    expect(updateSettings.mock.calls[1]?.[0]).not.toHaveProperty('payment_method_fees')
   })
 
   // Administrator recharge affiliate rebates are enabled in the persisted
