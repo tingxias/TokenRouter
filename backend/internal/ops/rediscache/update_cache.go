@@ -12,14 +12,13 @@ import (
 // update_cache.go stores and retrieves serialized release-check results with
 // Redis expiration.
 // Release checks share a Redis value containing the latest version, release
-// metadata, and write timestamp. Redis expiration limits stored availability,
-// while ReleaseQuery also checks timestamp age when decoding the cached
-// response for its own running version.
+// metadata, and write timestamp for the configured personal release repository.
+// Redis expiration limits stored availability, while ReleaseQuery also checks
+// timestamp age when decoding the cached response for its own running version.
 
-// updateCacheKey names the shared latest-release value read by all ReleaseQuery
-// instances using this Redis database and retained for their supplied
-// expiration lifetime.
-const updateCacheKey = "update:latest"
+// updateCacheKey names the latest-release value for the personal repository so
+// cached results from the upstream repository cannot satisfy this fork's check.
+const updateCacheKey = "update:latest:tingxias:TokenRouter"
 
 // updateCache stores the serialized latest-release response in the application
 // Redis database.
