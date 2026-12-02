@@ -1,126 +1,103 @@
-# protocol-lab.yml runs the T6 client laboratory scenarios against the in-process
-# gateway and scripted fake upstreams. Pull requests touching protocol, gateway,
-# upstream, or laboratory paths run the locked CLI versions, while nightly and
-# manual runs also exercise unpinned client releases without blocking merges.
-name: Protocol Lab
+name: TokenRouter Test Image
 
-on:
-  pull_request:
-    paths:
-      - 'backend/internal/protocol/**'
-      - 'backend/internal/gateway/**'
-      - 'backend/internal/upstream/**'
-      - 'backend/internal/app/*lab*'
-      - 'tools/clientlab/**'
-      - '.github/workflows/protocol-lab.yml'
-  schedule:
-    - cron: '0 4 * * *'
-  workflow_dispatch:
-    inputs:
-      codex_version:
-        description: 'Optional @openai/codex version or dist-tag for latest job (defaults to latest; use pinned for lockfile)'
-        required: false
-        type: string
-        default: ''
-      claude_code_version:
-        description: 'Optional @anthropic-ai/claude-code version or dist-tag for latest job (defaults to latest; use pinned for lockfile)'
-        required: false
-        type: string
-        default: ''
-      pi_version:
-        description: 'Optional @earendil-works/pi-coding-agent version or dist-tag for latest job (defaults to latest; use pinned for lockfile)'
-        required: false
-        type: string
-        default: ''
-      dsh_version:
-        description: 'Optional @deepseek-ai/dsh version or dist-tag for latest job (defaults to latest; use pinned for lockfile)'
-        required: false
-        type: string
-        default: ''
+# The temporary tag carries the workflow. The image is built from the pinned application commit.
+run-name: TokenRouter test image 0.8.3-79a078437
+
+on: workflow_dispatch
 
 permissions:
   contents: read
+  packages: write
 
-# Superseded pull-request commits cancel unfinished laboratory runs on the same ref.
-concurrency:
-  group: protocol-lab-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+env:
+  SOURCE_COMMIT: 79a0784375b5c97aa1dddd223bd957070cd580ad
+  IMAGE_TAG: 0.8.3-test-79a078437
+  GHCR_IMAGE: ghcr.io/tingxias/tokenrouter
+  ALIYUN_IMAGE: registry.cn-zhangjiakou.aliyuncs.com/lehuicheng/tokenrouter
+  ALIYUN_ENABLED: ${{ secrets.ALIYUN_REGISTRY_USER != '' && secrets.ALIYUN_REGISTRY_PASSWORD != '' }}
 
 jobs:
-  pinned:
+  build:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v6
-      - uses: ./.github/actions/setup-go
+      - name: Checkout application source
+        uses: actions/checkout@v6
         with:
-          group: test
-      - uses: actions/setup-node@v6
-        with:
-          node-version-file: .node-version
-          cache: npm
-          cache-dependency-path: tools/clientlab/package-lock.json
-      - run: make test-clientlab
+          ref: ${{ env.SOURCE_COMMIT }}
+          persist-credentials: false
 
-  latest:
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-latest
-    timeout-minutes: 40
-    # Upstream CLI releases can introduce breaking wire or flag changes overnight,
-    # so this canary surfaces incompatibilities without failing merge checks.
-    continue-on-error: true
-    steps:
-      - uses: actions/checkout@v6
-      - uses: ./.github/actions/setup-go
-        with:
-          group: test
-      - uses: actions/setup-node@v6
-        with:
-          node-version-file: .node-version
-          cache: npm
-          cache-dependency-path: tools/clientlab/package-lock.json
-      - name: Install unpinned CLI clients
-        working-directory: tools/clientlab
-        env:
-          CODEX_VERSION: ${{ inputs.codex_version || 'latest' }}
-          CLAUDE_CODE_VERSION: ${{ inputs.claude_code_version || 'latest' }}
-          PI_VERSION: ${{ inputs.pi_version || 'latest' }}
-          DSH_VERSION: ${{ inputs.dsh_version || 'latest' }}
+      - name: Read source metadata
+        id: metadata
         run: |
-          validate_spec() {
-            case "$1" in
-              *[!A-Za-z0-9._+-]*|'')
-                echo "Invalid npm version or dist-tag: $1" >&2
-                exit 1
-                ;;
-            esac
-          }
-          npm ci --no-audit --no-fund
-          PKGS=()
-          if [ "$CODEX_VERSION" != "pinned" ]; then
-            validate_spec "$CODEX_VERSION"
-            PKGS+=("@openai/codex@$CODEX_VERSION")
-          fi
-          if [ "$CLAUDE_CODE_VERSION" != "pinned" ]; then
-            validate_spec "$CLAUDE_CODE_VERSION"
-            PKGS+=("@anthropic-ai/claude-code@$CLAUDE_CODE_VERSION")
-          fi
-          if [ "$PI_VERSION" != "pinned" ]; then
-            validate_spec "$PI_VERSION"
-            PKGS+=("@earendil-works/pi-coding-agent@$PI_VERSION")
-          fi
-          if [ "$DSH_VERSION" != "pinned" ]; then
-            validate_spec "$DSH_VERSION"
-            PKGS+=("@deepseek-ai/dsh@$DSH_VERSION")
-          fi
-          if [ "${#PKGS[@]}" -gt 0 ]; then
-            npm install --no-save --no-package-lock --no-audit --no-fund "${PKGS[@]}"
-          fi
-          ./node_modules/.bin/codex --version
-          ./node_modules/.bin/claude --version
-          ./node_modules/.bin/pi --version
-          ./node_modules/.bin/dsh --version
-      - name: Run client laboratory scenarios
+          test "$(git rev-parse HEAD)" = "$SOURCE_COMMIT"
+          echo "version=$(cat backend/cmd/server/VERSION)" >> "$GITHUB_OUTPUT"
+          echo "date=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-qemu-action@v4
+        with:
+          platforms: arm64
+
+      - uses: docker/setup-buildx-action@v4
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push the test image
+        id: image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          provenance: false
+          sbom: false
+          tags: ${{ env.GHCR_IMAGE }}:${{ env.IMAGE_TAG }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ env.SOURCE_COMMIT }}
+            org.opencontainers.image.version=${{ steps.metadata.outputs.version }}
+          build-args: |
+            VERSION=${{ steps.metadata.outputs.version }}
+            COMMIT=${{ env.SOURCE_COMMIT }}
+            DATE=${{ steps.metadata.outputs.date }}
+            GOPROXY=https://proxy.golang.org,direct
+            GOSUMDB=sum.golang.org
+
+      - name: Verify published image on both architectures
         env:
-          TOKENROUTER_CLIENTLAB: '1'
-        run: go -C backend test ./internal/app -run '^TestClientLab' -count=1 -timeout 30m -v
+          IMAGE_DIGEST: ${{ steps.image.outputs.digest }}
+          APP_VERSION: ${{ steps.metadata.outputs.version }}
+        run: |
+          for arch in amd64 arm64; do
+            version=$(docker run --rm --platform "linux/$arch" "$GHCR_IMAGE@$IMAGE_DIGEST" -version 2>&1)
+            printf '%s %s\n' "$arch" "$version"
+            [[ "$version" == *"TokenRouter $APP_VERSION (commit: $SOURCE_COMMIT,"* ]]
+          done
+          printf 'Verified `%s:%s` (`%s`) for Linux amd64 and arm64.\n' \
+            "$GHCR_IMAGE" "$IMAGE_TAG" "$IMAGE_DIGEST" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Log in to Aliyun ACR
+        id: aliyun_login
+        if: env.ALIYUN_ENABLED == 'true'
+        continue-on-error: true
+        uses: docker/login-action@v4
+        with:
+          registry: registry.cn-zhangjiakou.aliyuncs.com
+          username: ${{ secrets.ALIYUN_REGISTRY_USER }}
+          password: ${{ secrets.ALIYUN_REGISTRY_PASSWORD }}
+
+      - name: Mirror verified image to Aliyun ACR
+        if: steps.aliyun_login.outcome == 'success'
+        continue-on-error: true
+        env:
+          IMAGE_DIGEST: ${{ steps.image.outputs.digest }}
+        run: |
+          GOBIN="$RUNNER_TEMP" GOWORK=off go install github.com/google/go-containerregistry/cmd/crane@v0.22.1
+          "$RUNNER_TEMP/crane" copy "$GHCR_IMAGE@$IMAGE_DIGEST" "$ALIYUN_IMAGE:$IMAGE_TAG"
+          test "$("$RUNNER_TEMP/crane" digest "$ALIYUN_IMAGE:$IMAGE_TAG")" = "$IMAGE_DIGEST"
+          printf 'Mirrored to `%s:%s`.\n' "$ALIYUN_IMAGE" "$IMAGE_TAG" >> "$GITHUB_STEP_SUMMARY"
