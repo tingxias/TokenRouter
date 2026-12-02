@@ -345,7 +345,7 @@ describe('ModelPricingPanel', () => {
     ])
     expect(buttons[0].classes()).toContain('segmented-item-active')
     expect(wrapper.get('[data-testid="pricing-time-note"]').text()).toBe(
-      'marketplace.timePricingNoteEveryDay:{"timezone":"Asia/Shanghai"}',
+      'marketplace.timePricingNoteEveryDay:{"timezone":"marketplace.timePricingBeijingTimezone"}',
     )
 
     await buttons[1].trigger('click')
@@ -379,6 +379,88 @@ describe('ModelPricingPanel', () => {
     expect(wrapper.get('[data-testid="pricing-rows"]').text()).toContain('0.5000')
   })
 
+  // DeepSeek supplies weekday periods in UTC and prices for ordinary input, output, and cache reads.
+  // The marketplace displays their Beijing clock times, selects the original active
+  // period, and preserves the three available price categories when the multiplier changes.
+  it('将 DeepSeek 峰时转换为北京时间并仅展示实际计价项', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-12-02T01:00:00Z'))
+    const wrapper = mountPanel(
+      marketplaceModel('deepseek-flash', {
+        ...tokenPricing,
+        input_price_per_token: 0.0000006,
+        output_price_per_token: 0.0000024,
+        cache_read_price_per_token: 0.000000012,
+        time_pricing: {
+          timezone: 'UTC',
+          weekdays_only: true,
+          periods: [
+            { start_time: '01:00', end_time: '04:00', multiplier: 2 },
+            { start_time: '06:00', end_time: '10:00', multiplier: 2 },
+          ],
+        },
+      }),
+    )
+
+    await wrapper.get('[data-testid="model-pricing-toggle"]').trigger('click')
+    const buttons = wrapper.get('[data-testid="pricing-time-switch"]').findAll('button')
+    expect(buttons.map((button) => button.text())).toEqual([
+      'marketplace.timePricingOtherHours',
+      '09:00-12:00',
+      '14:00-18:00',
+    ])
+    expect(buttons[1].classes()).toContain('segmented-item-active')
+    expect(wrapper.get('[data-testid="pricing-time-note"]').text()).toBe(
+      'marketplace.timePricingNoteWeekdays:{"timezone":"marketplace.timePricingBeijingTimezone"}',
+    )
+
+    const rows = wrapper.get('[data-testid="pricing-rows"]')
+    const labels = ['marketplace.input', 'marketplace.output', 'marketplace.cacheRead']
+    expect(rows.findAll('span:first-child').map((el) => el.text())).toEqual(labels)
+    expect(rows.text()).toContain('1.20 点')
+    expect(rows.text()).toContain('4.80 点')
+    expect(rows.text()).toContain('0.0240 点')
+
+    await buttons[0].trigger('click')
+    expect(rows.findAll('span:first-child').map((el) => el.text())).toEqual(labels)
+    expect(rows.text()).toContain('0.6000 点')
+    expect(rows.text()).toContain('0.0120 点')
+  })
+
+  // A UTC Friday period crosses the Beijing Friday-to-Saturday boundary, followed
+  // by another period starting on Beijing Saturday. The labels preserve this
+  // date distinction and the original UTC weekday controls the selected multiplier.
+  it('UTC 工作日规则跨北京时间午夜时保留原工作日边界', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-12-04T18:00:00Z'))
+    const wrapper = mountPanel(
+      marketplaceModel('m1', {
+        ...tokenPricing,
+        time_pricing: {
+          timezone: 'UTC',
+          weekdays_only: true,
+          periods: [
+            { start_time: '12:00', end_time: '18:00', multiplier: 2 },
+            { start_time: '18:00', end_time: '00:00', multiplier: 3 },
+          ],
+        },
+      }),
+    )
+
+    await wrapper.get('[data-testid="model-pricing-toggle"]').trigger('click')
+    const buttons = wrapper.get('[data-testid="pricing-time-switch"]').findAll('button')
+    expect(buttons.map((button) => button.text())).toEqual([
+      'marketplace.timePricingOtherHours',
+      '02:00-08:00',
+      '20:00-marketplace.timePricingNextDay:{"time":"02:00"}',
+    ])
+    expect(buttons[1].classes()).toContain('segmented-item-active')
+    expect(wrapper.get('[data-testid="pricing-rows"]').text()).toContain('3.00 点')
+    expect(wrapper.get('[data-testid="pricing-time-note"]').text()).toBe(
+      'marketplace.timePricingNoteUtcWeekdays',
+    )
+  })
+
   // Two daily periods cover the complete day without a weekdays-only restriction.
   // The selector must contain only those periods and omit an unnecessary other-hours choice.
   it('分时规则覆盖全天且每天生效时省略其他时段', async () => {
@@ -402,7 +484,7 @@ describe('ModelPricingPanel', () => {
       .get('[data-testid="pricing-time-switch"]')
       .findAll('button')
       .map((button) => button.text())
-    expect(labels).toEqual(['00:00-12:00', '12:00-24:00'])
+    expect(labels).toEqual(['08:00-20:00', '20:00-marketplace.timePricingNextDay:{"time":"08:00"}'])
   })
 
   // A weekdays-only schedule covers the full day while the fixed clock is Sunday.
@@ -427,11 +509,11 @@ describe('ModelPricingPanel', () => {
     const buttons = wrapper.get('[data-testid="pricing-time-switch"]').findAll('button')
     expect(buttons.map((button) => button.text())).toEqual([
       'marketplace.timePricingOtherHours',
-      '00:00-24:00',
+      '08:00-marketplace.timePricingNextDay:{"time":"08:00"}',
     ])
     expect(buttons[0].classes()).toContain('segmented-item-active')
     expect(wrapper.get('[data-testid="pricing-time-note"]').text()).toContain(
-      'marketplace.timePricingNoteWeekdays',
+      'marketplace.timePricingNoteUtcWeekdays',
     )
   })
 

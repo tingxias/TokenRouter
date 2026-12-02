@@ -110,9 +110,13 @@ export default {
     pricingMaxEffort: 'Max',
     pricingMaxEffortHint: 'Price when reasoning effort is max',
     timePricingOtherHours: 'Other hours',
-    timePricingNoteEveryDay: 'Time-of-day prices use {timezone} time and apply every day.',
+    timePricingBeijingTimezone: 'Beijing time (UTC+8)',
+    timePricingNextDay: 'next day {time}',
+    timePricingNoteEveryDay: 'Times shown in {timezone}. Period prices apply every day.',
     timePricingNoteWeekdays:
-      'Time-of-day prices use {timezone} time and apply Monday to Friday. Weekends use the other-hours price.',
+      'Times shown in {timezone}. Period prices apply Monday to Friday. Weekends use the other-hours price.',
+    timePricingNoteUtcWeekdays:
+      'Times shown in Beijing time (UTC+8). The original UTC weekdays run from Monday 08:00 to Saturday 08:00 Beijing time. Other hours use the other-hours price.',
     unpriced: 'Unpriced',
     pricingUnavailable: 'No display pricing is currently available for this model.',
     emptyTitle: 'No matching models',

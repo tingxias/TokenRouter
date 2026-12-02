@@ -28,8 +28,9 @@ func (s *mutableUnversionedPriceSource) GetEffectiveBillingSettings(context.Cont
 }
 
 // TestPublicQuoteExposesCatalogTimePricing quotes the same model during a peak
-// period and on a weekend. Both responses retain the base token prices so the
-// marketplace can select the correct period and reproduce the settled charge.
+// period and on a weekend. Both responses retain the base token prices and
+// omit unavailable cache-write lifetime prices, allowing the marketplace to
+// select the correct period and reproduce the settled charge.
 func TestPublicQuoteExposesCatalogTimePricing(t *testing.T) {
 	const model = "deepseek-v4-pro"
 	schedule := &pricing.TimePricingConfig{
@@ -67,6 +68,11 @@ func TestPublicQuoteExposesCatalogTimePricing(t *testing.T) {
 		require.InDelta(t, 3.96e-6, quote.InputPricePerToken, 1e-12)
 		require.InDelta(t, 11.88e-6, quote.OutputPricePerToken, 1e-12)
 		require.InDelta(t, 0.132e-6, quote.CacheReadPricePerToken, 1e-12)
+		require.Zero(t, quote.CacheWritePricePerToken)
+		require.Nil(t, quote.CacheWrite5mPricePerToken)
+		require.Nil(t, quote.CacheWrite1hPricePerToken)
+		require.Nil(t, quote.CacheWrite30mPricePerToken)
+		require.Nil(t, quote.CacheWrite12hPricePerToken)
 		factor := quote.TimePricing.MultiplierAt(at, time.UTC)
 		require.Equal(t, wantFactor, factor)
 
@@ -80,6 +86,7 @@ func TestPublicQuoteExposesCatalogTimePricing(t *testing.T) {
 			RateMultiplier: input.RateMultiplier,
 		})
 		require.NoError(t, err)
+		require.Zero(t, cost.CacheCreationCost)
 		quotedCost := quote.InputPricePerToken*float64(tokens.InputTokens) +
 			quote.OutputPricePerToken*float64(tokens.OutputTokens) +
 			quote.CacheReadPricePerToken*float64(tokens.CacheReadTokens)

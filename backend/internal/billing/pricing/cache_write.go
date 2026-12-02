@@ -361,21 +361,23 @@ func applyCacheWriteCardOverrides(pricing *ModelPricing, uniform, p5m, p1h, p30m
 	}
 }
 
-// displayClaudeWriteRates returns rate-scaled 5m and 1h pointers when the price
-// record exposes Claude TTL split pricing, preserving explicit zero amounts.
+// displayClaudeWriteRates returns rate-scaled five-minute and one-hour prices
+// for a record with Claude lifetime pricing. It returns two nil pointers
+// for a missing record or a record without either lifetime rate, keeping the
+// quote's lifetime categories tied to its available pricing metadata.
+//
+// Within a configured family, a missing lifetime uses the aggregate fallback
+// from settlement, and a non-nil zero represents a displayed free price.
 func displayClaudeWriteRates(pricing *ModelPricing, multiplier float64) (*float64, *float64) {
-	if pricing == nil || (!pricing.SupportsCacheBreakdown && !pricing.CacheCreation5mPriceExplicit) {
+	if pricing == nil {
 		return nil, nil
 	}
-	short := pricing.CacheCreationPricePerToken
-	if pricing.CacheCreation5mPriceExplicit || (pricing.SupportsCacheBreakdown && pricing.CacheCreation5mPrice > 0) {
-		short = pricing.CacheCreation5mPrice
+	rates := modelCacheWriteRates(pricing, pricing.CacheCreationPricePerToken)
+	if rates.TTL5m == nil && rates.TTL1h == nil {
+		return nil, nil
 	}
-	long := short
-	if pricing.SupportsCacheBreakdown {
-		long = pricing.CacheCreation1hPrice
-	}
-	return new(short * multiplier), new(long * multiplier)
+	return new(cacheWriteRate(rates.TTL5m, rates.Default) * multiplier),
+		new(cacheWriteRate(rates.TTL1h, rates.Default) * multiplier)
 }
 
 // displayOpenAIWriteRates includes effective amounts only for prices that

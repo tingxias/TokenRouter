@@ -49,6 +49,90 @@ func TestPriorityCacheTTLUsesPricesRegardlessOfSource(t *testing.T) {
 	}
 }
 
+// TestCacheWriteDisplayUsesEffectiveSettlementRates compares flat and context
+// quotes against charges for one cache-write token at each Claude lifetime.
+// Configured lifetime rates, including explicit zeros, agree with settlement.
+// Uniform-only, read-only, and OpenAI-only pricing preserve absent Claude tiers.
+func TestCacheWriteDisplayUsesEffectiveSettlementRates(t *testing.T) {
+	const multiplier = 4.0
+	at := time.Date(2026, 12, 2, 2, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name  string       // scenario label
+		price ModelPricing // resolved cache pricing inputs
+		short *float64     // expected unscaled 5m rate
+		long  *float64     // expected unscaled 1h rate
+	}{
+		{
+			name:  "cache read only",
+			price: ModelPricing{CacheReadPricePerToken: 3e-9},
+		},
+		{
+			name:  "uniform write",
+			price: ModelPricing{CacheCreationPricePerToken: 3e-6},
+		},
+		{
+			name:  "explicit free uniform write",
+			price: ModelPricing{CacheCreationPriceExplicit: true},
+		},
+		{
+			name: "explicit free Claude lifetimes",
+			price: ModelPricing{
+				CacheCreationPriceExplicit:   true,
+				CacheCreation5mPriceExplicit: true,
+				SupportsCacheBreakdown:       true,
+			},
+			short: new(0.0),
+			long:  new(0.0),
+		},
+		{
+			name: "independent short price with uniform fallback",
+			price: ModelPricing{
+				CacheCreationPricePerToken:   2e-6,
+				CacheCreation5mPrice:         3e-6,
+				CacheCreation5mPriceExplicit: true,
+			},
+			short: new(3e-6),
+			long:  new(2e-6),
+		},
+		{
+			name:  "no cache pricing",
+			price: ModelPricing{},
+		},
+		{
+			name: "OpenAI-only lifetimes",
+			price: ModelPricing{
+				CacheCreationPricePerToken: 2e-6,
+				CacheCreation30mPrice:      new(2e-6),
+				CacheCreation12hPrice:      new(3e-6),
+				CacheReadPricePerToken:     1e-6,
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.price.InputPricePerToken = 1e-6
+			flat := BuildTokenDisplayPricingAt(&tc.price, multiplier, at)
+			interval := ModelPricingDisplayInterval(0, nil, &tc.price, multiplier, at)
+			require.Equal(t, flat.CacheWrite5mPricePerToken, interval.CacheWrite5mPricePerToken)
+			require.Equal(t, flat.CacheWrite1hPricePerToken, interval.CacheWrite1hPricePerToken)
+			if tc.short == nil {
+				require.Nil(t, flat.CacheWrite5mPricePerToken)
+				require.Nil(t, flat.CacheWrite1hPricePerToken)
+				require.InDelta(t, tc.price.CacheCreationPricePerToken*multiplier, flat.CacheWritePricePerToken, 1e-12)
+				require.Equal(t, flat.CacheWritePricePerToken, interval.CacheWritePricePerToken)
+				return
+			}
+			require.NotNil(t, flat.CacheWrite5mPricePerToken)
+			require.NotNil(t, flat.CacheWrite1hPricePerToken)
+			require.InDelta(t, *tc.short*multiplier, *flat.CacheWrite5mPricePerToken, 1e-12)
+			require.InDelta(t, *tc.long*multiplier, *flat.CacheWrite1hPricePerToken, 1e-12)
+			short := ComputeTokenBreakdownAt(&tc.price, UsageTokens{CacheCreationTokens: 1, CacheCreation5mTokens: 1}, multiplier, "", false, at)
+			long := ComputeTokenBreakdownAt(&tc.price, UsageTokens{CacheCreationTokens: 1, CacheCreation1hTokens: 1}, multiplier, "", false, at)
+			require.InDelta(t, short.ActualCost, *flat.CacheWrite5mPricePerToken, 1e-12)
+			require.InDelta(t, long.ActualCost, *flat.CacheWrite1hPricePerToken, 1e-12)
+		})
+	}
+}
+
 // TestPartialImageCardDoesNotDeclareMissingSizesFree configures only a free 1K
 // image tier. The display result must list that single priced size and retain
 // its zero amount.

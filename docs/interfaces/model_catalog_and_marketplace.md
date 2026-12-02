@@ -254,8 +254,8 @@ v2 目录按提供商和完整型号解析服务记录，通过 `canonical_id` �
 
 - 裁剪在公开报价副本上执行，不影响目录原始规则与实际结算；若自定义价卡的多个上下文区间仅在被隐藏的服务档位上存在差异，模型广场会自动合并为单一区间展示。
 - token 单价已含分组倍率，并以所附分时规则的 1x 时段和普通推理档位为基准。`time_pricing` 包含时区、`weekdays_only` 和各时段倍率。价卡自带分时规则时下发价卡规则。目录价下发目录分时规则。仅配置时段倍率的价卡如果沿用目录价，单价会先按报价时刻应用目录倍率，再随报价下发价卡规则。正数且非 1 的 `max_reasoning_effort_multiplier` 单独下发。
-- 模型广场在详细定价中提供分时、Max 和服务档位选择。所选时段倍率作用于全部 token 单价。规则未覆盖全天或只在周一至周五生效时提供 1x「其他时段」。详情按规则时区选中当前时段，并注明时区和生效日。
-- 共享价格配置与提供商统计 API 支持统一写入价 `cache_write_price` 及独立 TTL 分档字段 `cache_write_5m_price`、`cache_write_1h_price`、`cache_write_30m_price`、`cache_write_12h_price`（覆盖与结算规则见[缓存写入分档](../domains/routing_and_billing.md#cache_write_pricing)）。公开报价下发对应单价字段，明确为 `0` 的免费 TTL 分档在模型广场照常显示零价行。
+- 模型广场在详细定价中提供分时、Max 和服务档位选择。所选时段倍率作用于全部 token 单价。规则未覆盖全天或只在周一至周五生效时提供 1x「其他时段」。详情按原规则时区选中当前时段。UTC 规则换算为北京时间（UTC+8）展示，跨午夜的区间标记次日，涉及次日的工作日时段注明原规则在北京时间的工作日边界。其他时区沿用规则设定。
+- 共享价格配置与提供商统计 API 支持统一写入价 `cache_write_price` 及独立 TTL 分档字段 `cache_write_5m_price`、`cache_write_1h_price`、`cache_write_30m_price`、`cache_write_12h_price`（覆盖与结算规则见[缓存写入分档](../domains/routing_and_billing.md#cache_write_pricing)）。公开报价下发实际生效的 TTL 体系分档价，明确为 `0` 的免费分档照常显示。仅有正数统一写入价时显示通用缓存写入项，仅有缓存读取价时省略写入项。
 
 ### 图片、视频与缺价展示
 
