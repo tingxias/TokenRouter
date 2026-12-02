@@ -78,6 +78,8 @@ export default {
       openai_live: 'Live',
       openai_responses_compact: 'Responses Compact',
       openai_alpha_search: 'Alpha Search',
+      deepseek_search: 'DeepSeek Search',
+      deepseek_fetch: 'DeepSeek Fetch',
       grok_web_search: 'Web search',
       grok_x_search: 'X search',
     },
@@ -537,6 +539,9 @@ export default {
     title: 'Recharge / Subscription',
     amountLabel: 'Amount',
     paymentAmount: 'Payment Amount',
+    convertedAmount: 'Converted Base',
+    exchangeRateApplied: 'Converted base ({rate})',
+    exchangeRateMissing: '{currency} exchange rate not configured',
     creditedBalance: 'Credited Balance',
     customAmount: 'Custom Amount',
     enterAmount: 'Enter amount',
@@ -566,6 +571,7 @@ export default {
     },
     methods: {
       epusdt: 'Cryptocurrency',
+      infini: 'Infini',
       easypay: 'EasyPay',
       alipay: 'Alipay',
       wxpay: 'WeChat Pay',
@@ -723,6 +729,12 @@ export default {
       USER_INACTIVE: 'Your account is disabled.',
       BALANCE_PAYMENT_DISABLED: 'Balance recharge has been disabled.',
       INVALID_AMOUNT: 'Invalid amount.',
+      PAYMENT_CURRENCY_RATE_MISSING:
+        'Exchange rate for the selected payment currency is not configured. Choose another payment method or contact an administrator.',
+      INVALID_PAYMENT_BASE_CURRENCY:
+        'Payment base currency must be a 3-letter ISO currency code such as CNY or USD.',
+      INVALID_PAYMENT_EXCHANGE_RATES:
+        'Payment exchange rates must map 3-letter ISO currency codes to finite non-negative numbers.',
       INVALID_CHECKOUT_ORDER_TYPE: 'Invalid checkout order type.',
       INVALID_CREDITED_AMOUNT:
         'The credited balance is outside the supported range at this rate. Adjust the payment amount or contact an administrator.',
@@ -936,12 +948,13 @@ export default {
       deletePlanConfirm: 'Are you sure you want to delete this plan?',
       originalPrice: 'Original Price',
       price: 'Price',
-      currency: 'Currency Label',
-      currencyPlaceholder: 'e.g. USD / NZD / CNY',
+      currency: 'Pricing Currency',
+      currencyPlaceholder: 'Blank inherits base currency (e.g. CNY / USD)',
       currencyHint:
-        'Display-only 3-letter ISO currency code shown next to the price; leave empty to hide, does not affect billing',
+        '3-letter ISO pricing currency code for this plan. Leave empty to inherit the payment base currency; cross-currency gateways convert using payment exchange rates.',
       subscriptionCnyPayPreview: 'CNY channel charge preview: {amount}',
       subscriptionCnyPayPreviewWithFee: '({feeRate}% fee included: {total})',
+      subscriptionSettlementPreview: 'Cross-currency settlement preview: {previews}',
       validity: 'Validity',
       validityUnit: 'Validity Unit',
       sortOrder: 'Sort Order',

@@ -1438,7 +1438,7 @@ func newGatewayHTTPEndpoints(input gatewayHTTPFixtureInput) *gatewayHTTPEndpoint
 	}
 	media := func() *mediaentry.Runtime {
 		common, _, _ := base()
-		bindings := mediaBindings(responses, input.Credentials, input.Keys, input.Funding, common, resources(), nil, input.Config, input.Source.Grok, provideGrokVideoTasks(nil, input.Config), input.Source.Auxiliary, images, planner, cache, nil)
+		bindings := mediaBindings(responses, input.Credentials, input.Keys, input.Funding, common, resources(), nil, input.Config, input.Source.Grok, provideGrokVideoTasks(nil, input.Config), input.Source.Auxiliary, images, planner, cache, nil, nil)
 		bindings.Options.MaxSwitches = input.MaxSwitches
 		bindings.EligibilityProber = nil
 		return mediaentry.New(bindings)
@@ -3985,7 +3985,7 @@ func RegisterGatewayRoutes(
 	}
 	commonOpenAI := provideOpenAIAttemptBindings(nil, nil, nil, nil, nil, nil, GatewayCompletionRecorders{}, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	openAIRuntime := provideOpenAITextAttemptRuntime(commonOpenAI)
-	mediaRuntime := provideMediaRuntime(nil, nil, nil, nil, nil, commonOpenAI, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	mediaRuntime := provideMediaRuntime(nil, nil, nil, nil, nil, nil, commonOpenAI, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	openAITextHTTP := h.OpenAITextHTTP
 	if openAITextHTTP == nil && h.OpenAIEnabled {
 		openAITextHTTP = provideOpenAITextHTTP(nil, nil, nil, nil, nil, nil, nil, nil, nil, openAIRuntime, activity, nil, nil, nil, nil)
@@ -5806,7 +5806,7 @@ func newProtocolLabRouter(tb testing.TB, opts labOptions) *protocolLabRouter {
 		"claude-sonnet-4-5", "claude-sonnet-4-5-20250929", "claude-opus-4-6",
 		"gpt-5", "gpt-5.4", "gpt-5.5", "gpt-4o",
 		"gemini-2.5-pro", "gemini-2.5-flash", "gemini-3-flash",
-		"deepseek-chat", "deepseek-reasoner", "deepseek-v4-pro",
+		"deepseek-chat", "deepseek-flash", "deepseek-reasoner", "deepseek-v4-pro",
 		"grok-4.5", "ultimate", "auto", "qwen3.8-max", "glm-5.3",
 	)
 	modelsHTTP := modelsHTTP(modelsCatalog, catalogue, geminiRuntime, activity, geminiChoices, readers.Attributes)
@@ -5818,7 +5818,7 @@ func newProtocolLabRouter(tb testing.TB, opts labOptions) *protocolLabRouter {
 	mediaRuntime := mediaentry.New(mediaBindings(
 		source.Responses, credentials, keys, funding, commonOpenAI, resources, nil, cfg,
 		source.Grok, provideGrokVideoTasks(cache, cfg), source.Auxiliary,
-		provideOpenAIImages(source.Text, activity), planner, cache, nil,
+		provideOpenAIImages(source.Text, activity), planner, cache, nil, nil,
 	))
 	mediaHTTP := provideMediaHTTP(mediaRuntime, activity)
 	auxiliaryHTTP := provideAuxiliaryHTTP(mediaRuntime, activity)
@@ -6319,7 +6319,7 @@ func buildProtocolLabPriceMap(opts labOptions) map[string]*pricing.ModelPricing 
 		"claude-sonnet-4-5", "claude-sonnet-4-5-thinking", "claude-sonnet-4-5-20250929", "claude-sonnet-4-6", "us.anthropic.claude-sonnet-4-6", "claude-opus-4-6", "claude-opus-4-6-thinking", "claude-fable-5",
 		"gpt-5", "gpt-5.4", "gpt-5.5", "gpt-4o",
 		"gemini-2.5-pro", "gemini-2.5-flash", "gemini-3-flash", "gemini-3.1-pro-high", "gemini-4-argon",
-		"deepseek-chat", "deepseek-reasoner", "deepseek-v4-pro",
+		"deepseek-chat", "deepseek-flash", "deepseek-reasoner", "deepseek-v4-pro",
 		"kimi-k2", "k3", "k3-256k", "glm-5", "glm-5.3", "grok-4.5", "grok-4.6",
 		"auto", "ultimate", "qwen3.8-max", "qmodel_38max", "dmodel", "gmodel",
 	}

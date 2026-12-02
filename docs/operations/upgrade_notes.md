@@ -5,7 +5,7 @@
 ## 章节导航
 
 - [通用升级与回退规则](#通用升级与回退规则)：所有跨版本升级的共同步骤与停机边界。
-- [未发布与近期升级](#未发布与近期升级)：当前待发布变更及迁移 292 到 323 的详细步骤。
+- [未发布与近期升级](#未发布与近期升级)：当前待发布变更及迁移 292 到 326 的详细步骤。
 - [关键破坏性历史升级](#关键破坏性历史升级)：迁移 282 到 291 中涉及停机或结构大改的专题。
 - [更早历史迁移速查表](#更早历史迁移速查表)：迁移 234 到 281 的快速索引与已取代状态。
 
@@ -18,19 +18,37 @@
 
 ## 未发布与近期升级
 
-### 迁移 321：运维告警飞书通知开关
+### 迁移 326：支付金额列精度收敛至 `DECIMAL(22,4)`
 
-- 变更要点：`321_ops_alert_rules_notify_feishu.sql` 为 `ops_alert_rules` 增加 `notify_feishu BOOLEAN NOT NULL DEFAULT true`，按规则保存飞书通知开关；已有规则默认开启此通道。
+- `326_widen_payment_monetary_precision.sql` 将 `payment_orders` 的本金、实付、费用和退款列，以及 `subscription_plans` 的 `price`、`original_price` 扩宽到至少 `DECIMAL(22,4)`。已有更宽的列保留原有整数范围和小数精度。
+- 若 fork 的迁移 `324` 已使用 `v0.8.2` 的 SQL 执行，runner 接受其历史校验和，迁移 `326` 将剩余 `DECIMAL(20,4)` 列扩宽至 `DECIMAL(22,4)`。两份校验和均由 runner 识别，无需编辑 `schema_migrations`。若需回退列类型，恢复升级前的数据库备份。
+
+### 迁移 325：DeepSeek 独立 Search/Fetch、Alpha Search 与计费配置
+
+- `325_deepseek_search_fetch_support.sql` 为 `pricing_configs` 新增可空的 `deepseek_search_price_per_1k` 和 `deepseek_fetch_price_per_1k`。留空时继承目录价 `$0.75/1K`。`deepseek_model_tool_billing_enabled` 默认关闭。
+- 迁移为已声明协议的活跃 DeepSeek API Key 提供商补充 `openai_alpha_search`、`deepseek_search` 和 `deepseek_fetch`。管理员可在分组协议控制中放行 `POST /v1/tools/search`、`POST /v1/tools/fetch` 或 `POST /v1/alpha/search`，并在「价格管理 -> 计费设置 -> DeepSeek」配置模型内联网工具的按次费用。
+- 未写入新配置时可回退到上一版二进制。要撤销表结构或提供商协议回填，恢复升级前的数据库备份。
+
+### 迁移 324：支付计价基准币种与多币种结算汇率
+
+- `324_payment_currency_exchange_rates.sql` 将支付订单和订阅套餐的金额列从 `DECIMAL(20,2)` 扩宽至至少 `DECIMAL(22,4)`，可保存 `KWD` 等三位小数的币种金额，并保留原有 18 位整数范围。迁移为 `PAYMENT_BASE_CURRENCY` 写入缺省值 `CNY`。
+- 当基准币种为 `CNY`、旧 `SUBSCRIPTION_USD_TO_CNY_RATE` 为正且尚未设置 `PAYMENT_EXCHANGE_RATES` 时，迁移将该汇率写入 `USD` 项，并把未填写 `currency` 的历史套餐回填为 `USD`。未启用旧汇率的站点，留空的套餐继续继承基准币种。
+- 使用异币种收款实例的站点需在「系统设置 -> 支付设置 -> 多币种结算汇率」填写对应汇率。缺少汇率时，结账页会禁用对应方式，服务端也会拦截下单。迁移保留旧汇率配置，综合设置、支付配置 API 和 MCP 会随基准币种及汇率表的更新同步或清空旧值。[多币种计价与渠道结算](../domains/payments_and_entitlements.md#multi_currency_pricing)
+- 扩宽后的列兼容旧二进制的 `float64` 读取。尚未写入三位小数金额时可回退到上一版二进制。要回退列类型，或已写入三位小数金额时，恢复升级前的数据库备份。
+
+### 迁移 323：使用记录来源归属约束校验
+
+- 变更要点：`323_validate_usage_source_attribution.sql` 执行 `ALTER TABLE usage_logs VALIDATE CONSTRAINT usage_logs_source_attribution_check`，以 `SHARE UPDATE EXCLUSIVE` 锁校验迁移 304 新增的来源归属约束，供全局峰值查询仅按 `user_id IS NOT NULL` 走覆盖索引扫描。存量大表升级时需预留全表扫描耗时。
+- 验证与回退：升级完成后确认 `pg_constraint.convalidated=true`；若存量库存在历史脏数据导致校验失败，对照 `backend/migrations/304_system_model_usage.sql` 中 `usage_logs_source_attribution_check` 的完整 `CHECK` 谓词排查并修正异常行（包含 `request_source`、`user_id`、`billing_user_id`、`api_key_id`、`system_usage`，以及系统记录要求为空或为零的 `team_id`、`subscription_id` 和用户扣费字段）后重新启动迁移即可，已通过校验的表结构兼容旧二进制回退。
 
 ### 迁移 322：并发删除未使用索引
 
 - 变更要点：`322_drop_unused_indexes_notx.sql` 使用 `DROP INDEX CONCURRENTLY IF EXISTS` 删除 `idx_ops_system_logs_message_search`、`idx_usage_user_activity_last_used` 和 `idx_api_keys_last_used_at`，不会修改表数据或阻塞正常读写。
 - 执行方式：文件名 `_notx` 表示迁移在事务外逐条执行；语句带 `IF EXISTS`，可安全重跑。通用约束见[迁移执行](deployment_and_migrations.md#migration_execution)。
 
-### 迁移 323：使用记录来源归属约束校验
+### 迁移 321：运维告警飞书通知开关
 
-- 变更要点：`323_validate_usage_source_attribution.sql` 执行 `ALTER TABLE usage_logs VALIDATE CONSTRAINT usage_logs_source_attribution_check`，以 `SHARE UPDATE EXCLUSIVE` 锁校验迁移 304 新增的来源归属约束，供全局峰值查询仅按 `user_id IS NOT NULL` 走覆盖索引扫描。存量大表升级时需预留全表扫描耗时。
-- 验证与回退：升级完成后确认 `pg_constraint.convalidated=true`；若存量库存在历史脏数据导致校验失败，对照 `backend/migrations/304_system_model_usage.sql` 中 `usage_logs_source_attribution_check` 的完整 `CHECK` 谓词排查并修正异常行（包含 `request_source`、`user_id`、`billing_user_id`、`api_key_id`、`system_usage`，以及系统记录要求为空或为零的 `team_id`、`subscription_id` 和用户扣费字段）后重新启动迁移即可，已通过校验的表结构兼容旧二进制回退。
+- 变更要点：`321_ops_alert_rules_notify_feishu.sql` 为 `ops_alert_rules` 增加 `notify_feishu BOOLEAN NOT NULL DEFAULT true`，按规则保存飞书通知开关；已有规则默认开启此通道。
 
 ### 迁移 320：价格配置免费 Fast 开关下线
 

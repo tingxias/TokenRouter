@@ -60,7 +60,7 @@ RequestLogger
 | `/api/v1/admin/mcp/oauth/*` | 管理员 JWT | MCP OAuth 浏览器授权与应用管理，见 [MCP OAuth 应用授权](mcp_management.md#oauth_authorization) |
 | `/api/v1/payment/*` | 用户 JWT | `payment`：配置和套餐查询、下单、查单、取消、invoice 和申请退款 |
 | `/api/v1/payment/public/*` | 签名 resume token 或旧订单验证约束 | `payment`：恢复已知订单的支付结果，禁止匿名列举订单 |
-| `/api/v1/payment/webhook/*` | 提供商验签（按原始 body、query 和 Header） | `payment`：EasyPay、Alipay、WeChat Pay、Stripe、Airwallex、EPUSDT 异步回调 |
+| `/api/v1/payment/webhook/*` | 提供商验签（按原始 body、query 和 Header） | `payment`：EasyPay、Alipay、WeChat Pay、Stripe、Airwallex、EPUSDT、Infini 异步回调 |
 | `/v1/*` 及兼容裸路径别名 | TokenRouter API Key | `gateway`：Anthropic、OpenAI 兼容的消息、Responses、Chat、图片、视频、模型、用量、批任务及 `/v1/systemone` |
 | `/v1beta/*` | TokenRouter API Key | `gateway`：Gemini 原生模型 URL、生成、流式生成和 token 统计 |
 | `/antigravity/*` | TokenRouter API Key（强制平台） | `gateway`：Antigravity 专用 Claude 和 Gemini 入口及管理自省接口 |
@@ -164,8 +164,8 @@ RequestLogger
 - `reference_model` 校验：价格条目和属性规则可传 `reference_model` 引用同配置内另一具体模型的生效价格，省略或空串走字段覆盖模式。非空引用与非空覆盖字段并存、目标含通配符或目标命中本档案任一映射来源规则时，返回 `400 INVALID_MODEL_REFERENCE`。价格引用接受默认 `billing_mode=token` 占位，实际计费模式以目标为准；提供商成本条目传非空引用返回 400。属性预览与保存共用校验，预览用 `reference_model` 报告目标，实际路线仍在 `target`。
 - 默认目录查询：只读接口 `/api/v1/admin/pricing/defaults` 和 `/model` 无需平台参数，默认列表可按来源标签筛选（见[管理员默认价格查询](model_catalog_and_marketplace.md#gateway_default_pricing)）。模型链字段用 `group_mapped`，历史用量关联字段用 `pricing_config_id`。
 - 手动更新目录：`POST /api/v1/admin/pricing/defaults/update` 复用服务端已配置目录来源，不接受来源地址或文件路径；普通 GET 不触发更新。
-- 计费设置字段：价格配置支持 `peak_rate_enabled`、`peak_start`、`peak_end`、`peak_rate_multiplier`、`long_context_pricing_enabled`、`batch_image_discount_multiplier`、`batch_image_hold_multiplier`，以及 5 项可空单价（`web_search_price_per_call`、`search_price_per_1k`、`audio_realtime_price_per_min`、`audio_tts_price_per_million_chars`、`audio_stt_price_per_hour`）。
-- 计费设置约束：更新省略保留现值，5 项单价传 `null` 清除覆盖、传 `0` 表免费；预扣倍率不得低于折扣倍率，高峰窗口仅限同一天内有效时段。分组不含上述字段与 `model_pricing`，仅保留 `rate_multiplier`（控制台置于分组"基本"页，其余位于价格配置"计费设置"页；旧分组价格不自动复制）。
+- 计费设置字段：价格配置支持 `peak_rate_enabled`、`peak_start`、`peak_end`、`peak_rate_multiplier`、`long_context_pricing_enabled`、`batch_image_discount_multiplier`、`batch_image_hold_multiplier`、`deepseek_model_tool_billing_enabled`，以及 7 项可空单价（`web_search_price_per_call`、`search_price_per_1k`、`audio_realtime_price_per_min`、`audio_tts_price_per_million_chars`、`audio_stt_price_per_hour`、`deepseek_search_price_per_1k`、`deepseek_fetch_price_per_1k`）。
+- 计费设置约束：更新省略保留现值，7 项单价传 `null` 清除覆盖、传 `0` 表免费；预扣倍率不得低于折扣倍率，高峰窗口仅限同一天内有效时段。分组不含上述字段与 `model_pricing`，仅保留 `rate_multiplier`（控制台置于分组"基本"页，其余位于价格配置"计费设置"页；旧分组价格不自动复制）。
 - 分组用量汇总：`GET /api/v1/admin/groups/usage-summary` 返回 `today_cost`、`yesterday_cost`、`total_cost`；自然日固定采用服务端配置时区，不接受浏览器时区参数。
 
 ### 提供商管理、测试与调度诊断
@@ -228,9 +228,9 @@ POST /api/v1/creative/runs/{id}/outputs/{index}/ack
 <a id="payment_admin_recovery"></a>
 ### 支付管理恢复
 
-`GET/POST /api/v1/payment/webhook/epusdt` 接收 EPay（易支付）MD5 签名的 query 或 form，成功返回 HTTP 200 和纯文本 `success`，通过商户验签、收银台付款查询和订单绑定授权。
+`GET/POST /api/v1/payment/webhook/epusdt` 接收 EPay（易支付）MD5 签名的 query 或 form，成功返回 HTTP 200 和纯文本 `success`，通过商户验签、收银台付款查询和订单绑定授权。`POST /api/v1/payment/webhook/infini` 接收 Infini Acquiring v2 的 HMAC-SHA256 签名 JSON，校验 5 分钟时间戳窗口与签名后返回 HTTP 200 和 `{"status":"ok"}`。
 
-下单返回 `503 PAYMENT_CREATE_UNCONFIRMED` 时，`metadata` 提供 `order_id`、`out_trade_no`、`amount`、`pay_amount`、`currency` 和 `expires_at` 供购买页继续查单，规则见 [EPUSDT 加密货币支付（EPay 协议）](../domains/payments_and_entitlements.md#epusdt_payments)。
+下单返回 `503 PAYMENT_CREATE_UNCONFIRMED` 时，`metadata` 提供 `order_id`、`out_trade_no`、`amount`、`pay_amount`、`currency` 和 `expires_at` 供购买页继续查单，规则见 [EPUSDT 加密货币支付（EPay 协议）](../domains/payments_and_entitlements.md#epusdt_payments) 和 [Infini 托管收银台（Acquiring v2）](../domains/payments_and_entitlements.md#infini_payments)。
 
 以下管理员支付接口均经过管理员认证、面板限流和审计中间件：
 
@@ -238,7 +238,7 @@ POST /api/v1/creative/runs/{id}/outputs/{index}/ack
 | --- | --- |
 | `POST /api/v1/admin/payment/orders/{id}/refund`<br>`POST /api/v1/admin/payment/orders/{id}/refund/query` | 响应含 `status`（`succeeded`、`pending`、`failed`、`requires_force`），同时保留 `success`、`warning`、`require_force`。订阅金额按订单价格币种校验，部分退款返回 `SUBSCRIPTION_REFUND_FULL_ONLY`；`deduct_balance` 表示是否暂停并撤销原订阅。查单同时接受 `REFUND_PENDING` 和带有效准备记录的 `REFUNDING`，只查已发起退款、不重复发起渠道退款；请求体可省略，收到 `REFUND_REFERENCE_REQUIRED` 后可传 `{"refund_id":"re_…"}` 由 Stripe 核验所属支付、金额、币种和创建时间（仅限待恢复且缺渠道参考的 Stripe 退款，已存退款 ID 禁止替换）。恢复记录不完整、矛盾或渠道无法确认时返回要求人工核实的错误。 |
 | `POST /api/v1/admin/payment/orders/{id}/force-expire` | 必填 `reason`（1 到 500 字符）。仅 `PENDING` 订单可改为 `EXPIRED`，不调用上游，成功返回 `data.message=force_expired`。不存在返回 `NOT_FOUND`，并发变更返回 `409 ORDER_STATUS_CHANGED`。迟到付款仍可通过正常 webhook 恢复。 |
-| `POST /api/v1/admin/payment/providers/test` | 接受 `provider_key`、`config` 和可选 `instance_id`（目前仅支持 `easypay`）。带 `instance_id` 时按更新规则合并未回传的敏感字段，再用随机订单号做只读查单。不保存草稿、不建单，成功仅返回 `data.reachable=true`，不暴露上游 body、URL 细节或凭据。 |
+| `POST /api/v1/admin/payment/providers/test` | 接受 `provider_key`、`config` 和可选 `instance_id`（支持 `easypay` 和 `infini`）。带 `instance_id` 时按更新规则合并未回传的敏感字段，再用随机订单标识做只读查单。不保存草稿、不建单，成功仅返回 `data.reachable=true`，不暴露上游 body、URL 细节或凭据。 |
 | `POST /api/v1/admin/payment/plans`<br>`PUT /api/v1/admin/payment/plans/{id}` | 请求中的 `group_ids` 必须全指向现存分组，否则返回 `404 GROUP_NOT_FOUND` 且不写入；更新省略 `group_ids` 时保留原分组且不查分组。 |
 
 其他支付保护约束：普通取消无法确认上游支付状态时返回 `503 PAYMENT_STATUS_UNAVAILABLE`。当某 provider instance 仍存在强制过期且尚未恢复的订单时，删除返回 `409 FORCED_EXPIRED_ORDERS`，管理员应停用并保留该实例以接收迟到回调。
@@ -248,8 +248,8 @@ POST /api/v1/creative/runs/{id}/outputs/{index}/ack
 
 - 管理员读写：用户列表、详情和更新响应含可空数字 `balance_recharge_multiplier`（普通用户资料更新无此可写字段）。`PUT /api/v1/admin/users/:id` 省略保留原值，传 `null` 清除覆盖，传有限正数设置覆盖，其余返回 `INVALID_BALANCE_RECHARGE_MULTIPLIER`；MCP `users.update` 语义相同。
 - 列表排序：`GET /api/v1/admin/users` 支持 `sort_by=balance_recharge_multiplier` 和 `sort_order=asc|desc`，同值按同方向用户 ID 排序，NULL 始终排在末尾。
-- 预览与下单：`GET /api/v1/payment/checkout-info` 需用户身份，返回 `balance_recharge_multiplier`（实际倍率）、`default_balance_recharge_multiplier`（全局倍率）和 `user_balance_recharge_multiplier`（可空专属倍率）。下单不接收用户指定倍率，由服务端读取当前条款，规则见[用户专属充值倍率](../domains/payments_and_entitlements.md#personal_recharge_multiplier)。
-- 下单前置校验：在订单保存和渠道支付创建前返回 HTTP 400。`order_type` 省略或空串表示 `balance`，其余只接受 `subscription`，未知值返回 `INVALID_CHECKOUT_ORDER_TYPE`；余额到账金额舍入后为零、非有限值或达到 1 万亿时返回 `INVALID_CREDITED_AMOUNT`。
+- 预览与下单：`GET /api/v1/payment/checkout-info` 需用户身份，返回 `base_currency`（计价基准币种）、`exchange_rates`（外币到基准币种汇率表）、`min_amount` 与 `max_amount`（基准币种单笔范围），以及 `balance_recharge_multiplier`（实际倍率）、`default_balance_recharge_multiplier`（全局倍率）和 `user_balance_recharge_multiplier`（可空专属倍率）。管理员综合设置同步提供 `payment_base_currency` 与 `payment_exchange_rates`。下单不接收用户指定倍率或汇率，由服务端读取当前条款，规则见[多币种计价与渠道结算](../domains/payments_and_entitlements.md#multi_currency_pricing)与[用户专属充值倍率](../domains/payments_and_entitlements.md#personal_recharge_multiplier)。
+- 下单前置校验：在订单保存和渠道支付创建前返回 HTTP 400。`order_type` 省略或空串表示 `balance`，其余只接受 `subscription`，未知值返回 `INVALID_CHECKOUT_ORDER_TYPE`；跨币种渠道缺少正数汇率时返回 `PAYMENT_CURRENCY_RATE_MISSING`（`metadata` 含 `from_currency`、`to_currency`、`base_currency`）；正数本金折算后为零返回 `INVALID_AMOUNT`；余额到账金额舍入后为零、非有限值或达到 1 万亿时返回 `INVALID_CREDITED_AMOUNT`。
 
 <a id="subscription_self_revoke_api"></a>
 ### 订阅自助撤销

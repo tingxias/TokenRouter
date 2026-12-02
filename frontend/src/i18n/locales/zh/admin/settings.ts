@@ -924,29 +924,46 @@ export default {
       enabledHint: '启用或禁用支付系统',
       enabledPaymentTypes: '启用的服务商',
       enabledPaymentTypesHint: '禁用服务商将同时禁用对应的实例。',
+      baseCurrency: '计价基准币种',
+      baseCurrencyHint:
+        '余额充值本金、全局限额及未指定币种套餐默认使用的 ISO 三字母币种码（默认 CNY）',
+      exchangeRatesTitle: '多币种结算汇率',
+      exchangeRatesHint:
+        '按 1 外币 = X {baseCurrency} 填写（例如基准币种为 CNY 时填 1 USD = 7.25 CNY）。跨币种渠道在未配置对应正数汇率时会在结账页自动禁用。',
+      exchangeRatesEmpty:
+        '尚未配置外币结算汇率。同币种渠道可直接收款；若启用外币渠道请添加对应汇率。',
+      addExchangeRate: '添加币种汇率',
+      quickAddExchangeRate: '添加 {currency} 汇率',
+      missingProviderRatesNotice:
+        '检测到已配置 {currencies} 结算服务商，尚未设置对应汇率，结账页将暂时禁用相关支付方式。',
+      removeExchangeRate: '移除汇率',
+      exchangeRatePlaceholder: '如 7.25',
+      exchangeRatePositiveRequired: '请为 {currency} 填写大于 0 的有效汇率，或移除该币种行',
+      exchangeRateCurrencyInvalid:
+        '结算汇率币种代码必须是不同于基准币种 {baseCurrency} 的 3 位字母代码',
       minAmount: '最低金额',
       maxAmount: '最高金额',
       dailyLimit: '每日限额',
       balanceRechargeMultiplier: '余额充值倍率',
       balanceRechargeMultiplierHint:
-        '按充值金额的数值计算到账 {unitName}，此倍率适用于所有支付币种。',
-      balanceRechargePreview: '例如充值金额为 1，到账 {amount} {unitName}（适用于所有支付币种）。',
+        '按计价基准币种充值本金计算到账 {unitName}，跨币种渠道折算收款时到账额度保持一致。',
+      balanceRechargePreview: '例如充值 1 {baseCurrency}，到账 {amount} {unitName}。',
       subscriptionUsdToCnyRate: '订阅 CNY 换算汇率',
       subscriptionUsdToCnyRateHint:
         'CNY 支付通道下，套餐每 1 USD 价格收取多少 CNY（如 7.15）。0 或留空 = 不换算，订阅按 price 数值直接收款。启用后所有套餐 price 必须按 USD 定价',
       subscriptionUsdToCnyRateDisabled: '未启用（按 price 直付）',
       rechargeFeeRate: '全局默认手续费率',
       rechargeFeeRateHint: '支付渠道未单独设置手续费时使用的默认百分比，0 表示不收取手续费',
-      rechargeFeePreview: '预览：充值 100 元，手续费 {fee} 元',
+      rechargeFeePreview: '预览：充值 {base}，手续费 {fee}',
       methodFeesTitle: '按渠道手续费',
       methodFeesHint:
-        '开启单独设置后，该渠道使用固定手续费 + 手续费率；关闭时使用全局默认手续费率。',
+        '开启单独设置后，该渠道按自身结算币种收取固定手续费 + 手续费率；关闭时使用全局默认手续费率。',
       paymentMethod: '支付渠道',
       fixedFee: '固定手续费',
       feeRate: '手续费率',
       methodFeeResult: '费用预览',
       methodFeeFallback: '使用全局默认手续费率',
-      methodFeePreview: '预览：100 元手续费 {fee} 元，实付 {amount} 元',
+      methodFeePreview: '预览：{base} 手续费 {fee}，实付 {amount}',
       orderTimeout: '订单超时时间',
       orderTimeoutHint: '单位：分钟，至少 1 分钟',
       maxPendingOrders: '最大待支付订单数',
@@ -986,6 +1003,7 @@ export default {
       providerStripe: 'Stripe',
       providerAirwallex: 'Airwallex',
       providerEPUSDT: 'EPUSDT / GMPay（EPay 协议）',
+      providerInfini: 'Infini',
       field_epusdtApiBaseHint:
         '填写 EPUSDT HTTPS 基础地址，例如 https://pay.example.com。使用 EPay submit.php 跳转协议和 MD5 签名，密钥填写商户 API Key 的 secret。',
       typeDisabled: '类型已禁用',
@@ -1010,6 +1028,7 @@ export default {
       testConnection: '测试连接',
       testingConnection: '测试中...',
       connectionTestSuccess: '易支付连接测试成功',
+      infiniConnectionTestSuccess: 'Infini 连接测试成功',
       field_apiBase: 'API 基础地址',
       field_notifyUrl: '异步通知地址',
       field_returnUrl: '同步跳转地址',
@@ -1063,6 +1082,33 @@ export default {
         '创建 Airwallex Scoped API 密钥时，建议只在账户级权限中为 Payment Acceptance 勾选读取和写入。',
       airwallexGuideNote:
         '不需要勾选 Spend、Payouts、Transfers、Funds Splits、POS 终端等与在线收款无关的权限。Webhook 事件至少选择 payment_intent.succeeded，建议同时选择 payment_intent.cancelled；API version 选择账户默认或最新稳定版本。',
+      field_keyId: 'Key ID',
+      field_merchantAlias: '商户显示别名',
+      field_payMethods: '允许的收银台渠道',
+      field_infiniApiBaseHint:
+        '必须与 API Key 环境一致：生产环境填写 https://openapi.infini.money，沙盒环境填写 https://openapi-sandbox.infini.money。',
+      field_infiniKeyIdHint: '填写 Infini 开发者控制台生成的 32 位 Base58 Key ID。',
+      field_infiniPrivateKeyHint:
+        '填写未加密的 Ed25519 PKCS#8 PEM 私钥（-----BEGIN PRIVATE KEY-----），Infini 仅接受公钥上传。',
+      field_infiniCurrencyHint:
+        '默认 USD。Infini Acquiring v2 支持 USD、EUR、GBP、CAD、SGD、AUD、HKD、JPY 和 KRW（JPY、KRW 为整数金额）。',
+      field_infiniMerchantAliasHint: '在 Infini 托管收银台展示的商户名称，留空使用账户默认名称。',
+      field_infiniPayMethodsHint:
+        '限制本次收银台可选的支付渠道，全部取消勾选时继承 Infini 商户后台默认渠道。',
+      infiniPayMethodCrypto: '加密货币',
+      infiniPayMethodCard: '银行卡',
+      infiniPayMethodBinancePay: 'Binance Pay',
+      infiniPayMethodApplePay: 'Apple Pay',
+      infiniPayMethodGooglePay: 'Google Pay',
+      infiniAcceptLatePayment: '允许超时到账自动恢复',
+      infiniAcceptLatePaymentHint:
+        '开启后，链上延迟确认的足额付款（order.late_payment）仍会将已过期订单恢复并发放权益。若您已在 Infini 后台开启异常订单自动退款，请关闭此开关以免重复入账。',
+      infiniWebhookHint:
+        '请在 Infini 商户后台将以下地址配置为 Webhook 端点，事件请勾选 order.processing、order.completed 和 order.late_payment：',
+      infiniGuideSummary:
+        '使用 Ed25519 PKCS#8 密钥对调用 Infini Acquiring v2 托管收银台，并通过 HMAC-SHA256 校验 Webhook 回调。',
+      infiniGuideNote:
+        'Infini 暂不提供自动退款 API，如需退款请在 Infini 商户后台操作。若在 Infini 后台开启了异常付款自动退款，请关闭下方的超时到账自动恢复开关。',
       limitsTitle: '限额配置',
       limitSingleMin: '单笔最低',
       limitSingleMax: '单笔最高',
