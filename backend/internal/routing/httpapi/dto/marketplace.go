@@ -80,7 +80,7 @@ type ModelMarketplacePricing struct {
 	// carried separately from the quoted token amounts for the marketplace's
 	// effort selector.
 	MaxReasoningEffortMultiplier *float64 `json:"max_reasoning_effort_multiplier,omitempty"` // optional max-effort token factor
-	// TimePricing carries configured card periods separately from token amounts
+	// TimePricing carries card or catalog periods separately from token amounts
 	// so the marketplace can show the applicable time-dependent multiplier.
 	TimePricing *ModelMarketplaceTimePricing `json:"time_pricing,omitempty"` // optional daily token schedule
 	// ImagePrice1K, ImagePrice2K, and ImagePrice4K retain the quote's size

@@ -368,10 +368,11 @@ func (s *Calculator) DisplayPricing(model string, rateMultiplier float64) ModelD
 // built.
 //
 // An unpriced token result can still use independent catalog media prices when
-// no configured card was selected. Catalog-sourced token base prices receive
-// their time multiplier on a shallow result copy before display. Other
-// unsuccessful resolved display attempts return to the ordinary catalog
-// lookup.
+// no configured card was selected. Catalog-sourced token quotes expose the
+// daily rule with its base amounts so the marketplace can quote any period.
+// When a card supplies its own schedule on a catalog base, the catalog factor
+// is evaluated at the quote instant and the selector controls the card factor.
+// Other unsuccessful resolved display attempts return to ordinary catalog lookup.
 func (s *Calculator) DisplayPricingWithResolvedMultipliers(model string, rateMultiplier float64, resolved *ResolvedPricing) ModelDisplayPricing {
 	if resolved != nil && resolved.LookupModel != nil {
 		model = *resolved.LookupModel
@@ -416,13 +417,23 @@ func (s *Calculator) DisplayPricingWithResolvedMultipliers(model string, rateMul
 		return unknownDisplayPricing()
 	}
 	at := s.options.Now()
+	var catalogSchedule *purepricing.TimePricingConfig
 	if resolved.Source == PricingSourceCatalog && resolved.BasePricing != nil {
-		copy := *resolved
-		copy.BasePricing = s.applyCatalogTimePricing(resolved.BasePricing, at)
-		resolved = &copy
+		catalogSchedule = resolved.BasePricing.TimePricing
+		if card := resolved.ConfigPricing; catalogSchedule != nil && card != nil && card.TimePricing != nil && len(card.TimePricing.Periods) > 0 {
+			// The configured selector can represent one schedule. Preserve the current
+			// catalog factor in its base amounts when the card supplies its own periods.
+			copy := *resolved
+			copy.BasePricing = s.applyCatalogTimePricing(resolved.BasePricing, at)
+			resolved = &copy
+			catalogSchedule = nil
+		}
 	}
-	if pricing, ok := purepricing.DisplayPricingFromResolvedAt(model, rateMultiplier, resolved, at); ok {
-		return pricing
+	if quote, ok := purepricing.DisplayPricingFromResolvedAt(model, rateMultiplier, resolved, at); ok {
+		if catalogSchedule != nil {
+			quote.TimePricing = s.catalogDisplaySchedule(catalogSchedule)
+		}
+		return quote
 	}
 	return s.DisplayPricing(model, rateMultiplier)
 }

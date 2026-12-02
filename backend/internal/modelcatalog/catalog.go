@@ -79,8 +79,8 @@ type CostTier struct {
 	} `json:"tier"` // context price activation threshold
 }
 
-// Entry contains attributes and prices. Attributes remain available when
-// prices are missing.
+// Entry contains model attributes, source prices, and catalog schedules.
+// Attributes remain available when prices are missing.
 type Entry struct {
 	Model            string            `json:"model"`                        // complete catalog model identity
 	Provider         string            `json:"provider"`                     // catalog service provider identity
@@ -90,13 +90,14 @@ type Entry struct {
 	AttributeSources map[string]string `json:"attribute_sources,omitempty"`  // supplemental attribute source labels
 	// Cost, Tiers, and Fast can share pointers and slices with a published
 	// catalog entry. Lookup and Rows copy attribute data; consumers that change
-	// prices also copy these price values, as Index.Search does.
-	Cost          Cost               `json:"-"` // base catalog token prices
-	Tiers         []CostTier         `json:"-"` // ordered context price tiers
-	Fast          *Cost              `json:"-"` // optional fast mode prices
-	ServicePrices []ServicePrice     `json:"-"` // supported directory service-tier rates
-	VideoPrices   map[string]float64 `json:"-"` // USD per output second by resolution
-	ImagePrices   map[string]float64 `json:"-"` // USD per image by size
+	// prices or schedules also copy these values, as Index.Search does.
+	Cost          Cost                  `json:"-"` // base catalog token prices
+	Tiers         []CostTier            `json:"-"` // ordered context price tiers
+	Fast          *Cost                 `json:"-"` // optional fast mode prices
+	ServicePrices []ServicePrice        `json:"-"` // supported directory service-tier rates
+	TimePricing   *DailyPricingSchedule `json:"-"` // catalog time-of-day token schedule
+	VideoPrices   map[string]float64    `json:"-"` // USD per output second by resolution
+	ImagePrices   map[string]float64    `json:"-"` // USD per image by size
 	// FirstParty records known endpoint authorship, subject to an explicit
 	// Canonical identity. Bare-name selection uses it to prefer an author's record.
 	FirstParty       bool `json:"-"`
@@ -148,16 +149,17 @@ type sourceProvider struct {
 	Models map[string]sourceModel `json:"models"` // models keyed by exact ID
 }
 
-// sourceModel decodes the attributes and source-unit prices of one catalog record.
+// sourceModel decodes attributes, prices, and schedules for one catalog record.
 type sourceModel struct {
-	VideoPrices   map[string]float64 `json:"-"`                  // USD per output second by resolution
-	ImagePrices   map[string]float64 `json:"-"`                  // USD per output image by size
-	Protocol      string             `json:"-"`                  // resolved primary upstream protocol
-	ServicePrices []ServicePrice     `json:"-"`                  // normalized service-tier rates
-	Operation     json.RawMessage    `json:"type"`               // optional operation metadata
-	Provider      json.RawMessage    `json:"provider"`           // optional model-specific SDK declaration
-	Name          string             `json:"name"`               // catalog model display name
-	Canonical     string             `json:"canonical_model_id"` // declared public author identity
+	VideoPrices   map[string]float64    `json:"-"`                  // USD per output second by resolution
+	ImagePrices   map[string]float64    `json:"-"`                  // USD per output image by size
+	Protocol      string                `json:"-"`                  // resolved primary upstream protocol
+	ServicePrices []ServicePrice        `json:"-"`                  // normalized service-tier rates
+	TimePricing   *DailyPricingSchedule `json:"-"`                  // normalized time-of-day schedule
+	Operation     json.RawMessage       `json:"type"`               // optional operation metadata
+	Provider      json.RawMessage       `json:"provider"`           // optional model-specific SDK declaration
+	Name          string                `json:"name"`               // catalog model display name
+	Canonical     string                `json:"canonical_model_id"` // declared public author identity
 	// Reasoning, ReasoningOptions, Interleaved, ToolCall, StructuredOutput,
 	// Temperature, and Attachment retain supplied false values and empty choices.
 	// Nil means the catalog has no declaration for that capability.
@@ -517,7 +519,7 @@ func (m sourceModel) entry(id, provider string) (Entry, error) {
 	if err := attrs.Validate(); err != nil {
 		return Entry{}, err
 	}
-	e := Entry{Model: id, Provider: provider, Canonical: m.Canonical, Source: "models.dev", Attributes: attrs, Cost: m.Cost.Cost, Tiers: m.Cost.Tiers, ServicePrices: m.ServicePrices, VideoPrices: m.VideoPrices, ImagePrices: m.ImagePrices}
+	e := Entry{Model: id, Provider: provider, Canonical: m.Canonical, Source: "models.dev", Attributes: attrs, Cost: m.Cost.Cost, Tiers: m.Cost.Tiers, ServicePrices: m.ServicePrices, TimePricing: m.TimePricing, VideoPrices: m.VideoPrices, ImagePrices: m.ImagePrices}
 	// The compatibility field names a fixed context threshold. Materialize that
 	// threshold for tier consumers when the catalog has supplied no explicit
 	// tier list.
@@ -574,8 +576,8 @@ func validateCost(cost Cost) error {
 func normalize(value string) string { return strings.ToLower(strings.TrimSpace(value)) }
 
 // Lookup searches candidates in order and copies the first entry's attributes
-// and attribute source labels. Price pointers and tier slices still belong to
-// the catalog; callers copy them before mutation.
+// and attribute source labels. Price pointers, schedules, and tier slices stay
+// catalog-owned, so callers copy them before mutation.
 func (c *Catalog) Lookup(candidates []string) (Entry, bool) {
 	if c == nil {
 		return Entry{}, false
@@ -620,7 +622,7 @@ func (c *Catalog) LookupAttributes(model string, candidates []string) (Attribute
 
 // Rows returns entries sorted by their normalized lookup keys, including
 // qualified names and bare aliases. Attributes and source labels are copied;
-// price pointers and tier slices remain shared with the catalog.
+// prices, schedules, and tier slices remain shared with the catalog.
 func (c *Catalog) Rows() []Entry {
 	rows := []Entry{}
 	if c == nil {
