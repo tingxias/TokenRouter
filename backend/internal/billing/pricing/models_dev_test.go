@@ -3,11 +3,100 @@ package pricing
 import (
 	"encoding/json"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/TokenFlux/TokenRouter/internal/modelcatalog"
 )
+
+// TestModelsDevTimeMultipliersReachTokenSettlement carries a weekday UTC rule
+// through catalog conversion and billing. It checks both peak windows,
+// exclusive boundaries, weekends, and the omitted public-holiday predicate.
+func TestModelsDevTimeMultipliersReachTokenSettlement(t *testing.T) {
+	body := []byte(`{
+		"deepseek": {
+			"id": "deepseek",
+			"models": {
+				"deepseek-v4-pro": {
+					"id": "deepseek-v4-pro",
+					"canonical_id": "deepseek/deepseek-v4-pro",
+					"name": "DeepSeek V4 Pro",
+					"type": "chat",
+					"capabilities": {},
+					"cost": {
+						"text": {
+							"input": {"price": 0.66},
+							"output": {"price": 1.98}
+						},
+						"multipliers": [{
+							"when": {
+								"utc_days": {"in": ["mon", "tue", "wed", "thu", "fri"]},
+								"not": {"holiday": {"equals": "CN"}},
+								"any": [
+									{"all": [
+										{"utc_hours": {"gte": "01:00"}},
+										{"utc_hours": {"lt": "04:00"}}
+									]},
+									{"all": [
+										{"utc_hours": {"gte": "06:00"}},
+										{"utc_hours": {"lt": "10:00"}}
+									]}
+								]
+							},
+							"factor": 2
+						}]
+					}
+				}
+			}
+		}
+	}`)
+	catalog, err := modelcatalog.ParseV2(body)
+	require.NoError(t, err)
+	const model = "deepseek/deepseek-v4-pro"
+	entry, found := catalog.Lookup([]string{model})
+	require.True(t, found)
+	require.NotNil(t, entry.TimePricing)
+	require.Equal(t, "UTC", entry.TimePricing.Timezone)
+	require.True(t, entry.TimePricing.WeekdaysOnly)
+	require.Equal(t, []modelcatalog.DailyPricingPeriod{
+		{StartTime: "01:00", EndTime: "04:00", Multiplier: 2},
+		{StartTime: "06:00", EndTime: "10:00", Multiplier: 2},
+	}, entry.TimePricing.Periods)
+
+	catalogEntries, _, err := ParsePricingEntries(ModelsDevPrices(catalog))
+	require.NoError(t, err)
+	pricing, err := ResolveModelPricing(model, catalogEntries[model])
+	require.NoError(t, err)
+	resolved := &ResolvedPricing{
+		Mode:        BillingModeToken,
+		BasePricing: pricing,
+		Source:      PricingSourceCatalog,
+	}
+	for _, tc := range []struct {
+		at       string
+		expected float64
+	}{
+		{"2026-10-01T01:30:00Z", 1.32},
+		{"2026-10-01T03:59:00Z", 1.32},
+		{"2026-10-01T04:00:00Z", 0.66},
+		{"2026-10-01T06:30:00Z", 1.32},
+		{"2026-10-01T10:00:00Z", 0.66},
+		{"2026-10-03T01:30:00Z", 0.66},
+	} {
+		at, err := time.Parse(time.RFC3339, tc.at)
+		require.NoError(t, err)
+		breakdown, err := CalculateTokenCost(resolved, CostInput{
+			Model:             model,
+			Tokens:            UsageTokens{InputTokens: 1_000_000},
+			RateMultiplier:    1,
+			ModelPricingAt:    at,
+			ModelTimeLocation: time.UTC,
+		})
+		require.NoError(t, err)
+		require.InDelta(t, tc.expected, breakdown.TotalCost, 1e-12, tc.at)
+	}
+}
 
 // TestModelsDevContextPricesAndCacheTTL converts a catalog with two absolute
 // context tiers and aggregate cache pricing. It checks boundary costs, cache

@@ -177,8 +177,8 @@ type CostBreakdown struct {
 // FastInputPricePerToken, FastImageInputPricePerToken, FastOutputPricePerToken,
 // FastCacheWritePricePerToken, FastCacheReadPricePerToken,
 // FastImageOutputPricePerToken, and the FastCacheWrite* pointers describe the
-// respective Fast units. Both sets include the caller's rate multiplier;
-// configured effort and time controls are carried separately.
+// respective Fast units. Both sets include the caller's rate multiplier.
+// Effort and daily schedule controls travel separately from the amounts they scale.
 type ModelDisplayPricing struct {
 	CacheWrite5mPricePerToken      *float64               // USD per five-minute write token
 	CacheWrite1hPricePerToken      *float64               // USD per hourly cache-write token
@@ -213,10 +213,9 @@ type ModelDisplayPricing struct {
 	// separately from token display amounts. withTokenDisplayModifiers copies its
 	// value from the resolved base.
 	MaxReasoningEffortMultiplier *float64 // displayed max-effort scaling factor
-	// TimePricing carries a cloned card schedule whose periods validate. Display
-	// construction does not load its zone here; catalog time factors may already
-	// be included by the billing caller.
-	TimePricing *TimePricingConfig // displayed configured daily schedule
+	// TimePricing carries a cloned daily schedule from the card or catalog.
+	// The marketplace applies its selected period to the quote's token amounts.
+	TimePricing *TimePricingConfig // displayed daily token schedule
 	// VideoPrices contains only quoted resolutions, including free amounts. The
 	// quote owns its map, and every value already includes the group multiplier.
 	VideoPrices map[string]float64 // USD per video second

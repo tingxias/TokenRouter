@@ -12,7 +12,8 @@ import (
 // models.dev quotes prices in USD per million tokens, while settlement consumes
 // USD per token. Conversion retains optional-value presence so a declared zero
 // remains distinct from a missing text, cache, or Fast price, including within
-// absolute context tiers.
+// absolute context tiers. Supported time-of-day rules travel with the same
+// catalog quote for settlement and display.
 //
 // Tier amounts replace supplied buckets and inherit omitted buckets from the
 // entry's base cost. Original Google Gemini image output is routed to the
@@ -31,6 +32,7 @@ import (
 // retain their catalog meaning for later parsing and billing conversion. JSON
 // encoding failures leave nil entry bytes for the publication parser to
 // diagnose rather than producing a partial valid price object.
+// Catalog daily schedules accompany the base quote and every context tier.
 func ModelsDevPrices(catalog *modelcatalog.Catalog) map[string]json.RawMessage {
 	result := map[string]json.RawMessage{}
 	for key, entry := range catalog.Entries {
@@ -83,7 +85,7 @@ func ModelsDevPrices(catalog *modelcatalog.Catalog) map[string]json.RawMessage {
 // output into the image-output token field. Other records use text output; Fast
 // amounts are emitted only on that text-output path. The returned map contains
 // supplied modality slices by reference until JSON encoding, so callers keep
-// entry data stable.
+// entry data stable. Supported daily catalog schedules travel with the quote.
 func modelsDevPriceFields(entry modelcatalog.Entry, cost modelcatalog.Cost) map[string]any {
 	provider := entry.Provider
 	// Billing consumers use these established provider labels, so map catalog
@@ -102,6 +104,9 @@ func modelsDevPriceFields(entry modelcatalog.Entry, cost modelcatalog.Cost) map[
 	}
 	if len(entry.VideoPrices) > 0 {
 		fields["video_prices"] = entry.VideoPrices
+	}
+	if entry.TimePricing != nil {
+		fields["time_pricing"] = entry.TimePricing
 	}
 	if cost.ImageOutput != nil && entry.Attributes.OutputOnly("image") ||
 		cost.Input == nil && cost.Output == nil && (cost.PerImage != nil || len(entry.ImagePrices) > 0) {

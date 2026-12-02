@@ -88,7 +88,8 @@ func (index Index) ModelIDs() []string {
 // Search filters the fixed index and returns an independently mutable page.
 // Total counts every match before pagination, and Providers lists every
 // provider in the publication even when the query selects one service.
-// Nonpositive limits return all matches from the clamped offset.
+// Nonpositive limits return all matches from the clamped offset. Returned pages
+// own copies of catalog schedules and mutable price values.
 func (index Index) Search(query AttributeQuery) AttributePage {
 	result := AttributePage{Items: []Entry{}, Providers: []string{}}
 	if index.data == nil {
@@ -125,6 +126,11 @@ func (index Index) Search(query AttributeQuery) AttributePage {
 		entry.Fast = clonePointer(entry.Fast)
 		if entry.Fast != nil {
 			*entry.Fast = cloneCost(*entry.Fast)
+		}
+		if entry.TimePricing != nil {
+			schedule := *entry.TimePricing
+			schedule.Periods = slices.Clone(schedule.Periods)
+			entry.TimePricing = &schedule
 		}
 		entry.Tiers = slices.Clone(entry.Tiers)
 		for i := range entry.Tiers {

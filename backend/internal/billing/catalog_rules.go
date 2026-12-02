@@ -2,14 +2,15 @@ package billing
 
 import (
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/TokenFlux/TokenRouter/internal/billing/pricing"
 )
 
-// catalog_rules.go selects configured or catalog operation prices and applies
-// catalog time schedules.
+// catalog_rules.go selects configured or catalog operation prices and handles
+// catalog time schedules for calculation and display.
 // Operation rates distinguish an absent amount from an explicitly configured
 // zero. Catalog defaults supply an unset search or audio price, while a
 // missing default remains unavailable and is logged by selection. Catalog time
@@ -28,6 +29,24 @@ func (s *Calculator) applyCatalogTimePricing(price *ModelPricing, at time.Time) 
 	// location selects the unit factor, retaining unscheduled catalog amounts.
 	location, _ := s.options.LoadLocation(price.TimePricing.Timezone)
 	return pricing.MultiplyModelPricing(price, price.TimePricing.MultiplierAt(at, location))
+}
+
+// catalogDisplaySchedule copies an active catalog rule into the public quote.
+// Empty or invalid periods and unavailable locations leave the selector
+// absent. The calculator uses the same location loader for settlement.
+func (s *Calculator) catalogDisplaySchedule(schedule *pricing.TimePricingConfig) *pricing.TimePricingConfig {
+	// Omit a schedule that cannot affect settlement so the selector never
+	// advertises a period that the billing clock cannot evaluate.
+	if len(schedule.Periods) == 0 || pricing.ValidateTimePricingConfig(schedule) != nil {
+		return nil
+	}
+	location, _ := s.options.LoadLocation(schedule.Timezone)
+	if location == nil {
+		return nil
+	}
+	copy := *schedule
+	copy.Periods = slices.Clone(schedule.Periods)
+	return &copy
 }
 
 // operationPrices returns catalog operation defaults when the catalog exposes

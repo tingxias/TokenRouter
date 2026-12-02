@@ -3,6 +3,7 @@ package billing
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -24,6 +25,98 @@ func (s *mutableUnversionedPriceSource) GetEffectiveConfigModelPricing(context.C
 // GetEffectiveBillingSettings returns the currently configured group billing settings.
 func (s *mutableUnversionedPriceSource) GetEffectiveBillingSettings(context.Context, int64) pricing.BillingSettings {
 	return s.settings
+}
+
+// TestPublicQuoteExposesCatalogTimePricing quotes the same model during a peak
+// period and on a weekend. Both responses retain the base token prices so the
+// marketplace can select the correct period and reproduce the settled charge.
+func TestPublicQuoteExposesCatalogTimePricing(t *testing.T) {
+	const model = "deepseek-v4-pro"
+	schedule := &pricing.TimePricingConfig{
+		Timezone:     "UTC",
+		WeekdaysOnly: true,
+		Periods: []pricing.TimePricingPeriod{
+			{StartTime: "01:00", EndTime: "04:00", Multiplier: 2},
+			{StartTime: "06:00", EndTime: "10:00", Multiplier: 2},
+		},
+	}
+	catalog := defaultCatalogStub{entries: map[string]*pricing.CatalogModelPricing{
+		model: {
+			Source:                  "models.dev",
+			InputCostPerToken:       0.66e-6,
+			OutputCostPerToken:      1.98e-6,
+			CacheReadInputTokenCost: 22e-9,
+			CatalogRules:            pricing.CatalogRules{TimePricing: schedule},
+		},
+	}}
+	at := time.Date(2026, 12, 2, 2, 0, 0, 0, time.UTC)
+	calculator := NewCalculator(catalog, CalculatorOptions{Now: func() time.Time { return at }})
+	resolver := NewPriceResolver(nil, calculator, nil, nil)
+	groupID := int64(8)
+	input := PublicQuoteInput{
+		PricingInput:   PricingInput{Model: model, GroupID: &groupID},
+		RateMultiplier: 6,
+		ServiceTiers:   &pricing.ServiceTierSupport{},
+	}
+	groupQuote := resolver.GroupPublicQuoter(t.Context(), groupID)
+	tokens := UsageTokens{InputTokens: 25, OutputTokens: 50, CacheReadTokens: 100}
+
+	for _, wantFactor := range []float64{2, 1} {
+		quote := groupQuote(t.Context(), input)
+		require.Equal(t, schedule, quote.TimePricing)
+		require.InDelta(t, 3.96e-6, quote.InputPricePerToken, 1e-12)
+		require.InDelta(t, 11.88e-6, quote.OutputPricePerToken, 1e-12)
+		require.InDelta(t, 0.132e-6, quote.CacheReadPricePerToken, 1e-12)
+		factor := quote.TimePricing.MultiplierAt(at, time.UTC)
+		require.Equal(t, wantFactor, factor)
+
+		cost, err := calculator.CalculateCostUnified(CostInput{
+			Ctx:            t.Context(),
+			Model:          model,
+			GroupID:        &groupID,
+			Resolver:       resolver,
+			Tokens:         tokens,
+			PricingAt:      at,
+			RateMultiplier: input.RateMultiplier,
+		})
+		require.NoError(t, err)
+		quotedCost := quote.InputPricePerToken*float64(tokens.InputTokens) +
+			quote.OutputPricePerToken*float64(tokens.OutputTokens) +
+			quote.CacheReadPricePerToken*float64(tokens.CacheReadTokens)
+		require.InDelta(t, quotedCost*factor, cost.ActualCost, 1e-12)
+
+		// A caller can edit quote metadata without changing later quotes or charges.
+		quote.TimePricing.Periods[0].Multiplier = 9
+		at = time.Date(2026, 12, 5, 2, 0, 0, 0, time.UTC)
+	}
+	require.Equal(t, 2.0, schedule.Periods[0].Multiplier)
+}
+
+// TestPublicQuoteDoesNotAttachCatalogTimePricingToExplicitCard quotes a
+// manually priced token card during catalog peak hours. The explicit input
+// amount and absence of a local schedule control the returned quote.
+func TestPublicQuoteDoesNotAttachCatalogTimePricingToExplicitCard(t *testing.T) {
+	const model = "deepseek-v4-pro"
+	catalog := defaultCatalogStub{entries: map[string]*pricing.CatalogModelPricing{
+		model: {
+			InputCostPerToken: 0.66e-6,
+			CatalogRules: pricing.CatalogRules{TimePricing: &pricing.TimePricingConfig{
+				Timezone: "UTC",
+				Periods:  []pricing.TimePricingPeriod{{StartTime: "01:00", EndTime: "04:00", Multiplier: 2}},
+			}},
+		},
+	}}
+	at := time.Date(2026, 12, 2, 2, 0, 0, 0, time.UTC)
+	calculator := NewCalculator(catalog, CalculatorOptions{Now: func() time.Time { return at }})
+	source := &mutableUnversionedPriceSource{card: &ModelPricingEntry{InputPrice: new(4e-6)}}
+	resolver := NewPriceResolver(source, calculator, nil, nil)
+	groupID := int64(8)
+	quote := resolver.PublicQuote(t.Context(), PublicQuoteInput{
+		PricingInput:   PricingInput{Model: model, GroupID: &groupID},
+		RateMultiplier: 2,
+	})
+	require.Equal(t, 8e-6, quote.InputPricePerToken)
+	require.Nil(t, quote.TimePricing)
 }
 
 // TestPublicQuotePreservesExactImagePrices quotes explicit catalog image

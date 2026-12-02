@@ -3,9 +3,12 @@ package modelcatalog
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/url"
 	"slices"
+	"sort"
 	"strings"
+	"time"
 )
 
 // catalog_v2.go projects models.dev v2 provider offerings into the directory's
@@ -18,7 +21,10 @@ import (
 // The projection reads only supported rules and reconstructs author metadata
 // from authoritative author offerings. Its compatibility aliases reference
 // the same v2 quotes and preserve established qualified lookups after provider
-// consolidation. Remote and offline candidates use the same validation path.
+// consolidation. Scalar weekday/hour multipliers become catalog schedules;
+// billing evaluates those schedules in UTC and keeps configured price-card
+// schedules independent. Remote and offline candidates use the same validation
+// path.
 
 // ServicePrice describes a service-tier quote or a dated token price change.
 type ServicePrice struct {
@@ -30,6 +36,21 @@ type ServicePrice struct {
 	TextFactor *float64 `json:"text_factor,omitempty"` // text token price factor
 	Cost       *Cost    `json:"-"`                     // explicit overriding token rates
 	Factors    *Cost    `json:"-"`                     // per-bucket token factors
+}
+
+// DailyPricingSchedule represents one catalog-derived daily token-price schedule rule.
+type DailyPricingSchedule struct {
+	Timezone string `json:"timezone"` // schedule clock zone
+	// WeekdaysOnly applies periods Monday through Friday after converting request instants into this schedule timezone.
+	WeekdaysOnly bool                 `json:"weekdays_only,omitempty"`
+	Periods      []DailyPricingPeriod `json:"periods"` // daily ranges and factors
+}
+
+// DailyPricingPeriod maps one daily clock range to a token-price multiplier.
+type DailyPricingPeriod struct {
+	StartTime  string  `json:"start_time"` // inclusive HH:mm start
+	EndTime    string  `json:"end_time"`   // exclusive HH:mm end
+	Multiplier float64 `json:"multiplier"` // token-price factor
 }
 
 // catalogProviderV2 contains the model offerings served under one provider ID.
@@ -197,6 +218,7 @@ func ParseV2(body []byte) (*Catalog, error) {
 					attributes.Cost.Cost = Cost{}
 					attributes.Cost.Tiers = nil
 					attributes.ServicePrices = nil
+					attributes.TimePricing = nil
 					attributes.VideoPrices, attributes.ImagePrices = nil, nil
 					source.Models[canonical] = attributes
 				}
@@ -288,6 +310,10 @@ func projectV2Model(raw catalogModelV2, service string) (sourceModel, error) {
 		model.Modalities.Output = new([]string{"image"})
 	}
 	model.Cost.Tiers, err = projectV2Context(raw.Cost)
+	if err != nil {
+		return sourceModel{}, err
+	}
+	model.TimePricing, err = projectV2TimePricing(raw.Cost)
 	if err != nil {
 		return sourceModel{}, err
 	}
@@ -431,6 +457,205 @@ func applyV2Cache(cost *Cost, price catalogPriceV2) error {
 		cost.CacheWrite = cost.CacheWrite30m
 	}
 	return nil
+}
+
+// projectV2TimePricing compiles supported scalar time multipliers into one
+// daily schedule. The billing catalog stores a single timezone, weekday rule,
+// and set of clock ranges, so this projection accepts only conditions it can
+// represent without changing their meaning. A `not holiday` condition is
+// intentionally ignored, which keeps weekdays peak-priced on public holidays.
+// Multiple matching rules remain unapplied because combining independent
+// schedules can require weekday-specific overlap semantics the billing model
+// does not represent.
+func projectV2TimePricing(raw catalogCostV2) (*DailyPricingSchedule, error) {
+	var schedule *DailyPricingSchedule
+	for _, multiplier := range raw.Multipliers {
+		weekdaysOnly, periods, supported := projectV2TimeCondition(multiplier.When)
+		if !supported || len(multiplier.Factor) == 0 {
+			continue
+		}
+		var factor float64
+		if err := json.Unmarshal(multiplier.Factor, &factor); err != nil {
+			continue
+		}
+		if factor <= 0 {
+			return nil, fmt.Errorf("invalid time multiplier factor %v", factor)
+		}
+		scaledFactor := factor * 100
+		if factor < 0.01 || math.IsInf(scaledFactor, 0) || math.Abs(scaledFactor-math.Round(scaledFactor)) > 1e-9 {
+			continue
+		}
+		if schedule != nil {
+			return nil, nil
+		}
+		for i := range periods {
+			periods[i].Multiplier = factor
+		}
+		schedule = &DailyPricingSchedule{
+			Timezone:     "UTC",
+			WeekdaysOnly: weekdaysOnly,
+			Periods:      periods,
+		}
+	}
+	return schedule, nil
+}
+
+// projectV2TimeCondition recognizes daily UTC day and hour predicates the
+// billing schedule can represent. It ignores an explicit holiday exclusion
+// while rejecting other extra request dimensions.
+func projectV2TimeCondition(when map[string]json.RawMessage) (bool, []DailyPricingPeriod, bool) {
+	if len(when) < 2 {
+		return false, nil, false
+	}
+	for key := range when {
+		if key != "utc_days" && key != "any" && key != "not" {
+			return false, nil, false
+		}
+	}
+	dayFilter := make(map[string]json.RawMessage)
+	if json.Unmarshal(when["utc_days"], &dayFilter) != nil || len(dayFilter) != 1 {
+		return false, nil, false
+	}
+	dayList, ok := dayFilter["in"]
+	if !ok {
+		return false, nil, false
+	}
+	var days []string
+	if json.Unmarshal(dayList, &days) != nil || len(days) == 0 {
+		return false, nil, false
+	}
+	selectedDays := make(map[string]struct{}, len(days))
+	for _, day := range days {
+		day = strings.ToLower(day)
+		if !slices.Contains([]string{"mon", "tue", "wed", "thu", "fri", "sat", "sun"}, day) {
+			return false, nil, false
+		}
+		if _, exists := selectedDays[day]; exists {
+			return false, nil, false
+		}
+		selectedDays[day] = struct{}{}
+	}
+	weekdaysOnly := len(selectedDays) == 5
+	if weekdaysOnly {
+		for _, day := range []string{"mon", "tue", "wed", "thu", "fri"} {
+			if _, exists := selectedDays[day]; !exists {
+				return false, nil, false
+			}
+		}
+	} else if len(selectedDays) == 7 {
+		weekdaysOnly = false
+	} else {
+		return false, nil, false
+	}
+	if holidayCondition, exists := when["not"]; exists && !isV2HolidayExclusion(holidayCondition) {
+		return false, nil, false
+	}
+	alternatives := make([]map[string]json.RawMessage, 0)
+	if json.Unmarshal(when["any"], &alternatives) != nil || len(alternatives) == 0 {
+		return false, nil, false
+	}
+	periods := make([]DailyPricingPeriod, 0, len(alternatives))
+	for _, alternative := range alternatives {
+		if len(alternative) != 1 {
+			return false, nil, false
+		}
+		allConditions, ok := alternative["all"]
+		if !ok {
+			return false, nil, false
+		}
+		var conditions []json.RawMessage
+		if json.Unmarshal(allConditions, &conditions) != nil || len(conditions) != 2 {
+			return false, nil, false
+		}
+		var start, end string
+		for _, condition := range conditions {
+			operator, value, supported := projectV2UTCHourBound(condition)
+			if !supported {
+				return false, nil, false
+			}
+			switch operator {
+			case "gte":
+				if start != "" {
+					return false, nil, false
+				}
+				start = value
+			case "lt":
+				if end != "" {
+					return false, nil, false
+				}
+				end = value
+			default:
+				return false, nil, false
+			}
+		}
+		if start == "" || end == "" || !validV2UTCHourRange(start, end) {
+			return false, nil, false
+		}
+		periods = append(periods, DailyPricingPeriod{StartTime: start, EndTime: end})
+	}
+	sort.Slice(periods, func(i, j int) bool {
+		return periods[i].StartTime < periods[j].StartTime
+	})
+	for i := 1; i < len(periods); i++ {
+		if periods[i].StartTime < periods[i-1].EndTime || periods[i-1].EndTime == "00:00" {
+			return false, nil, false
+		}
+	}
+	return weekdaysOnly, periods, true
+}
+
+// isV2HolidayExclusion recognizes the holiday predicate intentionally omitted by this feature.
+func isV2HolidayExclusion(raw json.RawMessage) bool {
+	var exclusion map[string]json.RawMessage
+	if json.Unmarshal(raw, &exclusion) != nil || len(exclusion) != 1 {
+		return false
+	}
+	holiday, ok := exclusion["holiday"]
+	if !ok {
+		return false
+	}
+	var condition map[string]string
+	if json.Unmarshal(holiday, &condition) != nil || len(condition) != 1 {
+		return false
+	}
+	return condition["equals"] != ""
+}
+
+// projectV2UTCHourBound reads one strict models.dev UTC-hour comparison from its serialized condition.
+func projectV2UTCHourBound(raw json.RawMessage) (string, string, bool) {
+	var condition map[string]json.RawMessage
+	if json.Unmarshal(raw, &condition) != nil || len(condition) != 1 {
+		return "", "", false
+	}
+	hours, ok := condition["utc_hours"]
+	if !ok {
+		return "", "", false
+	}
+	var bound map[string]string
+	if json.Unmarshal(hours, &bound) != nil || len(bound) != 1 {
+		return "", "", false
+	}
+	for operator, value := range bound {
+		parsed, err := time.Parse("15:04", value)
+		if err != nil || parsed.Format("15:04") != value {
+			return "", "", false
+		}
+		return operator, value, true
+	}
+	return "", "", false
+}
+
+// validV2UTCHourRange verifies an increasing same-day clock interval for catalog schedule projection.
+func validV2UTCHourRange(start, end string) bool {
+	startTime, startErr := time.Parse("15:04", start)
+	endTime, endErr := time.Parse("15:04", end)
+	if startErr != nil || endErr != nil || startTime.Format("15:04") != start || endTime.Format("15:04") != end {
+		return false
+	}
+	if end == "00:00" {
+		return start != "00:00"
+	}
+	return startTime.Before(endTime)
 }
 
 // projectV2MediaPrices projects per-unit output rates with exact independent
