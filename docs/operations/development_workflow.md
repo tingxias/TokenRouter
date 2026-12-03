@@ -406,7 +406,7 @@ make security
 
 1. 上游新增 `backend/migrations/` 文件时，按上游提交顺序将数字前缀改写为本 fork 当前最大迁移 ID 依次加一，并更新所有精确引用原文件名之处，不可照搬原名。
 2. 上游在 `README.md` 中新增的工程文档不直接并入 README，改归入 `docs/` 对应 Project Doc 或用户手册。
-3. 合并 GitHub Actions 变更时，保留本 fork 的版本 tag 构建规则。仓库中的旧 `CI` 和 `custom-image` 工作流应保持停用，旧分支仍可能包含这些工作流的 YAML。
+3. 合并 GitHub Actions 变更时，保留本 fork 的版本 tag 构建规则。GitHub 按分支读取工作流，旧分支还保存着原来的构建任务。仓库设置中保持 `CI` 和 `custom-image` 停用，并保留 `main` 上的 `ci.yml` 供 GitHub 记录停用状态。
 
 同步完成后除核对 `git diff upstream/...` 外，还须检查迁移顺序、默认配置、i18n、生成文件、部署样例、文档链接和安全扫描，确保已有 fork 改动未被静默回退。
 

@@ -1,0 +1,15 @@
+# ci.yml keeps the legacy workflow registered so it can stay disabled in
+# GitHub for branches that still contain the old build jobs. Verification runs
+# from verification.yml, which defines the current checks and their triggers.
+name: CI
+
+on:
+  workflow_call:
+
+permissions: {}
+
+jobs:
+  retired:
+    runs-on: ubuntu-latest
+    steps:
+      - run: exit 0
