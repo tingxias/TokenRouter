@@ -66,6 +66,7 @@ export default {
     supplierPresets: {
       manage: '供应商资料',
       title: '管理供应商资料',
+      description: '维护可复用的供应商地址，添加提供商时可直接选择。',
       name: '供应商名称',
       platform: 'API Key 平台',
       baseUrl: 'API 基础地址',

@@ -198,6 +198,7 @@ export default {
     subscriptions: 'Subscriptions',
     userSubscriptions: 'Users',
     providers: 'Providers',
+    providerSuppliers: 'Supplier Management',
     proxies: 'Proxies',
     redeemCodes: 'Redeem Codes',
     ops: 'Ops',

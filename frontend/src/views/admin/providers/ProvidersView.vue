@@ -186,9 +186,10 @@
                             {{ t('admin.providers.toolActions') }}
                           </div>
                         </div>
-                        <button
+                        <router-link
                           class="dropdown-item-sm gap-3 rounded-control"
-                          @click="openSupplierPresets"
+                          to="/admin/provider-suppliers"
+                          @click="closeProviderToolsDropdown"
                         >
                           <span
                             class="provider-tools-menu-icon bg-primary-50 text-primary-600 dark:bg-primary-900/30 dark:text-primary-300"
@@ -198,7 +199,7 @@
                           <span class="flex-1 text-left">{{
                             t('admin.providers.supplierPresets.manage')
                           }}</span>
-                        </button>
+                        </router-link>
                         <button
                           class="dropdown-item-sm gap-3 rounded-control"
                           @click="openErrorPassthrough"
@@ -615,11 +616,6 @@
       @close="closeActiveModal"
       @created="reload"
     />
-    <ProviderSupplierPresetsModal
-      :show="activeModal?.kind === 'supplierPresets'"
-      @close="closeActiveModal"
-      @changed="loadSupplierPresets"
-    />
     <EditProviderModal
       :show="activeModal?.kind === 'edit'"
       :provider="activeModal?.kind === 'edit' ? activeModal.provider : null"
@@ -826,7 +822,6 @@ import Icon from '@/components/icons/Icon.vue'
 import ErrorPassthroughRulesModal from '@/views/admin/providers/operations/ErrorPassthroughRulesModal.vue'
 import TLSFingerprintProfilesModal from '@/views/admin/providers/operations/TLSFingerprintProfilesModal.vue'
 import TLSFingerprintRoutersModal from '@/views/admin/providers/operations/TLSFingerprintRoutersModal.vue'
-import ProviderSupplierPresetsModal from '@/views/admin/providers/operations/ProviderSupplierPresetsModal.vue'
 import { formatDateTime, formatRelativeTime } from '@/utils/format'
 import { proxyExpiryBadgeClass, proxyExpiryLabelKey } from '@/utils/proxyExpiry'
 import { sanitizeUrl } from '@/utils/url'
@@ -890,7 +885,6 @@ type ProviderActiveModal =
   | { kind: 'errorPassthrough' }
   | { kind: 'tlsProfiles' }
   | { kind: 'tlsRouters' }
-  | { kind: 'supplierPresets' }
 
 // activeModal stores the currently displayed dialog and its target record, while
 // includeProxyOnExport and scheduleModelOptions hold companion dialog drafts.
@@ -1337,12 +1331,6 @@ const openSyncFromCrs = () => {
 const openImportData = () => {
   closeProviderToolsDropdown()
   activeModal.value = { kind: 'importData' }
-}
-
-// openSupplierPresets closes provider tools and opens supplier administration.
-const openSupplierPresets = () => {
-  closeProviderToolsDropdown()
-  activeModal.value = { kind: 'supplierPresets' }
 }
 
 // openExportDataDialogFromMenu closes provider tools and opens export with its

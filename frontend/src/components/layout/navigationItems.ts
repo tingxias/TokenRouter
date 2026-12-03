@@ -216,6 +216,11 @@ export function useNavigationItems(): NavigationItems {
         ],
       },
       { path: '/admin/providers', label: t('nav.providers'), icon: 'globe' as const },
+      {
+        path: '/admin/provider-suppliers',
+        label: t('nav.providerSuppliers'),
+        icon: 'server' as const,
+      },
       { path: '/admin/announcements', label: t('nav.announcements'), icon: 'bell' as const },
       { path: '/admin/proxies', label: t('nav.proxies'), icon: 'server' as const },
       {

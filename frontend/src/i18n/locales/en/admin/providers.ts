@@ -66,6 +66,7 @@ export default {
     supplierPresets: {
       manage: 'Supplier presets',
       title: 'Manage supplier presets',
+      description: 'Maintain reusable supplier endpoints for provider creation.',
       name: 'Supplier name',
       platform: 'API Key platform',
       baseUrl: 'API base URL',

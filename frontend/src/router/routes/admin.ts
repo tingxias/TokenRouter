@@ -199,6 +199,18 @@ export const adminRoutes: RouteRecordRaw[] = [
     },
   },
   {
+    path: '/admin/provider-suppliers',
+    name: 'AdminProviderSuppliers',
+    component: () => import('@/views/admin/ProviderSupplierPresetsView.vue'),
+    meta: {
+      requiresAuth: true,
+      requiresAdmin: true,
+      title: 'Supplier Management',
+      titleKey: 'admin.providers.supplierPresets.title',
+      descriptionKey: 'admin.providers.supplierPresets.description',
+    },
+  },
+  {
     path: '/admin/announcements',
     name: 'AdminAnnouncements',
     component: () => import('@/views/admin/AnnouncementsView.vue'),
