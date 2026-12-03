@@ -402,7 +402,7 @@ make security
 
 以 upstream 单个 PR 或 commit 为最小审查单位，逐项保留 fork 在产品、计费、安全与部署上的设计。解决冲突后运行对应测试并按 Conventional Commits 提交，`SYNC.md` 仅留本地。
 
-两条 fork 专属规则：
+同步上游时保留本 fork 的约定。
 
 1. 上游新增 `backend/migrations/` 文件时，按上游提交顺序将数字前缀改写为本 fork 当前最大迁移 ID 依次加一，并更新所有精确引用原文件名之处，不可照搬原名。
 2. 上游在 `README.md` 中新增的工程文档不直接并入 README，改归入 `docs/` 对应 Project Doc 或用户手册。

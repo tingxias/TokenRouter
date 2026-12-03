@@ -57,7 +57,7 @@ Use the repository's [project-doc](.agents/skills/project-doc/SKILL.md) skill fi
 - Before every commit, run `make fmt` from the repository root, inspect the diff, and manually stage the changes belonging to that commit. Review partially staged files hunk by hunk. Then run `make fmt-check` and confirm that declaration-order and formatting differences are resolved. See [Go formatting](docs/operations/development_workflow.md#go-格式化) for tool behavior, generated-file detection, and checks of committed code.
 - Write commit message subjects and bodies in English and follow Conventional Commits.
 - After pushing, verify the remote commit and check any Actions runs for that SHA. See [CI triggers and coverage](docs/operations/development_workflow.md#ci-与本地全量验证).
-- For full local acceptance, run `make verify`. It runs the same checks as CI and requires Docker. Run `make security` for security scans.
+- Run `make verify` with Docker for full local acceptance. Run `make security` for dependency scans.
 - If a test fails or a check is interrupted, fix the cause and rerun verification. Explain skipped tests and mark their scope as unverified.
 
 ## Plan mode
