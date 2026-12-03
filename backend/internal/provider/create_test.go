@@ -2,6 +2,7 @@ package provider
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -82,6 +83,32 @@ func TestAdminServiceCreateProviderDiscardsDeprecatedLongContextBillingExtra(t *
 	require.Same(t, provider, repo.createdProvider)
 	require.NotContains(t, provider.Extra, "openai_long_context_billing_enabled")
 	require.Equal(t, true, provider.Extra["preserved"])
+}
+
+// TestCreateProviderValidatesBaseURLsBeforePersistence confirms the optional
+// endpoint policy hook can reject a custom API Key URL before the provider
+// repository receives the new record.
+func TestCreateProviderValidatesBaseURLsBeforePersistence(t *testing.T) {
+	repo := &deprecatedCreateStore{}
+	rejected := errors.New("URL rejected by operator policy")
+	admin := NewAdmin(repo, AdminOptions{
+		Creation: CreationOptions{Now: time.Now, LoadLocation: time.LoadLocation},
+		Credentials: CreateCredentialHooks{
+			ValidateBaseURLs: func(*Record) error {
+				return rejected
+			},
+		},
+	})
+
+	_, err := admin.CreateProvider(context.Background(), &CreateProviderInput{
+		Name:        "endpoint-policy",
+		Platform:    PlatformOpenAI,
+		Type:        ProviderTypeAPIKey,
+		Credentials: map[string]any{"api_key": "fixture", "base_url": "https://api.example.test/v1"},
+	})
+
+	require.ErrorIs(t, err, rejected)
+	require.Nil(t, repo.createdProvider)
 }
 
 // Create assigns a provider ID and retains the supplied record pointer. This

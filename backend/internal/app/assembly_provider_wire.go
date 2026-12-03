@@ -64,6 +64,7 @@ var providerAssemblyProviders = wire.NewSet(
 	provideProviderRuntimePresenter,
 	provideProviderRuntimeState,
 	provideProviderHealthRuntime,
+	provideProviderSupplierPresets,
 	provideProviderRecovery,
 	provideProviderManagement,
 	provideManagedRefresh,

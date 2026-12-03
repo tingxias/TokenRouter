@@ -20,6 +20,7 @@ type ProviderRouteEndpoints struct {
 	ProviderCRS         *CRSHandler              // external CRS source synchronization
 	ProviderCodexImport *CodexImportHandler      // Codex credential session imports
 	ProviderManagement  *ManagementHandler       // provider configuration and maintenance
+	ProviderSuppliers   *SupplierPresetsHandler  // public supplier connection presets
 	ProviderOAuthUsage  *OAuthUsageHandler       // OAuth usage and local statistics
 	ProviderOllama      *OllamaUsageHandler      // managed Ollama usage and sessions
 	ProviderTests       *TestHandler             // streaming provider connection tests
@@ -125,6 +126,18 @@ func RegisterScheduledTestRoutes(admin *gin.RouterGroup, endpoint *ScheduledTest
 	adminapi.Register(admin, ManagementOperations["providers.scheduled_test_plans.list"], endpoint.ListByProvider)
 }
 
+// RegisterProviderSupplierRoutes mounts supplier preset CRUD under the supplied
+// protected administrator group.
+func RegisterProviderSupplierRoutes(admin *gin.RouterGroup, endpoint *SupplierPresetsHandler) {
+	suppliers := admin.Group("/provider-suppliers")
+	{
+		adminapi.Register(suppliers, ManagementOperations["provider_suppliers.list"], endpoint.List)
+		adminapi.Register(suppliers, ManagementOperations["provider_suppliers.create"], endpoint.Create)
+		adminapi.Register(suppliers, ManagementOperations["provider_suppliers.update"], endpoint.Update)
+		adminapi.Register(suppliers, ManagementOperations["provider_suppliers.delete"], endpoint.Delete)
+	}
+}
+
 // RegisterProviderRoutes mounts provider administration and invokes the
 // supplied scheduler diagnostics registration. All endpoint pointers and
 // registration callbacks are required by the routes that use them; the caller
@@ -201,4 +214,5 @@ func RegisterProviderRoutes(admin *gin.RouterGroup, endpoints ProviderRouteEndpo
 		adminapi.Register(providers, ManagementOperations["providers.cookie_auth.create"], endpoints.OAuth.CookieAuth)
 		adminapi.Register(providers, ManagementOperations["providers.setup_token_cookie_auth.create"], endpoints.OAuth.SetupTokenCookieAuth)
 	}
+	RegisterProviderSupplierRoutes(admin, endpoints.ProviderSuppliers)
 }

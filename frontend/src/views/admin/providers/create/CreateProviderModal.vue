@@ -47,6 +47,7 @@
       v-content-reveal
       id="create-provider-form"
       novalidate
+      :inert="submitting && apiKeyBatchEnabled"
       class="flex min-h-0 flex-1 flex-col"
       @submit.prevent="handleSubmit"
     >
@@ -59,7 +60,7 @@
         <template #basic>
           <SettingsSection :title="t('admin.providers.sections.identity')">
             <div class="grid gap-4 md:grid-cols-2">
-              <div data-provider-field="name">
+              <div v-if="!isApiKeyCredentials || !apiKeyBatchEnabled" data-provider-field="name">
                 <label for="create-provider-name" class="input-label">{{
                   t('admin.providers.providerName')
                 }}</label>
@@ -102,6 +103,18 @@
           </SettingsSection>
 
           <SettingsSection :title="t('admin.providers.sections.platformAndType')">
+            <div v-if="supplierPresetList.length > 0">
+              <label for="create-provider-supplier" class="input-label">{{
+                t('admin.providers.supplierPresets.select')
+              }}</label>
+              <Select
+                id="create-provider-supplier"
+                :model-value="selectedSupplierPresetId"
+                :options="supplierPresetOptions"
+                :placeholder="t('admin.providers.supplierPresets.selectPlaceholder')"
+                @update:model-value="applySupplierPreset"
+              />
+            </div>
             <!-- Platform choices fill two balanced rows and wrap within each row on narrow screens. -->
             <div class="space-y-2">
               <span class="input-label">{{ t('admin.providers.platform') }}</span>
@@ -782,36 +795,111 @@
                   @select="onCnPresetSelect"
                 />
               </div>
-              <div class="grid gap-4 md:grid-cols-2">
-                <div
-                  data-provider-field="api-key"
-                  :class="{ 'md:col-span-2': !showGeminiApiKeyTier }"
-                >
-                  <label for="create-provider-api-key" class="input-label">{{
-                    t('admin.providers.apiKeyRequired')
+              <label class="flex items-center gap-2 text-sm font-medium">
+                <input
+                  id="create-provider-key-batch"
+                  v-model="apiKeyBatchEnabled"
+                  type="checkbox"
+                  class="checkbox"
+                />
+                {{ t('admin.providers.keyBatch.title') }}
+              </label>
+              <div
+                v-if="apiKeyBatchEnabled"
+                class="space-y-4 rounded-control border border-gray-200 p-4 dark:border-dark-600"
+              >
+                <p class="input-hint">{{ t('admin.providers.keyBatch.hint') }}</p>
+                <div>
+                  <label for="create-provider-key-batch-paste" class="input-label">{{
+                    t('admin.providers.keyBatch.pasteLabel')
                   }}</label>
-                  <input
-                    id="create-provider-api-key"
-                    v-model="apiKeyValue"
-                    type="password"
-                    required
+                  <textarea
+                    id="create-provider-key-batch-paste"
+                    v-model="apiKeyBatchPaste"
+                    rows="3"
                     class="input font-mono"
-                    :placeholder="apiKeyPlaceholder"
-                  />
-                  <p v-if="apiKeyHint" class="input-hint">{{ apiKeyHint }}</p>
+                    :placeholder="t('admin.providers.keyBatch.pastePlaceholder')"
+                  ></textarea>
+                  <div class="mt-2 flex items-center gap-3">
+                    <button type="button" class="btn btn-secondary" @click="parseBatchPaste">
+                      {{ t('admin.providers.keyBatch.importPaste') }}
+                    </button>
+                    <p v-if="apiKeyBatchPasteError" class="text-sm text-red-600">
+                      {{ apiKeyBatchPasteError }}
+                    </p>
+                  </div>
                 </div>
-                <div v-if="showGeminiApiKeyTier" v-content-reveal data-testid="create-gemini-tier">
-                  <label for="create-gemini-tier" class="input-label">{{
-                    t('admin.providers.gemini.tier.label')
-                  }}</label>
-                  <Select
-                    id="create-gemini-tier"
-                    v-model="geminiTierAIStudio"
-                    :options="geminiAIStudioTierOptions"
-                    data-testid="create-gemini-tier-select"
-                  />
-                  <p class="input-hint">{{ t('admin.providers.gemini.tier.aiStudioHint') }}</p>
+                <div
+                  v-for="(row, index) in apiKeyBatchRows"
+                  :key="row.id"
+                  class="grid gap-3 md:grid-cols-[1fr_1fr_auto]"
+                >
+                  <div>
+                    <label :for="`create-provider-key-name-${row.id}`" class="input-label">
+                      {{ t('admin.providers.keyBatch.name', { index: index + 1 }) }}
+                    </label>
+                    <input
+                      :id="`create-provider-key-name-${row.id}`"
+                      v-model="row.name"
+                      type="text"
+                      class="input"
+                      required
+                    />
+                  </div>
+                  <div>
+                    <label :for="`create-provider-key-value-${row.id}`" class="input-label">
+                      {{ t('admin.providers.apiKeyRequired') }}
+                    </label>
+                    <input
+                      :id="`create-provider-key-value-${row.id}`"
+                      v-model="row.apiKey"
+                      type="password"
+                      class="input font-mono"
+                      required
+                    />
+                    <p v-if="row.error" class="mt-1 text-sm text-red-600">{{ row.error }}</p>
+                  </div>
+                  <div class="flex items-end">
+                    <button
+                      type="button"
+                      class="btn btn-secondary"
+                      :disabled="apiKeyBatchRows.length <= 1"
+                      :aria-label="t('admin.providers.keyBatch.remove', { index: index + 1 })"
+                      @click="removeBatchKey(index)"
+                    >
+                      <Icon name="trash" size="sm" />
+                    </button>
+                  </div>
                 </div>
+                <button type="button" class="btn btn-secondary" @click="addBatchKey">
+                  {{ t('admin.providers.keyBatch.add') }}
+                </button>
+              </div>
+              <div v-else data-provider-field="api-key">
+                <label for="create-provider-api-key" class="input-label">{{
+                  t('admin.providers.apiKeyRequired')
+                }}</label>
+                <input
+                  id="create-provider-api-key"
+                  v-model="apiKeyValue"
+                  type="password"
+                  class="input font-mono"
+                  required
+                  :placeholder="apiKeyPlaceholder"
+                />
+                <p v-if="apiKeyHint" class="input-hint">{{ apiKeyHint }}</p>
+              </div>
+              <div v-if="showGeminiApiKeyTier" v-content-reveal data-testid="create-gemini-tier">
+                <label for="create-gemini-tier" class="input-label">{{
+                  t('admin.providers.gemini.tier.label')
+                }}</label>
+                <Select
+                  id="create-gemini-tier"
+                  v-model="geminiTierAIStudio"
+                  :options="geminiAIStudioTierOptions"
+                  data-testid="create-gemini-tier-select"
+                />
+                <p class="input-hint">{{ t('admin.providers.gemini.tier.aiStudioHint') }}</p>
               </div>
             </template>
 
@@ -1525,7 +1613,12 @@
 
     <template #footer>
       <div v-if="step === 1" v-content-reveal class="flex justify-end gap-3">
-        <button @click="handleClose" type="button" class="btn btn-secondary">
+        <button
+          @click="handleClose"
+          type="button"
+          class="btn btn-secondary"
+          :disabled="submitting && apiKeyBatchEnabled"
+        >
           {{ t('common.cancel') }}
         </button>
         <button
@@ -1819,7 +1912,7 @@ import {
   protocolName,
 } from '@/api/admin/protocolCapabilities'
 import OpenAICompactionToggle from '../../../../components/provider/OpenAICompactionToggle.vue'
-import { ref, computed, watch } from 'vue'
+import { ref, computed, nextTick, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
 import {
@@ -1845,6 +1938,8 @@ import type {
   ProviderPlatform,
   ProviderType,
   CreateProviderRequest,
+  ProviderSupplierPreset,
+  BatchProviderCreateResponse,
 } from '@/api/admin/providers.types'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import Select from '@/components/common/Select.vue'
@@ -1887,6 +1982,7 @@ import {
 import { vSegmented } from '@/directives/segmented'
 import { platformIconClass, platformLabel, platformTextClass } from '@/utils/platformColors'
 import { resolveUpstreamUsageConfig } from '@/utils/upstreamUsage'
+import { extractApiErrorMessage } from '@/utils/apiError'
 import type { SyncUpstreamModelsResult } from '@/api/admin/providers'
 import { applyInterceptWarmup } from '@/components/provider/credentialsBuilder'
 import {
@@ -1919,6 +2015,7 @@ import {
   supportsUpstreamBalanceAlert,
 } from '@/utils/upstreamBalanceAlert'
 import OAuthAuthorizationFlow from '../../../../components/provider/OAuthAuthorizationFlow.vue'
+import { parseProviderKeyBatch } from './providerKeyBatch'
 
 // CreateProviderModal.vue collects administrator input and creates providers with
 // platform-specific credentials, protocols, and routing settings. API Key forms
@@ -2157,6 +2254,7 @@ interface Props {
   initialPlatform?: ProviderPlatform
   proxies: Proxy[] // available outbound proxies
   groups: AdminGroup[] // available routing groups
+  supplierPresets?: ProviderSupplierPreset[] // saved public API Key connection choices
 }
 
 // Parent props control visibility and routing choices; completion events request
@@ -2166,6 +2264,33 @@ const emit = defineEmits<{
   close: [] // requests parent dismissal
   created: [] // requests provider-list refresh
 }>()
+
+// ProviderKeyBatchRow keeps each API Key attached to its provider name and
+// inline submission result.
+interface ProviderKeyBatchRow {
+  id: string // Stable local form row identifier.
+  name: string // Provider display name.
+  apiKey: string // Secret sent only to provider creation.
+  error?: string // Per-provider creation failure.
+}
+
+// supplier and batch drafts remain local to this creation dialog.
+const selectedSupplierPresetId = ref<number | null>(null)
+const apiKeyBatchEnabled = ref(false)
+const apiKeyBatchPaste = ref('')
+const apiKeyBatchPasteError = ref('')
+const apiKeyBatchRows = ref<ProviderKeyBatchRow[]>([])
+const batchRequestFingerprint = ref('')
+const batchRequestKey = ref('')
+
+// supplierPresetList safely defaults to no saved choices for standalone form users.
+const supplierPresetList = computed(() => props.supplierPresets ?? [])
+const supplierPresetOptions = computed(() =>
+  supplierPresetList.value.map((preset) => ({
+    value: preset.id,
+    label: `${preset.name} · ${platformLabel(preset.platform)}`,
+  })),
+)
 
 // Application notifications display creation outcomes and field failures
 // independently of the authorization panel's retained inline error text.
@@ -2256,14 +2381,15 @@ const cnAdaptiveProtocolOptions = computed<Array<{ value: CnNativeApiProtocol }>
   if (cnSupportsNativeResponses(form.platform)) opts.push({ value: 'responses' })
   return opts
 })
-// endpointSlots lists the per-protocol address inputs with catalog protocol names. CN
-// adaptive mode edits every native slot prefilled from presets; root-derived platforms
-// edit optional overrides whose placeholders follow the entered or official root.
+// endpointSlots lists the per-protocol address inputs with catalog protocol names.
+// CN suppliers edit their Chat address under Basic, with other native slots under
+// Request. Root-derived platforms edit overrides alongside inherited placeholders.
 const endpointSlots = computed(() => {
-  const slots =
-    isCNPlatform.value && apiProtocol.value === 'adaptive'
-      ? cnAdaptiveProtocolOptions.value.map(({ value }) => ({ slot: value, placeholder: '' }))
-      : derivedEndpointSlots(form.platform, apiKeyBaseUrl.value, providerMode.value)
+  const slots = isCNPlatform.value
+    ? cnAdaptiveProtocolOptions.value
+        .filter(({ value }) => apiProtocol.value === 'adaptive' || value !== 'chat_completions')
+        .map(({ value }) => ({ slot: value, placeholder: '' }))
+    : derivedEndpointSlots(form.platform, apiKeyBaseUrl.value, providerMode.value)
   return slots.map((item) => ({
     ...item,
     label: protocolName(ENDPOINT_SLOT_PROTOCOLS[item.slot]),
@@ -2312,7 +2438,12 @@ watch(providerMode, (mode, previousMode) => {
     apiKeyBaseUrl.value = adaptiveBaseUrls.value.chat_completions
     return
   }
-  apiKeyBaseUrl.value = defaultCNBaseUrl(form.platform, mode, apiProtocol.value)
+  if (
+    !apiKeyBaseUrl.value ||
+    apiKeyBaseUrl.value === defaultCNBaseUrl(form.platform, previousMode, apiProtocol.value)
+  ) {
+    apiKeyBaseUrl.value = defaultCNBaseUrl(form.platform, mode, apiProtocol.value)
+  }
 })
 watch(apiProtocol, (protocol) => {
   if (!isCNPlatform.value) return
@@ -2339,6 +2470,7 @@ function onCnPresetSelect(preset: {
   protocol: CnApiProtocol // target endpoint slot
   url: string // preset endpoint URL
 }) {
+  selectedSupplierPresetId.value = null
   providerMode.value = preset.mode
   apiProtocol.value = 'adaptive'
   if (preset.protocol !== 'adaptive') adaptiveBaseUrls.value[preset.protocol] = preset.url
@@ -2349,7 +2481,10 @@ function onCnPresetSelect(preset: {
 // absent keys disable preview, and adaptive CN discovery uses the Chat endpoint.
 // Platforms with provider modes also send the drafted mode.
 const syncPreviewCredentials = computed(() => {
-  if (!apiKeyValue.value) return undefined
+  const apiKey = apiKeyBatchEnabled.value
+    ? apiKeyBatchRows.value.find((row) => row.apiKey.trim())?.apiKey.trim()
+    : apiKeyValue.value.trim()
+  if (!apiKey) return undefined
   const baseUrl =
     isCNPlatform.value && apiProtocol.value === 'adaptive'
       ? adaptiveBaseUrls.value.chat_completions.trim() || apiKeyBaseUrl.value.trim()
@@ -2358,7 +2493,7 @@ const syncPreviewCredentials = computed(() => {
     platform: form.platform,
     type: form.type,
     base_url: baseUrl || undefined,
-    api_key: apiKeyValue.value,
+    api_key: apiKey,
     provider_mode: modeChoices.value.length > 0 ? providerMode.value : undefined,
   }
 })
@@ -2678,6 +2813,7 @@ const platformRows: Array<
 // defaults are computed. Address slots belong to one platform, so international
 // platforms start with blank slots.
 function selectPlatform(platform: ProviderPlatform) {
+  selectedSupplierPresetId.value = null
   const choices = providerModeChoices(platform)
   if (choices.length > 0 && !choices.some((choice) => choice.value === providerMode.value)) {
     providerMode.value = choices[0]!.value
@@ -2688,6 +2824,86 @@ function selectPlatform(platform: ProviderPlatform) {
   }
   adaptiveBaseUrls.value = { chat_completions: '', anthropic: '', responses: '' }
   form.platform = platform
+}
+
+// applySupplierPreset selects its API Key platform and endpoint while retaining
+// the selected provider's independent scheduling and quota draft.
+const applySupplierPreset = async (selectedId: string | number | boolean | null) => {
+  if (typeof selectedId !== 'number' && typeof selectedId !== 'string') return
+  const preset = supplierPresetList.value.find((item) => item.id === Number(selectedId))
+  if (!preset) return
+  selectPlatform(preset.platform)
+  selectedSupplierPresetId.value = preset.id
+
+  // Complete platform defaults before choosing API Key authentication and its endpoint.
+  await nextTick()
+  if (selectedSupplierPresetId.value !== preset.id) return
+  providerCategory.value = 'apikey'
+  if (preset.platform === 'gemini') {
+    geminiProviderType.value = isGeminiThirdPartyBaseUrl(preset.base_url)
+      ? 'third_party'
+      : 'official'
+  }
+  if (isCNPlatform.value) {
+    // A single supplier URL fills the Chat endpoint. Other native protocols
+    // start disabled with optional address overrides in the Request tab.
+    apiProtocol.value = 'chat_completions'
+    upstreamProtocols.value = [ENDPOINT_SLOT_PROTOCOLS.chat_completions]
+    adaptiveBaseUrls.value = {
+      chat_completions: preset.base_url,
+      anthropic: '',
+      responses: '',
+    }
+  }
+  await nextTick()
+  if (selectedSupplierPresetId.value !== preset.id) return
+  apiKeyBaseUrl.value = preset.base_url
+}
+
+// newProviderKeyBatchRow creates a named API Key draft with an isolated key field.
+const newProviderKeyBatchRow = (): ProviderKeyBatchRow => ({
+  id: globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`,
+  name: '',
+  apiKey: '',
+})
+
+watch(apiKeyBatchEnabled, (enabled) => {
+  if (enabled && apiKeyBatchRows.value.length === 0) {
+    apiKeyBatchRows.value.push(newProviderKeyBatchRow())
+  }
+})
+
+// addBatchKey adds one independent provider credential row.
+const addBatchKey = () => {
+  apiKeyBatchRows.value.push(newProviderKeyBatchRow())
+}
+
+// removeBatchKey removes a draft row while leaving one editable row available.
+const removeBatchKey = (index: number) => {
+  if (apiKeyBatchRows.value.length <= 1) return
+  apiKeyBatchRows.value.splice(index, 1)
+}
+
+// parseBatchPaste replaces the current rows only after every pasted line parses.
+const parseBatchPaste = () => {
+  const parsed = parseProviderKeyBatch(apiKeyBatchPaste.value)
+  if (parsed.invalidLine != null) {
+    apiKeyBatchPasteError.value = t('admin.providers.keyBatch.invalidPasteLine', {
+      line: parsed.invalidLine,
+    })
+    return
+  }
+  if (parsed.entries.length === 0) {
+    apiKeyBatchPasteError.value = t('admin.providers.keyBatch.emptyPaste')
+    return
+  }
+  apiKeyBatchRows.value = parsed.entries.map((entry) => ({
+    ...newProviderKeyBatchRow(),
+    name: entry.name,
+    apiKey: entry.apiKey,
+  }))
+  apiKeyBatchPaste.value = ''
+  apiKeyBatchPasteError.value = ''
 }
 
 // Authorization and authentication option labels are localized while their
@@ -3086,13 +3302,10 @@ const applyTempUnschedConfig = (credentials: Record<string, unknown>) =>
     failAt(t('admin.providers.tempUnschedulable.rulesInvalid'), 'temp-unsched')
   })
 
-// createProtocolProvider applies native capability selection before creating a provider.
-// It waits for the protocol catalog, preserves an explicit empty selection, and
-// filters unsupported protocols against platform, type, and credential auth mode.
-// Antigravity and Gemini policies are applied before filtering; obsolete protocol
-// fields are removed from credentials and Extra so they cannot compete with the
-// new native set. Callers pass mutable payloads and receive the API creation result.
-async function createProtocolProvider(payload: CreateProviderRequest) {
+// prepareProtocolProvider applies native capability selection before a provider
+// request is submitted. It preserves explicit empty selection and filters
+// unsupported protocols against platform, type, and credential auth mode.
+async function prepareProtocolProvider(payload: CreateProviderRequest) {
   if (payload.platform === 'antigravity') {
     payload.credentials = {
       ...payload.credentials,
@@ -3117,6 +3330,11 @@ async function createProtocolProvider(payload: CreateProviderRequest) {
   delete payload.credentials.api_protocol
   delete payload.credentials.openai_workload_capabilities
   if (payload.extra) delete payload.extra.openai_text_route_mode
+}
+
+// createProtocolProvider prepares and submits one provider creation request.
+async function createProtocolProvider(payload: CreateProviderRequest) {
+  await prepareProtocolProvider(payload)
   return adminAPI.providers.create(payload)
 }
 
@@ -3168,6 +3386,13 @@ const resetForm = () => {
   addMethod.value = 'oauth'
   openCodeProtocols.value = openCodeDraft()
   resetProviderFormDraft(draft, 'create', resetQuotaNotify)
+  selectedSupplierPresetId.value = null
+  apiKeyBatchEnabled.value = false
+  apiKeyBatchPaste.value = ''
+  apiKeyBatchPasteError.value = ''
+  apiKeyBatchRows.value = []
+  batchRequestFingerprint.value = ''
+  batchRequestKey.value = ''
   fetchAntigravityDefaultMappings().then((mappings) => {
     antigravityModelMappings.value = [...mappings]
   })
@@ -3205,6 +3430,7 @@ const finishClose = () => {
 // pending. Waiting preserves the flow identity needed to publish its eventual
 // server response and prevents a premature close event.
 const handleClose = () => {
+  if (submitting.value && apiKeyBatchEnabled.value) return
   // Keep the Qoder dialog open while persistence is pending so its server result
   // can publish creation and close the same authorization flow after settlement.
   if (form.platform === 'qoder' && submitting.value) return
@@ -3347,9 +3573,33 @@ const handleVertexServiceAccountDrop = async (event: DragEvent) => {
 // before persistence, and invalid fields use tab navigation so hidden controls
 // remain reachable.
 const handleSubmit = async () => {
+  if (submitting.value) return
   // SettingsTabs locates invalid required fields across hidden panels because
   // the form disables native browser validation and must reveal the failing field.
   if (tabsRef.value && !(await tabsRef.value.validate())) return
+
+  const batchRows =
+    isApiKeyCredentials.value && apiKeyBatchEnabled.value ? apiKeyBatchRows.value : null
+  if (batchRows) {
+    const names = new Set<string>()
+    let hasInvalidRow = false
+    for (const row of batchRows) {
+      row.error = undefined
+      const normalizedName = row.name.trim().toLocaleLowerCase()
+      if (!normalizedName || !row.apiKey.trim()) {
+        row.error = t('admin.providers.keyBatch.rowRequired')
+        hasInvalidRow = true
+      } else if (names.has(normalizedName)) {
+        row.error = t('admin.providers.keyBatch.duplicateName')
+        hasInvalidRow = true
+      }
+      names.add(normalizedName)
+    }
+    if (hasInvalidRow) {
+      appStore.showError(t('admin.providers.keyBatch.fixRows'))
+      return
+    }
+  }
 
   const activeMappings =
     form.platform === 'antigravity' ? antigravityModelMappings.value : modelMappings.value
@@ -3495,7 +3745,8 @@ const handleSubmit = async () => {
   }
 
   // For apikey type, create directly
-  if (!apiKeyValue.value.trim()) {
+  const apiKey = batchRows ? batchRows[0]?.apiKey.trim() : apiKeyValue.value.trim()
+  if (!apiKey) {
     failAt(t('admin.providers.pleaseEnterApiKey'), 'api-key')
     return
   }
@@ -3513,7 +3764,7 @@ const handleSubmit = async () => {
   // Build credentials with optional model mapping; a blank address stores the platform default.
   const credentials: Record<string, unknown> = {
     base_url: enteredBaseUrl || apiKeyPreset(form.platform).defaultBaseUrl,
-    api_key: apiKeyValue.value.trim(),
+    api_key: apiKey,
   }
   if (modeChoices.value.length > 0) credentials.provider_mode = providerMode.value
 
@@ -3541,29 +3792,22 @@ const handleSubmit = async () => {
     Object.assign(credentials, openCodeCredentials(openCodeProtocols.value))
   }
 
-  // CN credentials carry the protocol selector and per-protocol endpoint settings. The
-  // shared creation boundary subsequently replaces the legacy protocol selector
-  // with the supported native protocol set before the provider API receives it.
+  // CN addresses use native protocol slots. Adaptive drafts inherit untouched
+  // platform defaults, while supplier drafts store the Chat root and any other
+  // addresses entered in the Request tab.
   if (form.platform === 'kimi' || form.platform === 'zhipu' || form.platform === 'deepseek') {
-    credentials.api_protocol = apiProtocol.value
-    if (apiProtocol.value === 'adaptive') {
-      const defaults = defaultCNAdaptiveBaseUrls(form.platform, providerMode.value)
-      const protocolBaseUrls: Record<string, string> = {}
-      for (const item of cnAdaptiveProtocolOptions.value) {
-        protocolBaseUrls[item.value] = (
-          adaptiveBaseUrls.value[item.value] || defaults[item.value]
-        ).trim()
-      }
-      credentials.api_base_urls = protocolBaseUrls
-      credentials.base_url = protocolBaseUrls.chat_completions
+    const adaptive = apiProtocol.value === 'adaptive'
+    const defaults = defaultCNAdaptiveBaseUrls(form.platform, providerMode.value)
+    const protocolBaseUrls: Record<string, string> = {}
+    for (const { value } of cnAdaptiveProtocolOptions.value) {
+      const draftURL =
+        !adaptive && value === 'chat_completions'
+          ? apiKeyBaseUrl.value.trim() || defaults.chat_completions
+          : adaptiveBaseUrls.value[value] || (adaptive ? defaults[value] : '')
+      if (draftURL.trim()) protocolBaseUrls[value] = draftURL.trim()
     }
-    const resolvedCNBase = (
-      apiKeyBaseUrl.value.trim() ||
-      defaultCNBaseUrl(form.platform, providerMode.value, apiProtocol.value)
-    ).trim()
-    if (apiProtocol.value !== 'adaptive' && resolvedCNBase) {
-      credentials.base_url = resolvedCNBase
-    }
+    credentials.api_base_urls = protocolBaseUrls
+    credentials.base_url = protocolBaseUrls.chat_completions
     if (form.platform === 'zhipu' && providerMode.value === 'coding') {
       const organization = zhipuOrganization.value.trim()
       const project = zhipuProject.value.trim()
@@ -3603,8 +3847,18 @@ const handleSubmit = async () => {
 
   applyInterceptWarmup(credentials, interceptWarmupRequests.value, 'create')
 
-  form.credentials = credentials
   const extra = buildAnthropicExtra(buildOpenAIExtra())
+
+  if (batchRows) {
+    await submitApiKeyBatch(
+      batchRows.map((row) => ({ ...row })),
+      form.platform,
+      credentials,
+      extra,
+    )
+    return
+  }
+  form.credentials = credentials
 
   // Route API Key submission through the shared builder so local quota schedules
   // and enabled upstream usage settings accompany credentials in the same request.
@@ -3685,22 +3939,21 @@ const handleValidateSessionToken = (_sessionToken: string) => {
 const formatDateTimeLocal = formatDateTimeLocalInput
 const parseDateTimeLocal = parseDateTimeLocalInput
 
-// createProviderAndFinish builds and submits one provider creation payload.
+// buildProviderCreatePayload serializes shared provider settings without sending
+// a request. Batch creation reuses the same quota and scheduling policy for each
+// independently named API Key record.
 // API Key and Bedrock inputs merge local spending limits and reset schedules
 // into Extra, while enabled notification drafts contribute their thresholds.
 // Fixed schedules share a timezone and default missing clock fields before
 // serialization. Other platform configuration is added before the guarded call.
-// The supplied creation guard is checked before submission so an obsolete
-// authorization flow cannot complete a dialog that has moved on.
-const createProviderAndFinish = async (
+const buildProviderCreatePayload = (
   platform: ProviderPlatform,
   type: ProviderType,
   credentials: Record<string, unknown>,
   extra?: Record<string, unknown>,
-  isCurrent: ProviderCreateGuard = () => true,
-): Promise<boolean> => {
+): CreateProviderRequest | null => {
   if (!applyTempUnschedConfig(credentials)) {
-    return false
+    return null
   }
 
   // Inject quota limits for apikey/bedrock providers
@@ -3774,26 +4027,105 @@ const createProviderAndFinish = async (
     applyPersistedModelRestriction(credentials)
   }
   applyProviderSchedulingThresholdCredentials(draft, credentials, platform)
-  if (!isCurrent()) return false
-  return doCreateProvider(
-    {
-      name: form.name,
-      notes: form.notes,
-      platform,
-      type,
-      credentials,
-      extra: finalExtra,
-      proxy_id: form.proxy_id,
-      concurrency: form.concurrency,
-      load_factor: form.load_factor ?? undefined,
-      priority: form.priority,
-      rate_multiplier: form.rate_multiplier,
-      group_ids: form.group_ids,
-      expires_at: form.expires_at,
-      auto_pause_on_expired: autoPauseOnExpired.value,
-    },
-    isCurrent,
-  )
+  return {
+    name: form.name,
+    notes: form.notes,
+    platform,
+    type,
+    credentials,
+    extra: finalExtra,
+    proxy_id: form.proxy_id,
+    concurrency: form.concurrency,
+    load_factor: form.load_factor ?? undefined,
+    priority: form.priority,
+    rate_multiplier: form.rate_multiplier,
+    group_ids: [...form.group_ids],
+    expires_at: form.expires_at,
+    auto_pause_on_expired: autoPauseOnExpired.value,
+  }
+}
+
+// createProviderAndFinish builds and submits one provider using shared settings.
+const createProviderAndFinish = async (
+  platform: ProviderPlatform,
+  type: ProviderType,
+  credentials: Record<string, unknown>,
+  extra?: Record<string, unknown>,
+  isCurrent: ProviderCreateGuard = () => true,
+): Promise<boolean> => {
+  const payload = buildProviderCreatePayload(platform, type, credentials, extra)
+  if (!payload || !isCurrent()) return false
+  return doCreateProvider(payload, isCurrent)
+}
+
+// submitApiKeyBatch prepares independent named providers and retains one
+// idempotency key while an identical request has an uncertain network outcome.
+const submitApiKeyBatch = async (
+  rows: ProviderKeyBatchRow[],
+  platform: ProviderPlatform,
+  credentials: Record<string, unknown>,
+  extra?: Record<string, unknown>,
+) => {
+  submitting.value = true
+  try {
+    const shared = buildProviderCreatePayload(platform, 'apikey', credentials, extra)
+    if (!shared) return
+    await prepareProtocolProvider(shared)
+    const payloads = rows.map((row) => ({
+      ...shared,
+      name: row.name.trim(),
+      credentials: { ...shared.credentials, api_key: row.apiKey.trim() },
+    }))
+
+    const fingerprint = JSON.stringify(payloads)
+    if (batchRequestFingerprint.value !== fingerprint || !batchRequestKey.value) {
+      const requestId =
+        globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`
+      batchRequestFingerprint.value = fingerprint
+      batchRequestKey.value = `provider-batch-${requestId}`
+    }
+
+    const result: BatchProviderCreateResponse = await adminAPI.providers.batchCreate(
+      payloads,
+      batchRequestKey.value,
+    )
+    const remainingRows: ProviderKeyBatchRow[] = []
+    let successCount = 0
+    for (let index = 0; index < rows.length; index += 1) {
+      const row = rows[index]!
+      const outcome = result.results[index]
+      if (outcome?.success) {
+        successCount += 1
+      } else {
+        remainingRows.push({
+          ...row,
+          error: outcome?.error || t('admin.providers.keyBatch.createFailed'),
+        })
+      }
+    }
+    apiKeyBatchRows.value = remainingRows
+    batchRequestFingerprint.value = ''
+    batchRequestKey.value = ''
+
+    if (successCount > 0) emit('created')
+    if (remainingRows.length === 0) {
+      appStore.showSuccess(t('admin.providers.keyBatch.success', { count: successCount }))
+      finishClose()
+    } else if (successCount > 0) {
+      appStore.showWarning(
+        t('admin.providers.keyBatch.partialSuccess', {
+          success: successCount,
+          failed: remainingRows.length,
+        }),
+      )
+    } else {
+      appStore.showError(t('admin.providers.keyBatch.batchFailed'))
+    }
+  } catch (error) {
+    appStore.showError(extractApiErrorMessage(error, t('admin.providers.failedToCreate')))
+  } finally {
+    submitting.value = false
+  }
 }
 
 // ensureOpenAITempUnschedConfigReady validates enabled temporary rules before

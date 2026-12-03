@@ -9,11 +9,10 @@ import (
 
 // create.go validates and persists new providers, binds their groups, and
 // registers OAuth privacy setup.
-// Provider creation validates configuration before saving a record, then binds
-// requested groups after the record has its database ID. These are separate
-// storage operations: a membership failure returns an error while the
-// successfully created provider can remain available for inspection. Platform
-// credential hooks run before that first write.
+// Provider creation validates configuration before saving a record. API Key
+// creation uses the group-aware store when configured so a membership failure
+// leaves no provider to duplicate on retry. Other paths bind groups through
+// the administrative repository after it assigns a provider ID.
 //
 // OpenAI and Antigravity OAuth creation also registers privacy work through the
 // application's background task tracker. That task receives a record copy so
@@ -27,11 +26,10 @@ import (
 // copy, while credential normalization can modify or replace input.Credentials
 // before storage is called.
 //
-// Record creation and group binding are separate storage calls. A binding error
-// prevents postcreation privacy scheduling and can leave the created record
-// saved; transaction completion belongs to the supplied store. Successful
-// OpenAI or Antigravity OAuth creation submits a copied record to the required
-// background callback after those calls return.
+// The configured group-aware store saves an API Key record and its memberships
+// together. The repository fallback saves the record before binding groups.
+// Successful OpenAI or Antigravity OAuth creation submits a copied record to
+// the background callback after persistence.
 func (s *Admin) CreateProvider(ctx context.Context, input *CreateProviderInput) (*Record, error) {
 	providerExtra := maps.Clone(input.Extra)
 	DiscardDeprecatedProviderExtra(providerExtra)
@@ -74,19 +72,30 @@ func (s *Admin) CreateProvider(ctx context.Context, input *CreateProviderInput) 
 		s.options.Credentials.Prepare(provider)
 	}
 	s.attachProxyForValidation(ctx, provider)
+	if s.options.Credentials.ValidateBaseURLs != nil {
+		if err := s.options.Credentials.ValidateBaseURLs(provider); err != nil {
+			return nil, err
+		}
+	}
 	if err := s.options.Credentials.Validate(ctx, provider); err != nil {
 		return nil, err
 	}
-	if err := s.providerRepo.Create(ctx, provider); err != nil {
-		return nil, err
-	}
-
-	// Membership writes use the assigned provider ID after creation returns.
-	// A binding error stops this method, leaving any completed creation governed
-	// by the supplied store's transaction ownership.
-	if len(groupIDs) > 0 {
-		if err := s.providerRepo.BindGroups(ctx, provider.ID, groupIDs); err != nil {
+	if provider.Type == ProviderTypeAPIKey && len(groupIDs) > 0 && s.options.Duplicates != nil {
+		groups := make([]GroupMembership, len(groupIDs))
+		for i, id := range groupIDs {
+			groups[i].GroupID = id
+		}
+		if err := s.options.Duplicates.CreateWithProviderGroups(ctx, provider, groups); err != nil {
 			return nil, err
+		}
+	} else {
+		if err := s.providerRepo.Create(ctx, provider); err != nil {
+			return nil, err
+		}
+		if len(groupIDs) > 0 {
+			if err := s.providerRepo.BindGroups(ctx, provider.ID, groupIDs); err != nil {
+				return nil, err
+			}
 		}
 	}
 

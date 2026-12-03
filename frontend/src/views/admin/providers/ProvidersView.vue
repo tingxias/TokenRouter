@@ -188,6 +188,19 @@
                         </div>
                         <button
                           class="dropdown-item-sm gap-3 rounded-control"
+                          @click="openSupplierPresets"
+                        >
+                          <span
+                            class="provider-tools-menu-icon bg-primary-50 text-primary-600 dark:bg-primary-900/30 dark:text-primary-300"
+                          >
+                            <Icon name="server" size="sm" />
+                          </span>
+                          <span class="flex-1 text-left">{{
+                            t('admin.providers.supplierPresets.manage')
+                          }}</span>
+                        </button>
+                        <button
+                          class="dropdown-item-sm gap-3 rounded-control"
                           @click="openErrorPassthrough"
                         >
                           <span
@@ -598,8 +611,14 @@
       :initial-platform="activeModal?.kind === 'create' ? activeModal.initialPlatform : undefined"
       :proxies="proxies"
       :groups="groups"
+      :supplier-presets="supplierPresets"
       @close="closeActiveModal"
       @created="reload"
+    />
+    <ProviderSupplierPresetsModal
+      :show="activeModal?.kind === 'supplierPresets'"
+      @close="closeActiveModal"
+      @changed="loadSupplierPresets"
     />
     <EditProviderModal
       :show="activeModal?.kind === 'edit'"
@@ -807,6 +826,7 @@ import Icon from '@/components/icons/Icon.vue'
 import ErrorPassthroughRulesModal from '@/views/admin/providers/operations/ErrorPassthroughRulesModal.vue'
 import TLSFingerprintProfilesModal from '@/views/admin/providers/operations/TLSFingerprintProfilesModal.vue'
 import TLSFingerprintRoutersModal from '@/views/admin/providers/operations/TLSFingerprintRoutersModal.vue'
+import ProviderSupplierPresetsModal from '@/views/admin/providers/operations/ProviderSupplierPresetsModal.vue'
 import { formatDateTime, formatRelativeTime } from '@/utils/format'
 import { proxyExpiryBadgeClass, proxyExpiryLabelKey } from '@/utils/proxyExpiry'
 import { sanitizeUrl } from '@/utils/url'
@@ -815,6 +835,7 @@ import { MIN_COMFORTABLE_PANEL_HEIGHT } from '@/constants/overlay'
 import type {
   Provider,
   ProviderPlatform,
+  ProviderSupplierPreset,
   ProviderSchedulerGroupScore,
 } from '@/api/admin/providers.types'
 import type { Proxy as ProviderProxy } from '@/api/admin/proxies.types'
@@ -843,6 +864,7 @@ const appStore = useAppStore()
 // list request starts, allowing either metadata source to fail separately.
 const proxies = ref<ProviderProxy[]>([])
 const groups = ref<AdminGroup[]>([])
+const supplierPresets = ref<ProviderSupplierPreset[]>([])
 // providerTableRef and dataTableRef connect swipe selection to the rendered
 // table and its virtualized row order.
 const providerTableRef = ref<HTMLElement | null>(null)
@@ -868,6 +890,7 @@ type ProviderActiveModal =
   | { kind: 'errorPassthrough' }
   | { kind: 'tlsProfiles' }
   | { kind: 'tlsRouters' }
+  | { kind: 'supplierPresets' }
 
 // activeModal stores the currently displayed dialog and its target record, while
 // includeProxyOnExport and scheduleModelOptions hold companion dialog drafts.
@@ -898,6 +921,16 @@ const exportingData = ref(false)
 // platform-specific entry points to initialize the same creation form.
 const openCreateProvider = (platform?: ProviderPlatform) => {
   activeModal.value = { kind: 'create', initialPlatform: platform }
+  void loadSupplierPresets()
+}
+
+// loadSupplierPresets refreshes reusable API Key connection choices.
+const loadSupplierPresets = async () => {
+  try {
+    supplierPresets.value = await adminAPI.providers.listSupplierPresets()
+  } catch {
+    supplierPresets.value = []
+  }
 }
 
 // The provider-tools and refresh dropdown refs associate each visible toolbar
@@ -1304,6 +1337,12 @@ const openSyncFromCrs = () => {
 const openImportData = () => {
   closeProviderToolsDropdown()
   activeModal.value = { kind: 'importData' }
+}
+
+// openSupplierPresets closes provider tools and opens supplier administration.
+const openSupplierPresets = () => {
+  closeProviderToolsDropdown()
+  activeModal.value = { kind: 'supplierPresets' }
 }
 
 // openExportDataDialogFromMenu closes provider tools and opens export with its

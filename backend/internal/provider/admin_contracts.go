@@ -124,9 +124,9 @@ type (
 		// Configure this callback before CreateShadow constructs a shadow's
 		// credential settings.
 		ShadowModels func() map[string]any
-		// Duplicates saves copied providers with their memberships. Nil makes
-		// DuplicateProvider return a configuration error after construction and
-		// before submitting its write.
+		// Duplicates saves providers with their memberships in one operation.
+		// Nil disables duplication and leaves API Key creation on the basic
+		// repository path.
 		Duplicates DuplicateStore
 		// Groups validates selected IDs during edits and bulk updates. Nonempty
 		// selections require it; shadow creation validates supplied groups when
@@ -203,11 +203,15 @@ type CreateCredentialHooks struct {
 	ValidateEdit func(context.Context, *Record, bool) error // prospective edit validation callback
 	Prepare      func(*Record)                              // Qoder machine preparation callback
 	Validate     func(context.Context, *Record) error       // precreation credential validation callback
+	// ValidateBaseURLs applies the current operator URL policy to API Key
+	// provider endpoints before they are persisted. Presets and direct requests
+	// enter the same creation path and are validated identically.
+	ValidateBaseURLs func(*Record) error
 }
 
-// DuplicateStore saves a copied provider together with its group memberships.
+// DuplicateStore saves a new provider together with its group memberships.
 type DuplicateStore interface {
-	// CreateWithProviderGroups saves the copied provider and its memberships in
+	// CreateWithProviderGroups saves the provider and its memberships in
 	// one transaction. The caller supplies fresh membership rows, and storage
 	// fills the provider ID into the record and those rows before linking them.
 	//

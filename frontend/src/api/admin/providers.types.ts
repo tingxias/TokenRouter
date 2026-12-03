@@ -767,6 +767,39 @@ export interface CreateProviderRequest {
   auto_pause_on_expired?: boolean // Pause expired provider.
 }
 
+// ProviderSupplierPreset stores public connection metadata used to prefill API
+// Key provider creation. Credentials remain attached to provider records.
+export interface ProviderSupplierPreset {
+  id: number // Persistent supplier preset identifier.
+  name: string // Administrator-visible supplier name.
+  platform: ProviderPlatform // API Key provider platform.
+  base_url: string // Validated upstream API root.
+  created_at: string // Creation timestamp.
+  updated_at: string // Last update timestamp.
+}
+
+// ProviderSupplierPresetInput supplies public connection metadata for writes.
+export interface ProviderSupplierPresetInput {
+  name: string // Administrator-visible supplier name.
+  platform: ProviderPlatform // API Key provider platform.
+  base_url: string // Upstream API root.
+}
+
+// BatchProviderCreateResult describes each provider creation outcome.
+export interface BatchProviderCreateResult {
+  name: string // Requested provider name.
+  success: boolean // Whether the provider was created.
+  id?: number // Created provider identifier.
+  error?: string // Safe per-provider failure message.
+}
+
+// BatchProviderCreateResponse reports partial or complete provider creation.
+export interface BatchProviderCreateResponse {
+  success: number // Successfully created provider count.
+  failed: number // Failed provider count.
+  results: BatchProviderCreateResult[] // Outcomes in request order.
+}
+
 // UpdateProviderRequest supplies optional credential and scheduling changes for an
 // existing provider.
 export interface UpdateProviderRequest {

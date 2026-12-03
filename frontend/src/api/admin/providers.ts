@@ -7,6 +7,7 @@ import type {
   AdvancedSchedulerScoreDiagnosticResponse,
   AdvancedSchedulerScorePreviewRequest,
   BatchOperationResult,
+  BatchProviderCreateResponse,
   BatchProviderUsageResponse,
   BatchTodayStatsResponse,
   BatchUpstreamUsageResponse,
@@ -22,6 +23,8 @@ import type {
   OpenAIQuotaRefreshResult,
   PreviewFromCRSResult,
   Provider,
+  ProviderSupplierPreset,
+  ProviderSupplierPresetInput,
   ProviderListFilters,
   ProviderListWithEtagResult,
   ProviderUsageInfo,
@@ -171,6 +174,63 @@ export async function previewAdvancedSchedulerScore(
  */
 export async function create(providerData: CreateProviderRequest): Promise<Provider> {
   const { data } = await apiClient.post<Provider>('/admin/providers', providerData)
+  return data
+}
+
+/**
+ * listSupplierPresets returns public supplier metadata for provider forms.
+ */
+export async function listSupplierPresets(): Promise<ProviderSupplierPreset[]> {
+  const { data } = await apiClient.get<ProviderSupplierPreset[]>('/admin/provider-suppliers')
+  return data
+}
+
+/**
+ * createSupplierPreset stores public connection metadata after server-side URL
+ * policy validation.
+ */
+export async function createSupplierPreset(
+  input: ProviderSupplierPresetInput,
+): Promise<ProviderSupplierPreset> {
+  const { data } = await apiClient.post<ProviderSupplierPreset>('/admin/provider-suppliers', input)
+  return data
+}
+
+/**
+ * updateSupplierPreset replaces one saved supplier's public connection metadata.
+ */
+export async function updateSupplierPreset(
+  id: number,
+  input: ProviderSupplierPresetInput,
+): Promise<ProviderSupplierPreset> {
+  const { data } = await apiClient.put<ProviderSupplierPreset>(
+    `/admin/provider-suppliers/${id}`,
+    input,
+  )
+  return data
+}
+
+/**
+ * deleteSupplierPreset removes one supplier preset. Existing provider records
+ * remain independent and keep their stored connection settings.
+ */
+export async function deleteSupplierPreset(id: number): Promise<void> {
+  await apiClient.delete(`/admin/provider-suppliers/${id}`)
+}
+
+/**
+ * batchCreate sends independent provider requests and an explicit response
+ * idempotency key. The server returns per-provider success and failure results.
+ */
+export async function batchCreate(
+  providers: CreateProviderRequest[],
+  idempotencyKey: string,
+): Promise<BatchProviderCreateResponse> {
+  const { data } = await apiClient.post<BatchProviderCreateResponse>(
+    '/admin/providers/batch',
+    { providers },
+    { headers: { 'Idempotency-Key': idempotencyKey } },
+  )
   return data
 }
 
@@ -1076,6 +1136,11 @@ export const providersAPI = {
   getAdvancedSchedulerScore,
   previewAdvancedSchedulerScore,
   create,
+  listSupplierPresets,
+  createSupplierPreset,
+  updateSupplierPreset,
+  deleteSupplierPreset,
+  batchCreate,
   duplicate,
   update,
   delete: deleteProvider,

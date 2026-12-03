@@ -95,6 +95,7 @@ type ManagementHandler struct {
 	idempotencyhttp.Executor // administrator write idempotency binding
 
 	models           *providercore.ModelSyncService                    // live upstream model queries
+	supplierPresets  *SupplierPresetsHandler                           // public supplier connection presets
 	reports          ProviderReportOptions                             // local usage report callbacks
 	catalog          *routing.AdminCatalog                             // administrator model eligibility catalogue
 	modelDefaults    providercore.ModelMappingDefaults                 // platform mapping default callbacks
@@ -136,6 +137,7 @@ type ProviderCreationPrivacy interface {
 // references; their owners manage shutdown after the handlers finish using them.
 type ManagementOptions struct {
 	Models           *providercore.ModelSyncService                    // live upstream model queries
+	SupplierPresets  *SupplierPresetsHandler                           // public supplier connection presets
 	Reports          ProviderReportOptions                             // local usage report callbacks
 	Catalog          *routing.AdminCatalog                             // administrator model eligibility catalogue
 	ModelDefaults    providercore.ModelMappingDefaults                 // platform mapping default callbacks
@@ -166,7 +168,17 @@ func (f ProviderRuntimePresenterFunc) Present(ctx context.Context, v *providerco
 // constructor supplies no substitutes or background lifecycle and retains
 // callback references.
 func NewManagementHandler(admin ProviderManagement, options ManagementOptions) *ManagementHandler {
-	return &ManagementHandler{models: options.Models, reports: options.Reports, catalog: options.Catalog, modelDefaults: options.ModelDefaults, modelRules: options.ModelRules, listing: options.List, runtimePresenter: options.RuntimePresenter, recovery: options.Recovery, batch: options.Batch, managed: options.Managed, adminService: admin, presenter: options.Presenter, ollamaCloudUsage: options.Ollama, privacy: options.Privacy, afterCreate: options.AfterCreate}
+	return &ManagementHandler{models: options.Models, supplierPresets: options.SupplierPresets, reports: options.Reports, catalog: options.Catalog, modelDefaults: options.ModelDefaults, modelRules: options.ModelRules, listing: options.List, runtimePresenter: options.RuntimePresenter, recovery: options.Recovery, batch: options.Batch, managed: options.Managed, adminService: admin, presenter: options.Presenter, ollamaCloudUsage: options.Ollama, privacy: options.Privacy, afterCreate: options.AfterCreate}
+}
+
+// SupplierPresets returns the provider-owned supplier handler for registration
+// under the application's protected administrator group. A nil receiver has
+// no supplier endpoint, as used by route fixtures mounting unrelated handlers.
+func (h *ManagementHandler) SupplierPresets() *SupplierPresetsHandler {
+	if h == nil {
+		return nil
+	}
+	return h.supplierPresets
 }
 
 // GetByID reads a provider and returns its runtime management view. An optional

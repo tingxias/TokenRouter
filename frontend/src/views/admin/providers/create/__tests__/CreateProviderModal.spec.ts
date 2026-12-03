@@ -12,11 +12,13 @@ import CreateProviderModal from '../CreateProviderModal.vue'
 
 // Hoisted API spies isolate transport side effects and retain each submitted
 // payload for assertions; beforeEach restores defaults between independent provider scenarios.
-const { createProviderMock, importCodexSessionMock, createOpenAICodexPATMock } = vi.hoisted(() => ({
-  createProviderMock: vi.fn(),
-  importCodexSessionMock: vi.fn(),
-  createOpenAICodexPATMock: vi.fn(),
-}))
+const { createProviderMock, batchCreateMock, importCodexSessionMock, createOpenAICodexPATMock } =
+  vi.hoisted(() => ({
+    createProviderMock: vi.fn(),
+    batchCreateMock: vi.fn(),
+    importCodexSessionMock: vi.fn(),
+    createOpenAICodexPATMock: vi.fn(),
+  }))
 
 vi.mock('@/stores/app', () => ({
   useAppStore: () => ({
@@ -30,6 +32,7 @@ vi.mock('@/api/admin', () => ({
   adminAPI: {
     providers: {
       create: createProviderMock,
+      batchCreate: batchCreateMock,
       checkMixedChannelRisk: vi.fn().mockResolvedValue({ has_risk: false }),
       importCodexSession: importCodexSessionMock,
       createOpenAICodexPAT: createOpenAICodexPATMock,
@@ -246,6 +249,160 @@ describe('CreateProviderModal OpenAI provider options', () => {
       warnings: [],
     })
     createOpenAICodexPATMock.mockReset().mockResolvedValue({})
+  })
+
+  // Selecting a Grok supplier directly from the default OAuth draft must
+  // survive the Grok platform watcher and create an API Key provider.
+  it('fills the platform, API Key type, and base URL from a saved supplier', async () => {
+    const wrapper = mountModal()
+    await wrapper.setProps({
+      supplierPresets: [
+        {
+          id: 1,
+          name: 'Grok supplier',
+          platform: 'grok',
+          base_url: 'https://supplier.example/v1',
+          created_at: '',
+          updated_at: '',
+        },
+      ],
+    })
+    await wrapper.get('#create-provider-supplier').setValue('1')
+    await flushPromises()
+    await wrapper.get('#create-provider-name').setValue('Grok account')
+    await wrapper.get('#create-provider-api-key').setValue('test-key')
+    await wrapper.get('#create-provider-form').trigger('submit.prevent')
+    await flushPromises()
+
+    expect(createProviderMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: 'Grok account',
+        platform: 'grok',
+        type: 'apikey',
+        credentials: expect.objectContaining({
+          base_url: 'https://supplier.example/v1',
+          api_key: 'test-key',
+        }),
+      }),
+    )
+    wrapper.unmount()
+  })
+
+  // A DeepSeek relay URL covers Chat by default. Other native protocols
+  // remain disabled until the operator configures them.
+  it('uses the saved DeepSeek address without enabling official endpoint defaults', async () => {
+    const wrapper = mountModal()
+    const endpoint = 'https://supplier.example/deepseek/v1'
+    await wrapper.setProps({
+      supplierPresets: [
+        {
+          id: 2,
+          name: 'DeepSeek relay',
+          platform: 'deepseek',
+          base_url: endpoint,
+          created_at: '',
+          updated_at: '',
+        },
+      ],
+    })
+    await wrapper.get('#create-provider-supplier').setValue('2')
+    await flushPromises()
+    await wrapper.get('#create-provider-name').setValue('DeepSeek account')
+    await wrapper.get('#create-provider-api-key').setValue('test-key')
+    await wrapper.get('#create-provider-form').trigger('submit.prevent')
+    await flushPromises()
+
+    expect(createProviderMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        platform: 'deepseek',
+        credentials: expect.objectContaining({
+          base_url: endpoint,
+          api_base_urls: { chat_completions: endpoint },
+          upstream_protocols: ['openai_chat_completions'],
+        }),
+      }),
+    )
+    wrapper.unmount()
+  })
+
+  // Batch requests keep one idempotency key after a lost response. Once the
+  // server reports partial success, retry submits only the failed row.
+  it('imports named keys and retries only rows that failed creation', async () => {
+    batchCreateMock
+      .mockReset()
+      .mockRejectedValueOnce(new Error('Network error'))
+      .mockResolvedValueOnce({
+        success: 1,
+        failed: 1,
+        results: [
+          { name: 'North', success: true, id: 27 },
+          { name: 'South', success: false, error: 'Invalid credential' },
+        ],
+      })
+      .mockResolvedValueOnce({
+        success: 1,
+        failed: 0,
+        results: [{ name: 'South', success: true, id: 28 }],
+      })
+    const wrapper = mountModal()
+    await selectButtonByText(wrapper, 'OpenAI')
+    await selectButtonByText(wrapper, 'API Key')
+    await wrapper.get('#create-provider-key-batch').setValue(true)
+    await wrapper.get('#create-provider-base-url').setValue('https://supplier.example/v1')
+    const paste = wrapper.get<HTMLTextAreaElement>('#create-provider-key-batch-paste')
+    await paste.setValue('North\tkey-north\r\nSouth\tkey-south')
+    await selectButtonByText(wrapper, 'admin.providers.keyBatch.importPaste')
+    expect(paste.element.value).toBe('')
+    const form = wrapper.get('#create-provider-form')
+    await form.trigger('submit.prevent')
+    await flushPromises()
+    await form.trigger('submit.prevent')
+    await flushPromises()
+
+    expect(createProviderMock).not.toHaveBeenCalled()
+    expect(batchCreateMock).toHaveBeenNthCalledWith(
+      1,
+      [
+        expect.objectContaining({
+          name: 'North',
+          type: 'apikey',
+          credentials: expect.objectContaining({
+            base_url: 'https://supplier.example/v1',
+            api_key: 'key-north',
+          }),
+        }),
+        expect.objectContaining({
+          name: 'South',
+          type: 'apikey',
+          credentials: expect.objectContaining({
+            base_url: 'https://supplier.example/v1',
+            api_key: 'key-south',
+          }),
+        }),
+      ],
+      expect.any(String),
+    )
+    expect(batchCreateMock.mock.calls[0]).toEqual(batchCreateMock.mock.calls[1])
+    expect(wrapper.text()).toContain('Invalid credential')
+    const remainingName = wrapper.findAll<HTMLInputElement>('[id^="create-provider-key-name-"]')
+    expect(remainingName.map((input) => input.element.value)).toEqual(['South'])
+    await wrapper.get('[id^="create-provider-key-value-"]').setValue('corrected-key')
+    await form.trigger('submit.prevent')
+    await flushPromises()
+    expect(batchCreateMock).toHaveBeenNthCalledWith(
+      3,
+      [
+        expect.objectContaining({
+          name: 'South',
+          credentials: expect.objectContaining({ api_key: 'corrected-key' }),
+        }),
+      ],
+      expect.any(String),
+    )
+    expect(batchCreateMock.mock.calls[2]![1]).not.toBe(batchCreateMock.mock.calls[1]![1])
+    expect(wrapper.emitted('created')).toHaveLength(2)
+    expect(wrapper.emitted('close')).toHaveLength(1)
+    wrapper.unmount()
   })
 
   // A monthly quota is configured with a fixed date, hour, timezone, and

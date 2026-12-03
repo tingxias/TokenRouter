@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -20,6 +21,7 @@ import (
 	gatewayprovider "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
 	"github.com/TokenFlux/TokenRouter/internal/infra/httpclient"
 	catalogprovider "github.com/TokenFlux/TokenRouter/internal/modelcatalog/provider"
+	"github.com/TokenFlux/TokenRouter/internal/pkg/apperror"
 	"github.com/TokenFlux/TokenRouter/internal/pkg/timezone"
 	"github.com/TokenFlux/TokenRouter/internal/provider"
 	providerhttp "github.com/TokenFlux/TokenRouter/internal/provider/httpapi"
@@ -36,12 +38,13 @@ import (
 	usagepostgres "github.com/TokenFlux/TokenRouter/internal/usage/postgres"
 )
 
-// provider_management.go assembles provider administration, model queries,
-// privacy operations, and runtime presentation. Provider management combines
-// current runtime status, stored configuration, model catalogs, privacy, and
-// coordinated refresh. New provider snapshots enter the import probe queue,
-// while model and privacy query services register their own waits before shared
-// transport and storage are closed.
+// provider_management.go assembles provider administration, supplier presets,
+// model queries, privacy operations, and runtime presentation. Provider
+// management combines current runtime status, stored configuration, model
+// catalogs, privacy, and coordinated refresh. Supplier presets and API Key
+// creation share the current operator URL policy. New provider snapshots enter
+// the import probe queue, while model and privacy query services register their
+// own waits before shared transport and storage are closed.
 
 // providerGroupReferences adapts routing group data for provider administration
 // rules.
@@ -67,8 +70,70 @@ func providePrivacyClientFactory() openai.PrivacyClientFactory {
 // and creation hooks. tasks owns background administration work, and the shared
 // store supplies configuration plus duplicate reads before the constructed
 // admin is returned.
-func provideProviderAdmin(store *providerpostgres.ProviderStore, usage *billingpostgres.ProviderUsageStore, blocker provider.RuntimeUnblocker, privacy *provider.PrivacyService, groups *routingpostgres.GroupStore, proxies *egresspostgres.ProxyStore, tasks *lifecycle.Tasks, upstream httpclient.UpstreamTransport, tls *egressadapter.TLSProfiles) *provider.Admin {
-	return provider.NewAdmin(store, provider.AdminOptions{ShadowModels: provideradapter.DefaultSparkShadowModels, Duplicates: store, Quotas: usage, RuntimeBlocker: blocker, Privacy: privacy, Groups: providerGroupReferences{groups}, Proxies: proxies, Creation: provider.CreationOptions{Now: time.Now, LoadLocation: time.LoadLocation, NewSeed: uuid.NewString}, Credentials: provideradapter.CreateCredentialHooks(upstream, tls), Background: tasks.Go, Error: slog.Error})
+func provideProviderAdmin(store *providerpostgres.ProviderStore, usage *billingpostgres.ProviderUsageStore, blocker provider.RuntimeUnblocker, privacy *provider.PrivacyService, groups *routingpostgres.GroupStore, proxies *egresspostgres.ProxyStore, tasks *lifecycle.Tasks, upstream httpclient.UpstreamTransport, tls *egressadapter.TLSProfiles, cfg *config.Config) *provider.Admin {
+	credentials := provideradapter.CreateCredentialHooks(upstream, tls)
+	credentials.ValidateBaseURLs = providerBaseURLValidator(providerOperatorURLPolicy(cfg).Validate)
+	return provider.NewAdmin(store, provider.AdminOptions{ShadowModels: provideradapter.DefaultSparkShadowModels, Duplicates: store, Quotas: usage, RuntimeBlocker: blocker, Privacy: privacy, Groups: providerGroupReferences{groups}, Proxies: proxies, Creation: provider.CreationOptions{Now: time.Now, LoadLocation: time.LoadLocation, NewSeed: uuid.NewString}, Credentials: credentials, Background: tasks.Go, Error: slog.Error})
+}
+
+// provideProviderSupplierPresets binds the supplier preset service to the
+// existing provider store executor and current operator endpoint policy.
+func provideProviderSupplierPresets(store *providerpostgres.ProviderStore, cfg *config.Config) *providerhttp.SupplierPresetsHandler {
+	service := provider.NewSupplierPresetService(providerpostgres.NewSupplierPresetStore(store), providerOperatorURLPolicy(cfg).Validate)
+	return providerhttp.NewSupplierPresetsHandler(service)
+}
+
+// providerOperatorURLPolicy copies the active URL restrictions for provider
+// endpoint validation without retaining mutable configuration slices.
+func providerOperatorURLPolicy(cfg *config.Config) egress.OperatorURLPolicy {
+	return egress.OperatorURLPolicy{
+		Enabled:           cfg.Security.URLAllowlist.Enabled,
+		AllowInsecureHTTP: cfg.Security.URLAllowlist.AllowInsecureHTTP,
+		AllowPrivateHosts: cfg.Security.URLAllowlist.AllowPrivateHosts,
+		UpstreamHosts:     slices.Clone(cfg.Security.URLAllowlist.UpstreamHosts),
+	}
+}
+
+// providerBaseURLValidator checks custom endpoints on API Key records using the
+// current operator policy, then writes normalized values back to the record.
+func providerBaseURLValidator(validateURL provider.SupplierPresetURLValidator) func(*provider.Record) error {
+	return func(record *provider.Record) error {
+		if record == nil || record.Type != provider.ProviderTypeAPIKey || record.Credentials == nil {
+			return nil
+		}
+		validateField := func(field string, raw any) (string, error) {
+			value, ok := raw.(string)
+			if !ok || strings.TrimSpace(value) == "" {
+				return value, nil
+			}
+			normalized, err := provider.ValidateOperatorBaseURL(value, validateURL)
+			if err != nil {
+				return "", apperror.BadRequest("PROVIDER_BASE_URL_INVALID", field+" is not allowed by the current URL policy").WithCause(err)
+			}
+			return normalized, nil
+		}
+		if raw, exists := record.Credentials["base_url"]; exists {
+			normalized, err := validateField("base_url", raw)
+			if err != nil {
+				return err
+			}
+			if _, ok := raw.(string); ok {
+				record.Credentials["base_url"] = normalized
+			}
+		}
+		if slots, ok := record.Credentials["api_base_urls"].(map[string]any); ok {
+			for slot, raw := range slots {
+				normalized, err := validateField("api_base_urls."+slot, raw)
+				if err != nil {
+					return err
+				}
+				if _, isString := raw.(string); isString {
+					slots[slot] = normalized
+				}
+			}
+		}
+		return nil
+	}
 }
 
 // GetGroup returns identity and OAuth-only policy for one stored routing group.
@@ -107,7 +172,7 @@ func (g providerGroupReferences) ValidateGroups(ctx context.Context, ids []int64
 // presentation, and batch operations for HTTP. Report dates use the supplied
 // calendar, query errors retain their cause, and both single and batch creation
 // schedule captured provider snapshots through the shared import probe queue.
-func provideProviderManagement(admin *provider.Admin, presenter *providerhttp.RuntimePresenter, ollama *provider.OllamaCloudUsageService, privacy *provider.PrivacyService, probes *provider.GrokImportProbeScheduler, quota *provider.GrokQuotaService, managed *provider.ManagedRefreshService, tasks *lifecycle.Tasks, recovery *provider.RecoveryService, listing *provider.ManagementList, catalog *routing.AdminCatalog, models *provider.ModelSyncService, usage *usagepostgres.Store, calendar timezone.Calendar) *providerhttp.ManagementHandler {
+func provideProviderManagement(admin *provider.Admin, presenter *providerhttp.RuntimePresenter, ollama *provider.OllamaCloudUsageService, privacy *provider.PrivacyService, probes *provider.GrokImportProbeScheduler, quota *provider.GrokQuotaService, managed *provider.ManagedRefreshService, tasks *lifecycle.Tasks, recovery *provider.RecoveryService, listing *provider.ManagementList, catalog *routing.AdminCatalog, models *provider.ModelSyncService, suppliers *providerhttp.SupplierPresetsHandler, usage *usagepostgres.Store, calendar timezone.Calendar) *providerhttp.ManagementHandler {
 	query := func(ctx context.Context, id int64, start, end time.Time) (*usagetypes.ProviderUsageStatsResponse, error) {
 		value, err := usage.GetProviderUsageStats(ctx, id, start, end)
 		if err != nil {
@@ -115,7 +180,7 @@ func provideProviderManagement(admin *provider.Admin, presenter *providerhttp.Ru
 		}
 		return value, nil
 	}
-	return providerhttp.NewManagementHandler(admin, providerhttp.ManagementOptions{Models: models, Reports: providerhttp.ProviderReportOptions{Now: calendar.Now, StartOfDay: calendar.StartOfDay, Query: query}, Catalog: catalog, ModelDefaults: provideradapter.ModelDefaults(), ModelRules: func(v *provider.Record) routing.CatalogueRules {
+	return providerhttp.NewManagementHandler(admin, providerhttp.ManagementOptions{Models: models, SupplierPresets: suppliers, Reports: providerhttp.ProviderReportOptions{Now: calendar.Now, StartOfDay: calendar.StartOfDay, Query: query}, Catalog: catalog, ModelDefaults: provideradapter.ModelDefaults(), ModelRules: func(v *provider.Record) routing.CatalogueRules {
 		return (gatewayprovider.ModelPolicy{Record: v}).CatalogueRules()
 	}, List: listing, RuntimePresenter: presenter, Recovery: recovery, Batch: provider.NewManagementBatch(admin, managed, provider.ManagementCreationOptions{Privacy: privacy, Background: tasks.Go, AfterCreate: func(v *provider.Record) {
 		if v == nil {
@@ -145,7 +210,7 @@ func provideAdminModelCatalog(catalog *catalogprovider.Service) *routing.AdminCa
 // supplies OpenCode protocol suggestions, which use bundled tables until a
 // catalog is published.
 func provideProviderModelSync(catalog *catalogprovider.Service, store *providerpostgres.ProviderStore, transport httpclient.UpstreamTransport, claude *provider.ClaudeTokenSource, gemini *provider.GeminiTokenSource, grok *provider.GrokTokenSource, antigravity *provider.AntigravityTokenSource, qoderCatalog *provider.QoderCatalogService, profiles *egressadapter.TLSProfiles, tasks *provideradapter.ProbeTasks, settings *gateway.RuntimeSettings, cfg *config.Config, manager *lifecycle.Manager) *provider.ModelSyncService {
-	policy := egress.OperatorURLPolicy{Enabled: cfg.Security.URLAllowlist.Enabled, AllowInsecureHTTP: cfg.Security.URLAllowlist.AllowInsecureHTTP, AllowPrivateHosts: cfg.Security.URLAllowlist.AllowPrivateHosts, UpstreamHosts: slices.Clone(cfg.Security.URLAllowlist.UpstreamHosts)}
+	policy := providerOperatorURLPolicy(cfg)
 	limit := resolveModelsListReadLimit(cfg)
 	queries := &provideradapter.ModelCatalogue{
 		Transport: transport, Profiles: profiles, ClaudeTokens: claude, GeminiTokens: gemini, GrokTokens: grok, AntigravityTokens: antigravity, DefaultGrokBaseURL: gatewayprovider.GrokDefaultBaseURLReader(settings), Read: store.GetByID, EnsureTask: tasks.Ensure,

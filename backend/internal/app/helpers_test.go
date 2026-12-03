@@ -3723,6 +3723,7 @@ func registerProviderRoutes(admin *gin.RouterGroup, h *routeTestHandlers, stepUp
 		ProviderCRS:         h.Admin.ProviderCRS,
 		ProviderCodexImport: h.Admin.ProviderCodexImport,
 		ProviderManagement:  h.Admin.ProviderManagement,
+		ProviderSuppliers:   h.Admin.ProviderManagement.SupplierPresets(),
 		ProviderOAuthUsage:  h.Admin.ProviderOAuthUsage,
 		ProviderOllama:      h.Admin.ProviderOllama,
 		ProviderTests:       h.Admin.ProviderTests,

@@ -130,6 +130,7 @@ func provideAdminRouteMount(eAdminTLSFingerprintProfile *routeegress.TLSFingerpr
 					ProviderCRS:         eAdminProviderCRS,
 					ProviderCodexImport: eAdminProviderCodexImport,
 					ProviderManagement:  eAdminProviderManagement,
+					ProviderSuppliers:   eAdminProviderManagement.SupplierPresets(),
 					ProviderOAuthUsage:  eAdminProviderOAuthUsage,
 					ProviderOllama:      eAdminProviderOllama,
 					ProviderTests:       eAdminProviderTests,
