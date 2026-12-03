@@ -1,23 +1,26 @@
-# ci.yml runs backend, frontend, build, and installer checks for pushes and pull requests.
-# Each job uses the repository Make targets so local acceptance follows the same
-# commands. Go jobs retain independent tool setup, while frontend jobs install the
-# frozen dependency graph and run formatter, parser-policy, and application tests.
-name: CI
+# verification.yml runs backend, frontend, and installer checks for pull
+# requests and version tags. The Web SDK build tests and embedded server build
+# run on new version tags, so ordinary code changes can be reviewed without
+# building those artifacts.
+name: Verification
 
 on:
   push:
+    tags:
+      - 'v*'
   pull_request:
 
 permissions:
   contents: read
 
-# New commits cancel unfinished checks for the same branch or pull request.
+# PR updates cancel earlier checks for the same ref to free runners for the
+# newest commit. The version tag separates each release's verification runs.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: verification-${{ github.ref }}
   cancel-in-progress: true
 
 env:
-  # CI reruns tests for each commit; local commands may reuse test results.
+  # Verification reruns tests for each event to exercise the checked-out source.
   GOFLAGS: -count=1
 
 jobs:
@@ -43,7 +46,12 @@ jobs:
           node-version-file: .node-version
           cache: pnpm
           cache-dependency-path: plugin-sdk/web/pnpm-lock.yaml
-      - run: make lint-plugin-sdk test-plugin-sdk plugin-proto-check
+      - run: make lint-plugin-sdk plugin-proto-check
+      - run: go -C plugin-sdk/go test ./...
+      # The Web SDK tests compile the distributable JavaScript and bundle a
+      # consumer fixture, so they share the version tag trigger with app builds.
+      - if: github.event_name == 'push' && github.event.created
+        run: pnpm --dir plugin-sdk/web test
 
   go-lint:
     runs-on: ubuntu-latest
@@ -67,28 +75,13 @@ jobs:
       - run: make lint-go
       - run: make test-tools
       - name: Check formatting of changed Go files
+        if: github.event_name == 'pull_request'
         env:
-          EVENT_NAME: ${{ github.event_name }}
           PR_BASE: ${{ github.event.pull_request.base.sha }}
-          PUSH_BASE: ${{ github.event.before }}
-          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
-          if [ "$EVENT_NAME" = pull_request ]; then
-            BASE=$(git merge-base "$PR_BASE" HEAD)
-          elif [ -n "$PUSH_BASE" ] && [ "$PUSH_BASE" != 0000000000000000000000000000000000000000 ]; then
-            # A forced push can remove the previous commit from branch history. Fetch
-            # that commit separately so formatting still checks the complete push range.
-            git cat-file -e "$PUSH_BASE^{commit}" 2>/dev/null || git fetch origin "$PUSH_BASE"
-            BASE=$PUSH_BASE
-          elif [ "$GITHUB_REF_NAME" != "$DEFAULT_BRANCH" ]; then
-            BASE=$(git merge-base "origin/$DEFAULT_BRANCH" HEAD)
-          else
-            # An initial default-branch push has no previous revision. Comparing to
-            # the empty tree includes every source file in that first commit.
-            BASE=$(git hash-object -t tree --stdin < /dev/null)
-          fi
+          BASE=$(git merge-base "$PR_BASE" HEAD)
           make fmt-go-check BASE="$BASE"
-      - if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+      - if: github.event_name == 'push' && github.event.created
         uses: actions/cache/save@v5
         with:
           path: |
@@ -106,7 +99,7 @@ jobs:
         with:
           group: test
       - run: make test-go
-      - if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+      - if: github.event_name == 'push' && github.event.created
         uses: actions/cache/save@v5
         with:
           path: |
@@ -154,6 +147,7 @@ jobs:
 
   # Build production browser assets and the server variant that embeds them.
   build:
+    if: github.event_name == 'push' && github.event.created
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -179,8 +173,7 @@ jobs:
       - run: pnpm --dir frontend install --frozen-lockfile
       - run: make build
       - run: make test-embed
-      - if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        uses: actions/cache/save@v5
+      - uses: actions/cache/save@v5
         with:
           path: |
             ~/go/pkg/mod

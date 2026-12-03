@@ -213,9 +213,9 @@ make -C backend generate
 | --- | --- | --- |
 | 开发 | 局部命令 | 改动所在的包或组件 |
 | 推送 | `pre-push` hook，等同 `make check` | 按改动文件选择的快检，在当前工作区执行 |
-| CI | `.github/workflows/ci.yml` | 全量 lint、单元、集成、前端、构建和脚本检查 |
+| CI | `.github/workflows/verification.yml` | PR 和版本 tag 的 lint、单元、集成、前端和脚本检查，版本 tag 另跑构建 |
 | 协议实验室 | `.github/workflows/protocol-lab.yml`、`make test-clientlab` | 协议、网关、上游或实验室改动触发的 PR、每晚定时和手动运行真实 CLI 客户端测试 |
-| 本地全量 | `make verify` | 与 `ci.yml` 相同的检查，需要 Docker |
+| 本地全量 | `make verify` | 本地执行 lint、测试、构建及安装器检查，需要 Docker |
 
 ### 测试分层与夹具
 
@@ -280,24 +280,24 @@ make -C backend generate
 | `deploy/`、`tools/goreleaser*` | `make test-scripts` |
 | `tools/*.py`、`tools/declorder/`、`.githooks/` | `make test-tools` |
 
-包级单测复用 Go 缓存，架构测试以 `-count=1` 每次重扫；集成测试、前端生产构建与下游调用方由 CI 覆盖。确需跳过可用 `git push --no-verify`；手动执行 `make check` 可传 `BASE=<提交>`。
+包级单测复用 Go 缓存，架构测试以 `-count=1` 每次重扫。集成测试在 PR 和版本 tag 的 Verification 中运行，前端生产构建与 SDK 下游构建测试仅在版本 tag 上运行。确需跳过可用 `git push --no-verify`。手动执行 `make check` 可传 `BASE=<提交>`。
 
 ### CI 与本地全量验证
 
-`.github/workflows/ci.yml` 在每次 push 和 PR 并行运行以下 job（设置 `GOFLAGS=-count=1`，同分支新提交取消旧运行）：
+`.github/workflows/verification.yml` 在 PR 和推送 `v*` 版本 tag 时运行。分支 push 由本地 pre-push hook 执行快检。Verification 设置 `GOFLAGS=-count=1`，同一 PR 的新提交取消旧运行。
 
 | job | 内容 |
 | --- | --- |
-| `go-lint` | `make lint-go`、`make test-tools`、`make fmt-go-check` |
-| `plugin-sdk` | 独立 Go SDK 的 lint、测试和 proto 重生成检查，Web SDK 的格式、类型、构建测试及最小 Vue SFC 消费夹具 |
+| `go-lint` | `make lint-go`、`make test-tools`，PR 另跑 `make fmt-go-check` |
+| `plugin-sdk` | Go SDK 的 lint、单元测试和 proto 重生成检查，Web SDK 的格式和类型检查。新建版本 tag 时执行 Web SDK 构建夹具 |
 | `go-test` | `make test-go` |
 | `go-integration` | 安装 PostgreSQL 18 客户端，再执行 `make test-integration` |
 | `frontend` | `make lint-frontend`、`make test-frontend` |
-| `build` | `make build`、`make test-embed` |
+| `build` | 新建版本 tag 时执行 `make build`、`make test-embed` |
 | `scripts` | 在 macOS 上执行 `make test-scripts`，覆盖系统自带的 Bash 3.2 |
 | `installer` | `make test-installer`，Linux 安装器依赖 Bash 4+ 和 `sha256sum` |
 
-- CI 缓存：`.github/actions/setup-go` 分 `lint`、`test`、`build` 三组缓存（键含组名、`go.sum` 与 `.golangci-version` 哈希、SHA），`main` push 成功保存，`go-integration` 与 `protocol-lab` 复用 `test` 组；pnpm 和 npm 缓存由 `actions/setup-node` 管理。
+- CI 缓存：`.github/actions/setup-go` 分 `lint`、`test`、`build` 三组缓存（键含组名、`go.sum` 与 `.golangci-version` 哈希、SHA），新建版本 tag 时保存。`go-integration` 与 `protocol-lab` 使用 `test` 组。pnpm 和 npm 缓存由 `actions/setup-node` 管理。
 - 协议实验室 CI：`protocol-lab.yml` 在 `protocol`、`gateway`、`upstream`、`app/*lab*` 或 `tools/clientlab` 改动的 PR、每晚定时和手动触发时运行：`pinned` 跑锁文件版本，`latest` 仅在定时与手动时跑最新或指定版本且不阻塞合并。
 - 本地全量：`make verify` 依次执行 lint、test-tools、test、test-integration、build、test-embed、test-scripts 和 test-installer（遇错即停），需 Docker、PG 18 客户端、`golangci-lint` 和 Python 3.10+（macOS 用 Ubuntu 24.04 容器跑安装器测试）。
 
@@ -386,7 +386,7 @@ make security
 - 格式化步骤：`tools/format_go.py` 先校验 `golangci-lint` 版本（不符即停、不改文件），再调用 `tools/declorder` 重排[文件内的声明顺序](#backend_declaration_order)，最后执行 `golangci-lint fmt --config backend/.golangci.yml`（检查模式加 `--diff`）。
 - 格式化规则：启用 gofumpt 默认规则、gci 分组（标准库、第三方、本仓库）及 gofmt 重写（`interface{}` -> `any`、`a[b:len(a)]` -> `a[b:]`）。
 - 筛选范围：处理后端和工具模块下暂存、未暂存与未跟踪的完整 Go 文件；跳过已删文件、符号链接、`vendor`、`node_modules` 和 `package` 前带 `// Code generated ... DO NOT EDIT.` 的生成文件（手写 Ent schema 正常格式化）。命令不修改 Git 暂存区，部分暂存文件须逐块核对后重新暂存。
-- 已提交检查：`make fmt-go-check BASE=<基准提交>` 按 `BASE..HEAD` 检查（干净工作区亦生效）。CI PR 取目标分支与源提交共同祖先；普通 push 比较推送前后；新分支首推比较默认分支共同祖先；默认分支首推比较空树；基准无效时直接失败。
+- 已提交检查：`make fmt-go-check BASE=<基准提交>` 按 `BASE..HEAD` 检查（干净工作区亦生效）。PR 的 Verification 取目标分支与源提交的共同祖先。基准无效时直接失败。
 - 静态检查范围：`make lint-go` 带 `integration` 标签检查全部手写文件，`make test-embed` 检查 embed 文件。启用 `errcheck`、`gosec`、`govet`、`staticcheck`、`whitespace`、`unconvert`、`copyloopvar`、`usestdlibvars`、`intrange` 与 `nolintlint`（`//nolint` 须注 linter 名和原因）。
 - 注释与风格规则：`godot` 要求顶层文档注释以 `.` 或 `。` 结尾（`@project-doc` 与 `// GET /api/...` 除外）；`revive` 查接收者名、多余 import 别名、`TestMain` 多余 `os.Exit` 及冗余 `if`/`else`；`gocritic` 启 `assignOp`、`captLocal`、`emptyStringTest` 等项。
 - 现代写法检查：`modernize` 要求使用 `min`、`max`、`slices.Contains`、`maps.Copy`、`sync.WaitGroup.Go` 和 `errors.AsType`；会改 JSON/字段类型/测试 context 行为的规则以及 Go 1.26+ 新语法已关闭。
@@ -406,6 +406,7 @@ make security
 
 1. 上游新增 `backend/migrations/` 文件时，按上游提交顺序将数字前缀改写为本 fork 当前最大迁移 ID 依次加一，并更新所有精确引用原文件名之处，不可照搬原名。
 2. 上游在 `README.md` 中新增的工程文档不直接并入 README，改归入 `docs/` 对应 Project Doc 或用户手册。
+3. 合并 GitHub Actions 变更时，保留本 fork 的版本 tag 构建规则。仓库中的旧 `CI` 和 `custom-image` 工作流应保持停用，旧分支仍可能包含这些工作流的 YAML。
 
 同步完成后除核对 `git diff upstream/...` 外，还须检查迁移顺序、默认配置、i18n、生成文件、部署样例、文档链接和安全扫描，确保已有 fork 改动未被静默回退。
 
@@ -418,18 +419,18 @@ make security
 网关发版前由 `tr-release` 分别核对 Go SDK 与 Web SDK 相对各自最近版本的源码变化，并直接完成必要的 SDK 发布（无独立 SDK 发布 CI）：
 
 1. 版本策略：两个 SDK 各自维护 `0.x.y`，兼容修复递增 `y`，新增能力或不兼容变更递增 `x`；纯测试、格式和开发文档变化不单独发版，审阅者须逐项说明交付影响。
-2. 固定顺序：SDK 版本准备先提交并通过 CI，再固定网关与 SDK 的发布 SHA。Go SDK 使用模块标签与非 Latest GitHub Release；Web SDK 发至 npm 并打独立来源标签。
+2. 固定顺序。SDK 版本准备通过推送前快检并推送后，再固定网关与 SDK 的发布 SHA。Go SDK 使用模块标签与非 Latest GitHub Release。Web SDK 发至 npm 并打独立来源标签。
 3. 完整性校验：网关发版必须携带仓库外的 SDK 审阅文件，脚本核验远端版本、来源提交、Go 公共代理下载与 npm 完整性；缺失、冲突或部分发布均阻断打标。重试时复用已完成的 SDK 发布，不覆盖旧标签或重复发包。
 
 ### Release Workflow 与公告
 
-`.github/workflows/release.yml` 由 `v*` tag 或手动 dispatch 触发：
+`.github/workflows/release.yml` 在推送新建的 `v*` 版本 tag 后构建并发布。精简模式由仓库变量 `SIMPLE_RELEASE` 控制。
 
 - 二进制与归档：标准发布只构建一次前端，再并行编译 Linux、Windows、macOS 五个 Go 目标，经 `tools/goreleaser_prebuilt.sh` 导入 GoReleaser（`tokenrouter` build ID），生成五个含 `tokenrouter` 的归档与 `checksums.txt`。
 - 镜像与精简发布：每架构镜像仅构建一次并复用 Linux 二进制，同时打 GHCR 与可选 DockerHub 标签（未配 DockerHub 不创建占位镜像）。simple release 跳过二进制矩阵仅构建精简镜像。
 - 版本回写：从 annotated tag 正文读取 release notes，发布成功后将 `backend/cmd/server/VERSION` 同步回默认分支。
 - Discord 公告：`release` 与 `sync-version-file` 成功后（标准与 simple release 均执行），`notify-discord` 经 `DISCORD_RELEASE_WEBHOOK_URL` 和 `tools/notify_discord_release.py` 发送英文公告并附 workflow 链接（拒草稿、超长截断留链接、禁提及）。
 - 公告异常处理：缺少 Secret 警告跳过，发送失败仅警告不令发布失败；超时须人工核查，重跑会再发一条。仓库提交动态另由 push Webhook 推送。
-- 发布核对：发布前确认提交已推送、CI 全绿、迁移符合单实例整体升级流程且备份已验证；发布后核对 Release、镜像、二进制、`VERSION` 回写及部署冒烟测试。
+- 发布核对。发布前确认提交已推送、推送前快检通过、迁移符合单实例整体升级流程且备份已验证。发布后核对 tag 的 Verification、Release、镜像、二进制、`VERSION` 回写及部署冒烟测试。
 
 相关文档：[项目总览](../project_overview.md)、[系统架构](../architecture/system_architecture.md)、[配置](../interfaces/configuration.md)、[部署与数据库迁移](deployment_and_migrations.md)、[版本升级说明](upgrade_notes.md)、[运维目录](index.md)。

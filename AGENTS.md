@@ -56,7 +56,7 @@ Use the repository's [project-doc](.agents/skills/project-doc/SKILL.md) skill fi
 - Before committing or finishing a code task, read the resulting code in each changed file with its surrounding comments and spacing. Check comments outside the diff when the change affects their claims. Resolve stale descriptions, misplaced or orphaned comments, and unexplained blank lines before delivery; formatter and test success do not replace this review.
 - Before every commit, run `make fmt` from the repository root, inspect the diff, and manually stage the changes belonging to that commit. Review partially staged files hunk by hunk. Then run `make fmt-check` and confirm that declaration-order and formatting differences are resolved. See [Go formatting](docs/operations/development_workflow.md#go-格式化) for tool behavior, generated-file detection, and checks of committed code.
 - Write commit message subjects and bodies in English and follow Conventional Commits.
-- After pushing, check CI results. CI runs full lint, unit, integration, frontend, build, and script checks. CI also checks integration tests and downstream users of changed packages.
+- After pushing, verify the remote commit and check any Actions runs for that SHA. See [CI triggers and coverage](docs/operations/development_workflow.md#ci-与本地全量验证).
 - For full local acceptance, run `make verify`. It runs the same checks as CI and requires Docker. Run `make security` for security scans.
 - If a test fails or a check is interrupted, fix the cause and rerun verification. Explain skipped tests and mark their scope as unverified.
 

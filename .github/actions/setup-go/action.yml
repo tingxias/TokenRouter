@@ -1,3 +1,6 @@
+# action.yml sets up Go and restores caches for Linux verification jobs. The
+# supplied group keeps lint, test, and build caches separate while allowing jobs
+# that share compiled dependencies to use the same cache namespace.
 name: Set up Go
 description: 安装 go.mod 声明的 Go 版本，按缓存组恢复模块、编译和 lint 缓存。
 inputs:
@@ -16,7 +19,8 @@ runs:
         go-version-file: backend/go.mod
         check-latest: false
         cache: false
-    # 缓存键带提交 SHA，只由 main 的 push 保存；其他运行按前缀恢复最近一份。
+    # The SHA selects the exact cache. The prefix lets a job restore a matching
+    # dependency cache when GitHub makes it visible to the current ref.
     - id: cache
       uses: actions/cache/restore@v5
       with:

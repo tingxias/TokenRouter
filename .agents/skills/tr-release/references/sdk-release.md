@@ -71,11 +71,11 @@ main-repository version references where needed. Do not automatically edit the
 independent template, check-in, or index repositories, or publish plugin releases.
 
 A requested gateway release authorizes the necessary version preparation commit.
-Follow repository formatting, staging, push, and CI rules. Keep unrelated work out
-of that commit. Once the preparation is pushed and CI passes, run gateway preparation
-and SDK preparation again at the final SHA. Reapply reviewed impact decisions to the
-fresh report, inspect added version metadata, and save the completed JSON. Do not
-reuse a report with an older head or silently discard new changed paths.
+Follow repository formatting, staging, and push rules. Keep unrelated work out of
+that commit. After pre-push checks pass and the branch is pushed, rerun gateway and
+SDK preparation at the final SHA. Reapply reviewed impact decisions to the fresh
+report, inspect added version metadata, and save the completed JSON. Rerun this
+review if the head or the set of changed paths changes.
 
 The report's `head` must equal the final gateway release commit. Every new SDK tag
 must point there. Finish gateway change coverage and notes for that final range.
