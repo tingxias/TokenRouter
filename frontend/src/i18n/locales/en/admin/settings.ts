@@ -890,7 +890,7 @@ export default {
       apiBaseUrl: 'API Base URL',
       apiBaseUrlPlaceholder: 'https://api.example.com',
       apiBaseUrlHint:
-        'Used for "Use Key" and "Import to CC Switch". Leave empty to use current site URL.',
+        'Used for key setup and imports to CC Switch and Magpie. Leave blank to use the current site address.',
       tablePreferencesTitle: 'Global Table Preferences',
       tablePreferencesDescription:
         'Configure default pagination behavior for shared table components',

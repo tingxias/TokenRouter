@@ -114,6 +114,17 @@ export default {
     copyToClipboard: '复制到剪贴板',
     copied: '已复制！',
     importToCcSwitch: '导入到 CCS',
+    importToMagpie: '导入到 Magpie',
+    magpieImport: {
+      openHelp:
+        '已打开 Magpie，请在预览窗口确认后点击“添加”保存。如果没有出现窗口，请允许浏览器打开 Magpie。',
+      openFailed: '无法打开 Magpie，请允许浏览器打开此应用后重试。',
+      settingsUnavailable: '暂时无法读取 API 端点设置，请刷新页面后重试。',
+      unsupportedGroup:
+        '请选择绑定单个分组、且分组开放了 Magpie 所支持协议的密钥。仅限 Claude Code 的分组暂不支持。',
+      invalidBase: 'API 端点地址无效。公网端点须使用 HTTPS。',
+      invalidKey: '此密钥为空或格式无效，无法导入 Magpie。',
+    },
     importToTf: '导入 TF CLI',
     tfImport: {
       title: '导入 TF CLI',

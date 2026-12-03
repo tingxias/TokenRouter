@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { nextTick } from 'vue'
 
+import type { Group } from '@/api/groups.types'
 import type { ApiKey } from '@/api/keys.types'
 import enDashboard from '@/i18n/locales/en/dashboard'
 import KeysView from '../KeysView.vue'
@@ -9,8 +10,8 @@ import KeysView from '../KeysView.vue'
 // KeysView.spec.ts exercises the production key-management page with controlled API
 // responses and slot-preserving table and dialog substitutes. Tests cover persisted columns,
 // separate list and usage loading, owner restrictions, rotation, billing-group choices,
-// composite mappings, model redirects, and create or update payloads. Expiration
-// cases check what the form sends when a user enables, clears, or disables expiry.
+// composite mappings, model redirects, and create or update payloads. Import
+// cases exercise the menu's selected row and the resulting desktop handoff.
 
 // Hoisted API and action spies share request state with the production page, while each case
 // supplies exact records and deferred promises for its behavior.
@@ -22,6 +23,7 @@ const {
   getUserGroupRates,
   getBillingOptions,
   showError,
+  showInfo,
   showSuccess,
   copyToClipboard,
   isCurrentStep,
@@ -40,6 +42,7 @@ const {
   getUserGroupRates: vi.fn(),
   getBillingOptions: vi.fn(),
   showError: vi.fn(),
+  showInfo: vi.fn(),
   showSuccess: vi.fn(),
   copyToClipboard: vi.fn(),
   isCurrentStep: vi.fn(),
@@ -68,6 +71,7 @@ const messages: Record<string, string> = {
   'keys.createKey': 'Create API Key',
   'keys.disable': 'Disable',
   'keys.enable': 'Enable',
+  'keys.importToMagpie': enDashboard.keys.importToMagpie,
   'keys.importToTf': 'Import to TF CLI',
   'keys.apiKeyLimitReached': 'API key limit reached',
   'keys.created': 'Created',
@@ -156,6 +160,7 @@ vi.mock('@/api', () => ({
 vi.mock('@/stores/app', () => ({
   useAppStore: () => ({
     showError,
+    showInfo,
     showSuccess,
   }),
 }))
@@ -446,6 +451,7 @@ describe('user KeysView column settings', () => {
     getUserGroupRates.mockReset()
     getBillingOptions.mockReset()
     showError.mockReset()
+    showInfo.mockReset()
     showSuccess.mockReset()
     copyToClipboard.mockReset()
     isCurrentStep.mockReset()
@@ -588,6 +594,74 @@ describe('user KeysView column settings', () => {
     expect(wrapper.get('[data-test="tf-cli-dialog-stub"]').attributes('data-key-name')).toBe(
       'test-key',
     )
+  })
+
+  // Two rows have different secrets, and the available group catalog supplies the
+  // selected row's protocols. The menu must dispatch only that row's Magpie settings.
+  it('opens Magpie from the selected key’s More menu', async () => {
+    const group = { id: 7, allowed_protocols: ['openai_responses', 'anthropic_messages'] } as Group
+    const selected = {
+      ...createApiKey(),
+      id: 2,
+      name: '开发密钥',
+      key: 'sk-magpie-fixture',
+      group_id: group.id,
+    }
+    getAvailableGroups.mockResolvedValue([group])
+    getPublicSettings.mockResolvedValue({
+      api_base_url: 'https://gateway.example/relay/v1/',
+      site_name: '测试站点',
+      hide_ccs_import_button: true,
+    })
+    listKeys.mockResolvedValue({
+      items: [createApiKey(), selected],
+      total: 2,
+      page: 1,
+      page_size: 20,
+      pages: 1,
+    })
+    const open = vi.spyOn(window, 'open').mockReturnValue(null)
+    const wrapper = await mountView()
+    try {
+      const selectedActions = wrapper.findAll('[data-test="actions"]')[1]!
+      await getButtonByText(selectedActions, 'More').trigger('click')
+      expect(open).not.toHaveBeenCalled()
+      await getButtonByText(wrapper, enDashboard.keys.importToMagpie).trigger('click')
+
+      expect(open).toHaveBeenCalledExactlyOnceWith(
+        expect.stringMatching(/^magpie:\/\/import\?/),
+        '_self',
+      )
+      const link = new URL(open.mock.calls[0]![0]!.toString())
+      expect(link.searchParams.get('key')).toBe(selected.key)
+      expect(link.searchParams.get('name')).toBe('开发密钥 · 测试站点')
+      expect(link.searchParams.get('responses')).toBe('https://gateway.example/relay/v1')
+      expect(link.searchParams.get('anthropic')).toBe('https://gateway.example/relay')
+      expect(link.searchParams.has('chat')).toBe(false)
+      expect(getButtonByText(selectedActions, 'More').attributes('aria-expanded')).toBe('false')
+      expect(showInfo).toHaveBeenCalledWith('keys.magpieImport.openHelp', 6500)
+      expect(showError).not.toHaveBeenCalled()
+    } finally {
+      wrapper.unmount()
+      open.mockRestore()
+    }
+  })
+
+  // The key has no routing group, so a desktop configuration would have no admitted
+  // endpoint. The page must surface that failure without sending the secret to an app.
+  it('does not launch Magpie for an ungrouped key', async () => {
+    const open = vi.spyOn(window, 'open').mockReturnValue(null)
+    const wrapper = await mountView()
+    try {
+      await getButtonByText(wrapper, 'More').trigger('click')
+      await getButtonByText(wrapper, enDashboard.keys.importToMagpie).trigger('click')
+      expect(showError).toHaveBeenCalledWith('keys.magpieImport.unsupportedGroup')
+      expect(showInfo).not.toHaveBeenCalled()
+      expect(open).not.toHaveBeenCalled()
+    } finally {
+      wrapper.unmount()
+      open.mockRestore()
+    }
   })
 
   // The user requests rotation and then cancels its confirmation. The test protects the

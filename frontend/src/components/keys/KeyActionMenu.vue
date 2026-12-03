@@ -40,6 +40,15 @@
             <Icon name="upload" size="sm" class="text-violet-500" :stroke-width="2" />
             {{ t('keys.importToCcSwitch') }}
           </button>
+          <button
+            type="button"
+            class="dropdown-item"
+            role="menuitem"
+            @click="emitAction('import-magpie')"
+          >
+            <Icon name="externalLink" size="sm" class="text-primary-500" :stroke-width="2" />
+            {{ t('keys.importToMagpie') }}
+          </button>
           <div class="my-1 border-t border-gray-100 dark:border-dark-700"></div>
           <button type="button" class="dropdown-item" role="menuitem" @click="emitAction('rotate')">
             <Icon name="refresh" size="sm" class="text-primary-500" :stroke-width="2" />
@@ -80,7 +89,7 @@ const props = defineProps<{
     top: number // Viewport top offset pixels.
     left: number // Viewport left offset pixels.
   } | null // Viewport coordinates in pixels.
-  allowImport: boolean // Optional client import availability.
+  allowImport: boolean // CC-Switch import availability.
 }>()
 
 // Action events carry the currently selected key back to its page owner; close releases the
@@ -89,7 +98,8 @@ const emit = defineEmits<{
   (event: 'close'): void // Dismiss the open menu.
   (event: 'use', apiKey: ApiKey): void // Open client configuration instructions.
   (event: 'import-tf', apiKey: ApiKey): void // Open TokenFlux CLI import.
-  (event: 'import', apiKey: ApiKey): void // Open alternate client import.
+  (event: 'import', apiKey: ApiKey): void // Open CC-Switch import.
+  (event: 'import-magpie', apiKey: ApiKey): void // Open Magpie desktop import.
   (event: 'rotate', apiKey: ApiKey): void // Request key secret rotation.
   (event: 'delete', apiKey: ApiKey): void // Request key deletion confirmation.
 }>()
@@ -101,11 +111,14 @@ const { t } = useI18n()
 // emitAction forwards the selected key through the chosen action and then requests menu
 // closure. Missing key data prevents both events, keeping actions tied to the record
 // currently supplied by the parent.
-const emitAction = (event: 'use' | 'import-tf' | 'import' | 'rotate' | 'delete') => {
+const emitAction = (
+  event: 'use' | 'import-tf' | 'import' | 'import-magpie' | 'rotate' | 'delete',
+) => {
   if (!props.apiKey) return
   if (event === 'use') emit('use', props.apiKey)
   else if (event === 'import-tf') emit('import-tf', props.apiKey)
   else if (event === 'import') emit('import', props.apiKey)
+  else if (event === 'import-magpie') emit('import-magpie', props.apiKey)
   else if (event === 'rotate') emit('rotate', props.apiKey)
   else emit('delete', props.apiKey)
   emit('close')

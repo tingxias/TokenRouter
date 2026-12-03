@@ -1434,6 +1434,7 @@
       @use="openUseKeyModal"
       @import-tf="openTfCliImportDialog"
       @import="importToCcswitch"
+      @import-magpie="importToMagpie"
       @rotate="confirmRotate"
       @delete="confirmDelete"
     />
@@ -1523,6 +1524,7 @@ import { groupForKeyConfig } from '@/utils/clientConfig'
 import KeyCcSwitchImportModal from './keys/KeyCcSwitchImportModal.vue'
 import KeyGroupSelectorDropdown from './keys/KeyGroupSelectorDropdown.vue'
 import KeyRotatedSecretModal from './keys/KeyRotatedSecretModal.vue'
+import { buildMagpieImportLink } from './keys/magpieImport'
 import {
   buildKeyGroupOptions,
   compositeGroupChipClass,
@@ -2549,7 +2551,7 @@ const toggleKeyStatus = async (key: ApiKey) => {
 
 // openKeyActionMenu positions the selected row menu in viewport coordinates for teleporting
 // outside clipped table cells. Repeated activation of the same row closes it, while menu
-// height includes the optional client-import action.
+// height accounts for the optional CC-Switch action.
 const openKeyActionMenu = (key: ApiKey, event: MouseEvent) => {
   if (actionMenuKey.value?.id === key.id) {
     closeKeyActionMenu()
@@ -2558,10 +2560,11 @@ const openKeyActionMenu = (key: ApiKey, event: MouseEvent) => {
   const target = event.currentTarget as HTMLElement | null
   if (!target) return
   const rect = target.getBoundingClientRect()
-  // The menu's fixed height includes optional import actions. Positioning can flip the complete panel upward while keeping its trailing edge aligned on narrow screens.
+  // Reserve room for the optional CC-Switch row so positioning can flip the
+  // complete menu upward near the viewport edge.
   const position = getFloatingPanelPosition(rect, window.innerWidth, window.innerHeight, {
     maxWidth: 192,
-    fixedHeight: publicSettings.value?.hide_ccs_import_button ? 178 : 218,
+    fixedHeight: publicSettings.value?.hide_ccs_import_button ? 214 : 254,
     viewportPadding: 8,
     gap: 4,
   })
@@ -3057,6 +3060,40 @@ const importToCcswitch = (row: ApiKey) => {
 // closeCcsClientSelect closes KeyCcSwitchImportModal and releases its pending key record.
 const closeCcsClientSelect = () => {
   pendingCcsRow.value = null
+}
+
+// importToMagpie hands the selected key to the registered desktop importer.
+// It requires loaded site settings and runs during the menu click so browsers
+// can allow the external app to open. Magpie confirms the import in its own window.
+const importToMagpie = (row: ApiKey) => {
+  const settings = publicSettings.value
+  if (!settings) {
+    appStore.showError(t('keys.magpieImport.settingsUnavailable'))
+    return
+  }
+
+  const group = groups.value.find(({ id }) => id === row.group_id) ?? row.group
+  const result = buildMagpieImportLink({
+    row,
+    group,
+    dashboardOrigin: window.location.origin,
+    baseUrl: settings.api_base_url,
+    siteName: settings.site_name,
+  })
+  if ('error' in result) {
+    appStore.showError(t(`keys.magpieImport.${result.error}`))
+    return
+  }
+
+  try {
+    window.open(result.url, '_self')
+  } catch {
+    // A blocked dispatch can throw, while normal browser returns do not confirm
+    // that the desktop app actually received the import.
+    appStore.showError(t('keys.magpieImport.openFailed'))
+    return
+  }
+  appStore.showInfo(t('keys.magpieImport.openHelp'), 6500)
 }
 
 // formatResetTime delegates reset countdown formatting to keysPresentation.

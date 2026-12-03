@@ -82,7 +82,7 @@ describe('KeyActionMenu', () => {
   // A selected key exposes setup, imports, rotation, and deletion in its overflow menu. The
   // test checks action payload identity, the accumulated close-event count after each selected
   // action, and distinct import icon colors.
-  it('将使用、tf/CCS 导入、轮换和删除收纳到更多菜单', async () => {
+  it('将使用、客户端导入、轮换和删除收纳到更多菜单', async () => {
     const wrapper = mount(KeyActionMenu, {
       props: {
         show: true,
@@ -95,10 +95,11 @@ describe('KeyActionMenu', () => {
 
     const menu = document.body.querySelector('[role="menu"]')
     expect(menu?.id).toBe('key-action-menu-7')
-    expect(menu?.querySelectorAll('[role="menuitem"]')).toHaveLength(5)
+    expect(menu?.querySelectorAll('[role="menuitem"]')).toHaveLength(6)
     expect(document.body.textContent).toContain('keys.useKey')
     expect(document.body.textContent).toContain('keys.importToTf')
     expect(document.body.textContent).toContain('keys.importToCcSwitch')
+    expect(document.body.textContent).toContain('keys.importToMagpie')
     expect(document.body.textContent).toContain('common.delete')
     expect(document.body.textContent).toContain('keys.rotateKey')
 
@@ -139,8 +140,8 @@ describe('KeyActionMenu', () => {
     wrapper.unmount()
   })
 
-  // The optional client-import setting is disabled for an open menu. The test checks that
-  // CCS import disappears while TokenFlux CLI import remains available to the user.
+  // The CC-Switch import setting is disabled for an open menu. The test checks that
+  // CCS import disappears while TokenFlux CLI and Magpie imports remain available.
   it('按设置隐藏 CCS 导入入口', () => {
     const wrapper = mount(KeyActionMenu, {
       props: {
@@ -154,6 +155,7 @@ describe('KeyActionMenu', () => {
 
     expect(document.body.textContent).not.toContain('keys.importToCcSwitch')
     expect(document.body.textContent).toContain('keys.importToTf')
+    expect(document.body.textContent).toContain('keys.importToMagpie')
     wrapper.unmount()
   })
 })

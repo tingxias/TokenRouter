@@ -73,6 +73,22 @@
 - Claude Code、Codex、Gemini、Grok、OpenCode 和 CC Switch 的导出按所选客户端协议与实际模型生成：存在 `model_protocols` 时按其过滤，目录为空时不虚构示例。
 - 导出遇到 Key 级映射（精确或最长末尾通配符）时按一跳目标整理模型和协议，复合 Key 示例加回绑定前缀；导出不会按品牌或模型名追加 `/antigravity` 等强制平台路径，`tf` CLI 回环协议保持原格式。
 
+<a id="magpie_key_import"></a>
+#### Magpie 桌面端导入
+
+在 API 密钥行的「更多」菜单中选择「导入到 Magpie」。浏览器把密钥和端点交给 Magpie 桌面端，由用户在应用内预览并确认保存。包含密钥的 `magpie://import` 地址仅在点击时生成。导入交互参考 [ranxi2001/sub2api](https://github.com/ranxi2001/sub2api/blob/1aa0ec09184bafadbe749630c30056fc42853252/frontend/src/utils/magpieImport.ts)，参数遵循 [Magpie 导入协议](https://github.com/yetone/magpie/blob/5cec8fcccced9a4035a7456ef36bd3a61d8906c2/internal/provider/importurl.go)。
+
+| 分组开放的协议 | Magpie 端点参数 | API 根地址后缀 |
+| --- | --- | --- |
+| OpenAI Chat Completions | `chat` | `/v1` |
+| OpenAI Responses | `responses` | `/v1` |
+| Anthropic Messages | `anthropic` | 根地址 |
+| Gemini GenerateContent | `gemini` | `/v1beta` |
+
+导入使用系统设置中的 API 端点，未设置时使用控制台地址。公网端点要求 HTTPS，本机和私有网络可使用 HTTP。仅导入绑定单个分组且开放表中至少一项协议的普通密钥。仅限 Claude Code 的分组与复合密钥无法导入。
+
+应用内显示名称取密钥名和站点名。供应商 ID 由控制台地址、API 根地址和密钥 ID 派生，改名或轮换密钥后重新导入会指向同一条配置。模型列表由 Magpie 向接入的端点查询。
+
 <a id="marketplace_visibility"></a>
 ## 市场可见性
 

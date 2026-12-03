@@ -115,6 +115,17 @@ export default {
     copyToClipboard: 'Copy to clipboard',
     copied: 'Copied!',
     importToCcSwitch: 'Import to CCS',
+    importToMagpie: 'Import to Magpie',
+    magpieImport: {
+      openHelp:
+        'Magpie is open. Review the provider and click “Add” to save it. If no window appeared, allow your browser to open Magpie.',
+      openFailed: 'Magpie could not be opened. Allow your browser to open the app and try again.',
+      settingsUnavailable: 'API endpoint settings are unavailable. Refresh the page and try again.',
+      unsupportedGroup:
+        'Use a single-group key with a protocol Magpie supports. Composite keys and Claude Code-only groups are not supported.',
+      invalidBase: 'The API endpoint is invalid. Public endpoints must use HTTPS.',
+      invalidKey: 'This key is empty or invalid and cannot be imported into Magpie.',
+    },
     importToTf: 'Import to TF CLI',
     tfImport: {
       title: 'Import to TF CLI',
