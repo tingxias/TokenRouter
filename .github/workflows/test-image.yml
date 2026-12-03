@@ -1,0 +1,121 @@
+name: TokenRouter Test Image (Aliyun)
+
+run-name: >-
+  TokenRouter test image ${{ inputs.image_tag || format('test-{0}', github.sha) }}
+
+# This workflow is deliberately manual. It is separate from release.yml so
+# branch pushes and ordinary version tags never publish a test image.
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Branch, tag, or commit to build"
+        required: false
+        type: string
+        default: main
+      image_tag:
+        description: "ACR tag. Leave empty to use test-<short commit>"
+        required: false
+        type: string
+        default: ""
+      platforms:
+        description: "Target Docker platforms"
+        required: false
+        type: string
+        default: linux/amd64
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tokenrouter-test-image-${{ inputs.ref || github.ref_name }}-${{ inputs.image_tag || 'auto' }}
+  cancel-in-progress: false
+
+env:
+  ACR_IMAGE: registry.cn-zhangjiakou.aliyuncs.com/lehuicheng/tokenrouter
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Resolve image metadata
+        id: metadata
+        env:
+          REQUESTED_IMAGE_TAG: ${{ inputs.image_tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          source_commit="$(git rev-parse HEAD)"
+          short_commit="$(git rev-parse --short=7 HEAD)"
+          app_version="$(tr -d '\r\n' < backend/cmd/server/VERSION)"
+          image_tag="${REQUESTED_IMAGE_TAG:-test-${short_commit}}"
+
+          if [[ ! "$image_tag" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ ]]; then
+            echo "Invalid image tag: $image_tag" >&2
+            exit 1
+          fi
+
+          {
+            echo "source_commit=$source_commit"
+            echo "short_commit=$short_commit"
+            echo "app_version=$app_version"
+            echo "image_tag=$image_tag"
+            echo "image_ref=$ACR_IMAGE:$image_tag"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Log in to Aliyun ACR
+        uses: docker/login-action@v4
+        with:
+          registry: registry.cn-zhangjiakou.aliyuncs.com
+          username: ${{ secrets.ALIYUN_REGISTRY_USER }}
+          password: ${{ secrets.ALIYUN_REGISTRY_PASSWORD }}
+
+      - name: Build and push test image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: ./Dockerfile
+          platforms: ${{ inputs.platforms || 'linux/amd64' }}
+          push: true
+          provenance: false
+          sbom: false
+          cache-from: type=gha,scope=tokenrouter-test-image
+          cache-to: type=gha,mode=max,scope=tokenrouter-test-image
+          build-args: |
+            GOPROXY=https://proxy.golang.org,direct
+            GOSUMDB=sum.golang.org
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ steps.metadata.outputs.source_commit }}
+            org.opencontainers.image.version=${{ steps.metadata.outputs.app_version }}
+          tags: ${{ steps.metadata.outputs.image_ref }}
+
+      - name: Verify image in ACR
+        env:
+          IMAGE_REF: ${{ steps.metadata.outputs.image_ref }}
+          SOURCE_COMMIT: ${{ steps.metadata.outputs.source_commit }}
+          APP_VERSION: ${{ steps.metadata.outputs.app_version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker buildx imagetools inspect "$IMAGE_REF"
+          {
+            echo "### Test image published"
+            echo
+            echo "- Image: \`$IMAGE_REF\`"
+            echo "- Source commit: \`$SOURCE_COMMIT\`"
+            echo "- Application version: \`$APP_VERSION\`"
+          } >> "$GITHUB_STEP_SUMMARY"
