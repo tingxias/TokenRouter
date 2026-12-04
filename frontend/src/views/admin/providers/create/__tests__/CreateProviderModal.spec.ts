@@ -252,8 +252,7 @@ describe('CreateProviderModal OpenAI provider options', () => {
     createOpenAICodexPATMock.mockReset().mockResolvedValue({})
   })
 
-  // A supplier can expose different protocols at one address. Picking each
-  // named key sends only its reference, leaving connection resolution to the server.
+  // A supplier can expose different protocols at one address. Picking a named key composes its provider name and sends only its reference.
   it.each([
     ['Claude', 21, 'anthropic', 'Anthropic Messages'],
     ['Codex', 22, 'openai', 'OpenAI Responses'],
@@ -287,6 +286,7 @@ describe('CreateProviderModal OpenAI provider options', () => {
       )
       await wrapper.get('#create-provider-supplier-key').setValue(String(keyId))
 
+      expect(wrapper.get('#create-provider-name').element.value).toBe(`Shared relay - ${name}`)
       expect(wrapper.find('#create-provider-api-key').exists()).toBe(false)
       expect(wrapper.find('#create-provider-base-url').exists()).toBe(false)
       expect(wrapper.text()).not.toContain('admin.providers.sections.credentials')
@@ -300,7 +300,7 @@ describe('CreateProviderModal OpenAI provider options', () => {
       expect(createProviderMock).toHaveBeenCalledOnce()
       expect(createProviderMock).toHaveBeenCalledWith(
         expect.objectContaining({
-          name,
+          name: `Shared relay - ${name}`,
           platform,
           type: 'apikey',
           supplier_key: { supplier_id: 1, key_id: keyId },
@@ -314,6 +314,38 @@ describe('CreateProviderModal OpenAI provider options', () => {
       wrapper.unmount()
     },
   )
+
+  // Selecting another key refreshes an automatic provider name. Editing the name keeps the custom value when later key selections occur.
+  it('updates generated provider names and preserves manual edits', async () => {
+    const wrapper = mountModal()
+    await wrapper.setProps({
+      supplierPresets: [
+        {
+          id: 1,
+          name: 'Shared relay',
+          base_url: 'https://supplier.example/v1',
+          keys: [
+            { id: 21, name: 'Claude', platform: 'anthropic', protocol: 'anthropic_messages' },
+            { id: 22, name: 'Codex', platform: 'openai', protocol: 'openai_responses' },
+          ],
+          created_at: '',
+          updated_at: '',
+        },
+      ],
+    })
+    await wrapper.get('#create-provider-supplier').setValue('1')
+    const supplierKey = wrapper.get('#create-provider-supplier-key')
+    const providerName = wrapper.get<HTMLInputElement>('#create-provider-name')
+    await supplierKey.setValue('21')
+    expect(providerName.element.value).toBe('Shared relay - Claude')
+    await supplierKey.setValue('22')
+    expect(providerName.element.value).toBe('Shared relay - Codex')
+
+    await providerName.setValue('Custom provider')
+    await supplierKey.setValue('21')
+    expect(providerName.element.value).toBe('Custom provider')
+    wrapper.unmount()
+  })
 
   // Changing suppliers clears the old key. An address without any saved keys
   // remains visible as a supplier, but cannot send the previous supplier's reference.
@@ -345,6 +377,7 @@ describe('CreateProviderModal OpenAI provider options', () => {
     await supplier.setValue('2')
 
     expect(wrapper.get('#create-provider-supplier-key').attributes()).toHaveProperty('disabled')
+    expect(wrapper.get<HTMLInputElement>('#create-provider-name').element.value).toBe('')
     expect(wrapper.find('[data-testid="create-provider-supplier-url"]').exists()).toBe(false)
     await wrapper.get('#create-provider-form').trigger('submit.prevent')
     expect(createProviderMock).not.toHaveBeenCalled()

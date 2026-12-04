@@ -2330,6 +2330,8 @@ interface ProviderKeyBatchRow {
 // selections carry IDs only, so the browser never retrieves saved secrets.
 const selectedSupplierPresetId = ref<number | null>(null)
 const selectedSupplierKeyId = ref<number | null>(null)
+// generatedSupplierProviderName tracks the automatic value so later key selections can preserve manual edits.
+const generatedSupplierProviderName = ref<string | null>(null)
 const apiKeyBatchEnabled = ref(false)
 const apiKeyBatchPaste = ref('')
 const apiKeyBatchPasteError = ref('')
@@ -2910,15 +2912,29 @@ function selectSupplierPreset(selectedId: string | number | boolean | null) {
   selectedSupplierPresetId.value = preset?.id ?? null
 }
 
-// selectSupplierKey applies the chosen key's platform and API Key category
-// without copying any connection fields into the manual draft. The default
-// provider name follows the selected key until the administrator edits it.
+// selectSupplierKey applies the chosen key's platform and API Key category while composing its default provider name.
+// Later selections update that name while it is blank or still automatic, and clearing an automatic selection clears it.
 function selectSupplierKey(selectedId: string | number | boolean | null) {
   const previousKey = selectedSupplierKey.value
   const key = supplierKeys.value.find((item) => item.id === Number(selectedId))
   const supplier = selectedSupplierPreset.value
-  if (!form.name.trim() || form.name === previousKey?.name) {
-    form.name = key?.name ?? ''
+  if (key && supplier) {
+    const generatedName = `${supplier.name} - ${key.name}`
+    if (
+      !generatedSupplierProviderName.value ||
+      !form.name.trim() ||
+      form.name === generatedSupplierProviderName.value
+    ) {
+      form.name = generatedName
+      generatedSupplierProviderName.value = generatedName
+    }
+  } else if (
+    previousKey &&
+    generatedSupplierProviderName.value &&
+    form.name === generatedSupplierProviderName.value
+  ) {
+    form.name = ''
+    generatedSupplierProviderName.value = null
   }
   selectedSupplierKeyId.value = key?.id ?? null
   if (!key || !supplier) return
@@ -3467,6 +3483,7 @@ const resetForm = () => {
   resetProviderFormDraft(draft, 'create', resetQuotaNotify)
   selectedSupplierPresetId.value = null
   selectedSupplierKeyId.value = null
+  generatedSupplierProviderName.value = null
   apiKeyBatchEnabled.value = false
   apiKeyBatchPaste.value = ''
   apiKeyBatchPasteError.value = ''
