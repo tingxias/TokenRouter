@@ -1,9 +1,7 @@
-<!-- ProviderSupplierPresetsView.vue renders the standalone administrator supplier maintenance page. -->
+<!-- ProviderSupplierPresetsView.vue renders the administrator supplier table and its dialogs. -->
 <template>
   <AppLayout>
-    <section class="card w-full max-w-5xl p-4 md:p-6">
-      <ProviderSupplierPresetsPanel />
-    </section>
+    <ProviderSupplierPresetsPanel layout="table" />
   </AppLayout>
 </template>
 

@@ -89,19 +89,6 @@
           @update:model-value="selectPlatform(row, $event)"
         />
       </div>
-      <div>
-        <label :for="`supplier-key-protocol-${row.id}`" class="input-label">{{
-          t('admin.providers.supplierPresets.protocol')
-        }}</label>
-        <Select
-          :id="`supplier-key-protocol-${row.id}`"
-          v-model="row.protocol"
-          :options="protocolOptions(row.platform)"
-          :disabled="!row.platform || !protocolCatalog"
-          :aria-label="t('admin.providers.supplierPresets.protocol')"
-          :placeholder="t('admin.providers.supplierPresets.chooseProtocol')"
-        />
-      </div>
       <button
         v-if="!savedKey && rows.length > 1"
         type="button"
@@ -151,7 +138,6 @@ import {
   protocolCatalog,
   protocolCatalogError,
   protocolCatalogLoading,
-  protocolName,
 } from '@/api/admin/protocolCapabilities'
 import type {
   ProviderPlatform,
@@ -165,16 +151,17 @@ import { platformLabel } from '@/utils/platformColors'
 import { parseProviderKeyBatch } from '@/utils/providerKeyBatch'
 
 // SupplierKeyEditor.vue manages write-only API Key drafts under one supplier.
-// Every row selects its own platform and protocol. Saving a new batch submits
-// the rows together, while editing one key can omit the replacement secret.
+// Each row selects a platform, whose first native API Key protocol is stored
+// automatically. Existing keys retain their stored protocol when their platform
+// is unchanged, while a replacement secret remains optional during an edit.
 
-// SupplierKeyDraft keeps a named key and its selected protocol in one row.
+// SupplierKeyDraft keeps the visible key metadata and backend protocol in one row.
 interface SupplierKeyDraft {
   id: number // Stable row identity.
   name: string // Editable key name.
   apiKey: string // Unsaved secret text.
   platform: ProviderPlatform | null // Selected platform adapter.
-  protocol: ProtocolID | null // Selected native protocol.
+  protocol: ProtocolID | null // Defaulted native protocol submitted with the platform.
 }
 
 const props = defineProps<{
@@ -224,22 +211,12 @@ function makeRow(saved?: ProviderSupplierKey): SupplierKeyDraft {
   }
 }
 
-// protocolOptions labels the native API Key protocols available to this platform.
-function protocolOptions(platform: ProviderPlatform | null) {
-  return nativeProtocolOptions(platform ?? '', 'apikey').map((protocol) => ({
-    value: protocol,
-    label: protocolName(protocol),
-  }))
-}
-
-// selectPlatform replaces the row's protocol selection with the sole choice
-// when there is one. Platforms with multiple protocols require an explicit choice.
+// selectPlatform chooses the first native API Key protocol after a platform change.
 function selectPlatform(row: SupplierKeyDraft, value: unknown) {
   const platform = platformOptions.value.find((option) => option.value === value)?.value
   if (!platform || platform === row.platform) return
   row.platform = platform
-  const options = nativeProtocolOptions(platform, 'apikey')
-  row.protocol = options.length === 1 ? options[0]! : null
+  row.protocol = nativeProtocolOptions(platform, 'apikey')[0] ?? null
 }
 
 // loadProtocols retries the shared catalog. Its error signal remains visible
