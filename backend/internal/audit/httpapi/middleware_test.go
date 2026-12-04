@@ -137,6 +137,8 @@ func TestDeriveAuditAction(t *testing.T) {
 	}{
 		{"PUT", "/api/v1/admin/providers/:id", "admin.providers.update"},
 		{"POST", "/api/v1/admin/providers", "admin.providers.create"},
+		{"POST", "/api/v1/admin/provider-suppliers/:id/keys", "admin.provider_suppliers.keys.create"},
+		{"PUT", "/api/v1/admin/provider-suppliers/:id/keys/:key_id", "admin.provider_suppliers.keys.update"},
 		{"DELETE", "/api/v1/admin/backups/:id", "admin.backups.delete"},
 		{"GET", "/api/v1/admin/users/:id/api-keys", "admin.users.api_keys.read"},
 		{"POST", "/api/v1/admin/redeem-codes/batch", "admin.redeem_codes.batch.create"},
@@ -243,9 +245,9 @@ func TestOllamaCloudUsageSessionRouteOmitsAuditBody(t *testing.T) {
 }
 
 // TestCredentialPayloadRoutesOmitAuditBody checks endpoints carrying opaque authentication
-// payloads. WebAuthn assertions and encoded MCP imports require whole-body omission,
-// because nested JSON-key redaction cannot inspect encoded values or identify
-// secret configuration fields whose names are chosen by individual plugins.
+// payloads. Whole-body omission protects supplier keys, WebAuthn assertions,
+// and encoded imports. Nested redaction alone cannot inspect encoded values or
+// identify arbitrary fields chosen by plugins.
 func TestCredentialPayloadRoutesOmitAuditBody(t *testing.T) {
 	for _, route := range []string{
 		"POST /api/v1/auth/passkey/login/finish",
@@ -253,6 +255,8 @@ func TestCredentialPayloadRoutesOmitAuditBody(t *testing.T) {
 		"POST /api/v1/admin/mcp/files",
 		"PUT /api/v1/admin/plugins/:id/config",
 		"POST /api/v1/admin/plugins/uploads",
+		"POST /api/v1/admin/provider-suppliers/:id/keys",
+		"PUT /api/v1/admin/provider-suppliers/:id/keys/:key_id",
 	} {
 		require.Contains(t, auditBodyOmittedRoutes, route)
 	}

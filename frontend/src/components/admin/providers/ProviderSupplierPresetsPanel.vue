@@ -1,10 +1,9 @@
-<!-- ProviderSupplierPresetsPanel.vue provides the shared supplier maintenance form and list. -->
 <template>
   <div class="space-y-5">
     <form
-      :inert="saving || deleting"
-      class="grid gap-3 rounded-control border border-gray-200 p-4 dark:border-dark-600 md:grid-cols-[1fr_1fr_2fr_auto]"
-      @submit.prevent="save"
+      :inert="busy || !!keyEditor || !!pendingDelete"
+      class="grid gap-3 rounded-control border border-gray-200 p-4 dark:border-dark-600 md:grid-cols-[1fr_2fr_auto]"
+      @submit.prevent="saveSupplier"
     >
       <div>
         <label for="supplier-preset-name" class="input-label">{{
@@ -19,12 +18,6 @@
         />
       </div>
       <div>
-        <label for="supplier-preset-platform" class="input-label">{{
-          t('admin.providers.supplierPresets.platform')
-        }}</label>
-        <Select id="supplier-preset-platform" v-model="form.platform" :options="platformOptions" />
-      </div>
-      <div>
         <label for="supplier-preset-base-url" class="input-label">{{
           t('admin.providers.supplierPresets.baseUrl')
         }}</label>
@@ -37,10 +30,17 @@
         />
       </div>
       <div class="flex items-end gap-2">
-        <button type="submit" class="btn btn-primary" :disabled="saving">
-          {{ editingId ? t('common.save') : t('common.add') }}
+        <button type="submit" class="btn btn-primary" :disabled="busy || loading || loadFailed">
+          {{
+            editingSupplierId ? t('common.save') : t('admin.providers.supplierPresets.addSupplier')
+          }}
         </button>
-        <button v-if="editingId" type="button" class="btn btn-secondary" @click="resetForm">
+        <button
+          v-if="editingSupplierId"
+          type="button"
+          class="btn btn-secondary"
+          @click="resetSupplierForm"
+        >
           {{ t('common.cancel') }}
         </button>
       </div>
@@ -51,45 +51,119 @@
     <div v-if="loading" class="py-8 text-center text-sm text-gray-500">
       {{ t('common.loading') }}
     </div>
+    <div v-else-if="loadFailed" class="flex justify-center py-4">
+      <button type="button" class="btn btn-secondary" @click="load">{{ t('common.retry') }}</button>
+    </div>
     <div v-else-if="presets.length === 0" class="py-8 text-center text-sm text-gray-500">
       {{ t('admin.providers.supplierPresets.empty') }}
     </div>
-    <div v-else class="divide-y divide-gray-100 dark:divide-dark-700">
-      <div
+    <div v-else class="space-y-4">
+      <section
         v-for="preset in presets"
         :key="preset.id"
-        class="flex flex-wrap items-center gap-3 py-3"
+        :aria-labelledby="`supplier-heading-${preset.id}`"
+        :data-supplier-id="preset.id"
+        class="space-y-3 rounded-control border border-gray-200 p-4 dark:border-dark-600"
       >
-        <div class="min-w-0 flex-1">
-          <div class="font-medium text-gray-900 dark:text-gray-100">{{ preset.name }}</div>
-          <div class="truncate font-mono text-xs text-gray-500">
-            {{ platformLabel(preset.platform) }} · {{ preset.base_url }}
+        <div class="flex flex-wrap items-start justify-between gap-3">
+          <div class="min-w-0 space-y-1">
+            <h2 :id="`supplier-heading-${preset.id}`" class="break-words font-medium">
+              {{ preset.name }}
+            </h2>
+            <p class="break-all font-mono text-xs text-gray-500">{{ preset.base_url }}</p>
+          </div>
+          <div class="flex flex-wrap gap-2">
+            <button
+              type="button"
+              class="btn btn-secondary btn-sm"
+              :disabled="actionsLocked"
+              @click="editSupplier(preset)"
+            >
+              {{ t('common.edit') }}
+            </button>
+            <button
+              type="button"
+              class="btn btn-secondary btn-sm text-red-600"
+              :disabled="actionsLocked"
+              @click="pendingDelete = { supplier: preset }"
+            >
+              {{ t('common.delete') }}
+            </button>
+            <button
+              type="button"
+              class="btn btn-primary btn-sm"
+              :disabled="actionsLocked"
+              @click="keyEditor = { supplierId: preset.id }"
+            >
+              {{ t('admin.providers.supplierPresets.addKey') }}
+            </button>
           </div>
         </div>
-        <button
-          type="button"
-          class="btn btn-secondary"
-          :disabled="saving || deleting"
-          @click="edit(preset)"
-        >
-          {{ t('common.edit') }}
-        </button>
-        <button
-          type="button"
-          class="btn btn-secondary text-red-600"
-          :disabled="saving || deleting"
-          @click="pendingDelete = preset"
-        >
-          {{ t('common.delete') }}
-        </button>
-      </div>
+
+        <ul v-if="preset.keys?.length" class="divide-y divide-gray-100 dark:divide-dark-700">
+          <li
+            v-for="key in preset.keys"
+            :key="key.id"
+            class="flex flex-wrap items-center gap-3 py-2"
+          >
+            <div class="min-w-0 flex-1 break-words">
+              <p class="text-sm font-medium">{{ key.name }}</p>
+              <p class="text-xs text-gray-500"
+                >{{ platformLabel(key.platform) }} · {{ protocolName(key.protocol) }}</p
+              >
+            </div>
+            <button
+              type="button"
+              class="btn btn-secondary btn-sm"
+              :aria-label="t('admin.providers.supplierPresets.editNamedKey', { name: key.name })"
+              :disabled="actionsLocked"
+              @click="keyEditor = { supplierId: preset.id, key }"
+            >
+              {{ t('common.edit') }}
+            </button>
+            <button
+              type="button"
+              class="btn btn-secondary btn-sm text-red-600"
+              :aria-label="t('admin.providers.supplierPresets.deleteNamedKey', { name: key.name })"
+              :disabled="actionsLocked"
+              @click="pendingDelete = { supplier: preset, key }"
+            >
+              {{ t('common.delete') }}
+            </button>
+          </li>
+        </ul>
+        <p v-else-if="keyEditor?.supplierId !== preset.id" class="input-hint">
+          {{ t('admin.providers.supplierPresets.addKeyBeforeUse') }}
+        </p>
+
+        <SupplierKeyEditor
+          v-if="keyEditor?.supplierId === preset.id"
+          :supplier-id="preset.id"
+          :saved-key="keyEditor.key"
+          @saved="applySavedKeys(preset, $event)"
+          @cancel="keyEditor = null"
+        />
+      </section>
     </div>
   </div>
 
   <ConfirmDialog
     :show="pendingDelete !== null"
-    :title="t('admin.providers.supplierPresets.deleteTitle')"
-    :message="t('admin.providers.supplierPresets.deleteConfirm', { name: pendingDelete?.name })"
+    :title="
+      t(
+        pendingDelete?.key
+          ? 'admin.providers.supplierPresets.deleteKeyTitle'
+          : 'admin.providers.supplierPresets.deleteTitle',
+      )
+    "
+    :message="
+      t(
+        pendingDelete?.key
+          ? 'admin.providers.supplierPresets.deleteKeyConfirm'
+          : 'admin.providers.supplierPresets.deleteConfirm',
+        { name: pendingDelete?.key?.name ?? pendingDelete?.supplier.name },
+      )
+    "
     :confirm-text="t('common.delete')"
     :cancel-text="t('common.cancel')"
     :danger="true"
@@ -104,72 +178,73 @@
 import { computed, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { adminAPI } from '@/api/admin'
+import { loadProtocolCatalog, protocolName } from '@/api/admin/protocolCapabilities'
 import type {
-  ProviderPlatform,
+  ProviderSupplierKey,
   ProviderSupplierPreset,
   ProviderSupplierPresetInput,
 } from '@/api/admin/providers.types'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
-import Select from '@/components/common/Select.vue'
 import { Z_INDEX } from '@/constants/overlay'
 import { extractApiErrorMessage } from '@/utils/apiError'
 import { platformLabel } from '@/utils/platformColors'
 import { useAppStore } from '@/stores/app'
+import SupplierKeyEditor from './SupplierKeyEditor.vue'
 
-// ProviderSupplierPresetsPanel manages reusable public provider connection details.
-// API Keys stay on provider records and never enter supplier preset payloads.
+// ProviderSupplierPresetsPanel.vue manages supplier names and shared endpoints
+// alongside the named keys available for provider creation. The panel handles
+// key metadata, while the nested editor owns unsaved key text and emits the
+// stored display metadata after its request succeeds.
 
+// Props allows a modal consumer to load only while visible.
 interface Props {
-  // Modal consumers pass visibility so the panel loads only when opened. Standalone pages
-  // use the default true value and load as soon as the panel mounts.
+  // A standalone supplier page loads at mount through the default true value.
   visible?: boolean
 }
 
-const props = withDefaults(defineProps<Props>(), {
-  visible: true,
-})
+// SupplierKeyEditorTarget identifies the supplier and optional key being edited.
+interface SupplierKeyEditorTarget {
+  supplierId: number // Owning supplier ID.
+  key?: ProviderSupplierKey // Existing key when editing.
+}
 
+// SupplierDeleteTarget keeps the confirmation scoped to its displayed supplier.
+interface SupplierDeleteTarget {
+  supplier: ProviderSupplierPreset // Owning supplier metadata.
+  key?: ProviderSupplierKey // Selected key if present.
+}
+
+const props = withDefaults(defineProps<Props>(), { visible: true })
 const emit = defineEmits<{
-  changed: []
+  changed: [] // Signal to refresh provider creation choices.
 }>()
 
+// Panel state retains saved metadata and the active supplier or key target.
+// One open key editor locks competing mutations until it succeeds or closes.
 const { t } = useI18n()
 const appStore = useAppStore()
 const presets = ref<ProviderSupplierPreset[]>([])
 const loading = ref(false)
-const saving = ref(false)
+const loadFailed = ref(false)
+const savingSupplier = ref(false)
 const deleting = ref(false)
-const editingId = ref<number | null>(null)
-const pendingDelete = ref<ProviderSupplierPreset | null>(null)
-const form = reactive<ProviderSupplierPresetInput>({
-  name: '',
-  platform: 'openai',
-  base_url: '',
-})
+const editingSupplierId = ref<number | null>(null)
+const keyEditor = ref<SupplierKeyEditorTarget | null>(null)
+const pendingDelete = ref<SupplierDeleteTarget | null>(null)
+const form = reactive<ProviderSupplierPresetInput>({ name: '', base_url: '' })
+const busy = computed(() => savingSupplier.value || deleting.value)
+const actionsLocked = computed(() => busy.value || !!keyEditor.value || !!pendingDelete.value)
 
-// platformOptions limits saved suppliers to platforms with API Key support.
-const platformOptions = computed(() =>
-  (
-    [
-      'anthropic',
-      'openai',
-      'gemini',
-      'grok',
-      'kimi',
-      'zhipu',
-      'deepseek',
-      'jev',
-      'opencode',
-    ] as ProviderPlatform[]
-  ).map((platform) => ({ value: platform, label: platformLabel(platform) })),
-)
-
-// load refreshes the supplier list for the current page or dialog.
+// load refreshes suppliers without retrieving saved secret values. A failed
+// load keeps the error state visible so an administrator can retry the request.
 const load = async () => {
+  if (loading.value) return
   loading.value = true
+  loadFailed.value = false
   try {
     presets.value = await adminAPI.providers.listSupplierPresets()
   } catch (error) {
+    loadFailed.value = true
     appStore.showError(
       extractApiErrorMessage(error, t('admin.providers.supplierPresets.loadFailed')),
     )
@@ -178,59 +253,76 @@ const load = async () => {
   }
 }
 
-// resetForm returns the editor to a new supplier draft.
-const resetForm = () => {
-  editingId.value = null
+// resetSupplierForm returns the shared fields to a new supplier draft.
+const resetSupplierForm = () => {
+  editingSupplierId.value = null
   form.name = ''
-  form.platform = 'openai'
   form.base_url = ''
 }
 
-// edit copies public supplier fields into the editor.
-const edit = (preset: ProviderSupplierPreset) => {
-  editingId.value = preset.id
+// editSupplier copies name and address into the shared supplier form.
+const editSupplier = (preset: ProviderSupplierPreset) => {
+  editingSupplierId.value = preset.id
   form.name = preset.name
-  form.platform = preset.platform
   form.base_url = preset.base_url
 }
 
-// save creates or updates a supplier, then refreshes the visible list.
-const save = async () => {
-  if (saving.value || deleting.value) return
-  saving.value = true
+// saveSupplier replaces the supplier metadata with the server response. A new
+// supplier opens its key editor directly, and a failed request retains both
+// fields so the administrator can correct them or retry.
+const saveSupplier = async () => {
+  if (actionsLocked.value || loading.value || loadFailed.value) return
+  savingSupplier.value = true
+  const existingId = editingSupplierId.value
+  const payload = { name: form.name.trim(), base_url: form.base_url.trim() }
   try {
-    const payload = {
-      name: form.name.trim(),
-      platform: form.platform,
-      base_url: form.base_url.trim(),
-    }
-    if (editingId.value) {
-      await adminAPI.providers.updateSupplierPreset(editingId.value, payload)
-    } else {
-      await adminAPI.providers.createSupplierPreset(payload)
-    }
-    resetForm()
-    await load()
+    const saved = existingId
+      ? await adminAPI.providers.updateSupplierPreset(existingId, payload)
+      : await adminAPI.providers.createSupplierPreset(payload)
+    const index = presets.value.findIndex((preset) => preset.id === saved.id)
+    if (index < 0) presets.value.unshift(saved)
+    else presets.value[index] = saved
+    if (!existingId) keyEditor.value = { supplierId: saved.id }
+    resetSupplierForm()
     emit('changed')
   } catch (error) {
     appStore.showError(
       extractApiErrorMessage(error, t('admin.providers.supplierPresets.saveFailed')),
     )
   } finally {
-    saving.value = false
+    savingSupplier.value = false
   }
 }
 
-// remove deletes the confirmed supplier and refreshes provider form choices.
+// applySavedKeys merges write metadata by ID. Additions and renames appear
+// together in display order, and the successful editor closes with its draft.
+const applySavedKeys = (supplier: ProviderSupplierPreset, keys: ProviderSupplierKey[]) => {
+  const byId = new Map((supplier.keys ?? []).map((key) => [key.id, key]))
+  for (const key of keys) byId.set(key.id, key)
+  supplier.keys = Array.from(byId.values()).sort((left, right) =>
+    left.name.localeCompare(right.name),
+  )
+  keyEditor.value = null
+  emit('changed')
+}
+
+// remove applies the confirmed scope after the server acknowledges deletion.
+// A failed request keeps the confirmation open, with the list left available.
 const remove = async () => {
-  if (!pendingDelete.value || saving.value || deleting.value) return
+  const target = pendingDelete.value
+  if (!target || busy.value) return
   deleting.value = true
+  const { supplier, key } = target
   try {
-    const deletedId = pendingDelete.value.id
-    await adminAPI.providers.deleteSupplierPreset(deletedId)
+    if (key) {
+      await adminAPI.providers.deleteSupplierKey(supplier.id, key.id)
+      supplier.keys = supplier.keys.filter((item) => item.id !== key.id)
+    } else {
+      await adminAPI.providers.deleteSupplierPreset(supplier.id)
+      presets.value = presets.value.filter((item) => item.id !== supplier.id)
+      if (editingSupplierId.value === supplier.id) resetSupplierForm()
+    }
     pendingDelete.value = null
-    if (editingId.value === deletedId) resetForm()
-    await load()
     emit('changed')
   } catch (error) {
     appStore.showError(
@@ -244,9 +336,14 @@ const remove = async () => {
 watch(
   () => props.visible,
   (visible) => {
-    if (visible) void load()
-    else {
-      resetForm()
+    if (visible) {
+      void load()
+      // The shared loader records failure for retry in the key editor. The
+      // supplier list can still display the stored protocol IDs as labels.
+      void loadProtocolCatalog().catch(() => {})
+    } else {
+      resetSupplierForm()
+      keyEditor.value = null
       pendingDelete.value = null
     }
   },

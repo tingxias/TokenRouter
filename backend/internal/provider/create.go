@@ -9,10 +9,11 @@ import (
 
 // create.go validates and persists new providers, binds their groups, and
 // registers OAuth privacy setup.
-// Provider creation validates configuration before saving a record. API Key
-// creation uses the group-aware store when configured so a membership failure
-// leaves no provider to duplicate on retry. Other paths bind groups through
-// the administrative repository after it assigns a provider ID.
+// Provider creation resolves saved supplier keys before validating configuration
+// and saving a record. API Key creation uses the group-aware store when
+// configured so a membership failure leaves no provider to duplicate on retry.
+// Other paths bind groups through the administrative repository after it
+// assigns a provider ID.
 //
 // OpenAI and Antigravity OAuth creation also registers privacy work through the
 // application's background task tracker. That task receives a record copy so
@@ -23,14 +24,22 @@ import (
 
 // CreateProvider validates and saves provider configuration, then binds its
 // requested groups. Callers supply a nonnil input. Extra begins with a shallow
-// copy, while credential normalization can modify or replace input.Credentials
-// before storage is called.
+// copy, while manual credential normalization can modify or replace
+// input.Credentials before storage is called. A saved supplier key supplies
+// its own connection settings in a copy of the input before normalization.
 //
 // The configured group-aware store saves an API Key record and its memberships
 // together. The repository fallback saves the record before binding groups.
 // Successful OpenAI or Antigravity OAuth creation submits a copied record to
 // the background callback after persistence.
 func (s *Admin) CreateProvider(ctx context.Context, input *CreateProviderInput) (*Record, error) {
+	if input.SupplierKey != nil {
+		resolved, err := s.options.SupplierKeys.withSupplierKey(ctx, input)
+		if err != nil {
+			return nil, err
+		}
+		input = resolved
+	}
 	providerExtra := maps.Clone(input.Extra)
 	DiscardDeprecatedProviderExtra(providerExtra)
 	if err := NormalizeUpstreamUsageExtra(providerExtra); err != nil {

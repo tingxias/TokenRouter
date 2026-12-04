@@ -138,6 +138,9 @@ type (
 		Proxies     PrivacyProxyReader
 		Creation    CreationOptions       // creation clock and fingerprint dependencies
 		Credentials CreateCredentialHooks // platform credential preparation hooks
+		// SupplierKeys resolves saved key references during creation. Nil leaves
+		// manual credentials available and rejects creation using a reference.
+		SupplierKeys *SupplierPresetService
 		// Background registers postcreation privacy work with the application. OpenAI
 		// and Antigravity OAuth creation require it; Admin ignores the returned
 		// admission boolean.

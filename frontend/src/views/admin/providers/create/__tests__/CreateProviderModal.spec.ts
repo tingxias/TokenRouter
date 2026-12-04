@@ -4,6 +4,7 @@ import { defineComponent } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import CreateProviderModal from '../CreateProviderModal.vue'
+import ModelRestrictionFields from '@/components/provider/form/ModelRestrictionFields.vue'
 
 // CreateProviderModal.spec.ts exercises provider draft selection, validation,
 // and creation payloads through rendered controls. Shared field stubs expose
@@ -251,77 +252,102 @@ describe('CreateProviderModal OpenAI provider options', () => {
     createOpenAICodexPATMock.mockReset().mockResolvedValue({})
   })
 
-  // Selecting a Grok supplier directly from the default OAuth draft must
-  // survive the Grok platform watcher and create an API Key provider.
-  it('fills the platform, API Key type, and base URL from a saved supplier', async () => {
+  // A supplier can expose different protocols at one address. Picking each
+  // named key sends only its reference, leaving connection resolution to the server.
+  it.each([
+    ['Claude', 21, 'anthropic', 'Anthropic Messages'],
+    ['Codex', 22, 'openai', 'OpenAI Responses'],
+    ['Grok', 23, 'grok', 'Chat Completions'],
+  ])(
+    'creates an API Key provider from the named %s credential',
+    async (name, keyId, platform, protocol) => {
+      const wrapper = mountModal()
+      await wrapper.setProps({
+        supplierPresets: [
+          {
+            id: 1,
+            name: 'Shared relay',
+            base_url: 'https://supplier.example/v1',
+            keys: [
+              { id: 21, name: 'Claude', platform: 'anthropic', protocol: 'anthropic_messages' },
+              { id: 22, name: 'Codex', platform: 'openai', protocol: 'openai_responses' },
+              { id: 23, name: 'Grok', platform: 'grok', protocol: 'openai_chat_completions' },
+            ],
+            created_at: '',
+            updated_at: '',
+          },
+        ],
+      })
+      await selectButtonByText(wrapper, 'admin.providers.claudeConsole')
+      await wrapper.get('#create-provider-api-key').setValue('previous-manual-input')
+      await wrapper.get('#create-provider-supplier').setValue('1')
+      expect(wrapper.get('#create-provider-supplier-key').text()).toContain(`${name} · ${protocol}`)
+      expect(wrapper.get('button[form="create-provider-form"]').attributes()).toHaveProperty(
+        'disabled',
+      )
+      await wrapper.get('#create-provider-supplier-key').setValue(String(keyId))
+
+      expect(wrapper.find('#create-provider-api-key').exists()).toBe(false)
+      expect(wrapper.find('#create-provider-base-url').exists()).toBe(false)
+      expect(wrapper.text()).not.toContain('admin.providers.sections.credentials')
+      expect(wrapper.get('[data-testid="create-provider-supplier-url"]').text()).toBe(
+        'https://supplier.example/v1',
+      )
+      expect(wrapper.getComponent(ModelRestrictionFields).props('syncCredentials')).toBeUndefined()
+      await wrapper.get('#create-provider-form').trigger('submit.prevent')
+      await flushPromises()
+
+      expect(createProviderMock).toHaveBeenCalledOnce()
+      expect(createProviderMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          name,
+          platform,
+          type: 'apikey',
+          supplier_key: { supplier_id: 1, key_id: keyId },
+        }),
+      )
+      const { credentials } = createProviderMock.mock.calls[0]![0]
+      expect(credentials).not.toHaveProperty('api_key')
+      expect(credentials).not.toHaveProperty('base_url')
+      expect(credentials).not.toHaveProperty('api_base_urls')
+      expect(credentials).not.toHaveProperty('upstream_protocols')
+      wrapper.unmount()
+    },
+  )
+
+  // Changing suppliers clears the old key. An address without any saved keys
+  // remains visible as a supplier, but cannot send the previous supplier's reference.
+  it('requires a new key after switching suppliers', async () => {
     const wrapper = mountModal()
     await wrapper.setProps({
       supplierPresets: [
         {
           id: 1,
-          name: 'Grok supplier',
-          platform: 'grok',
+          name: 'Relay',
           base_url: 'https://supplier.example/v1',
+          keys: [{ id: 21, name: 'Claude', platform: 'anthropic', protocol: 'anthropic_messages' }],
           created_at: '',
           updated_at: '',
         },
-      ],
-    })
-    await wrapper.get('#create-provider-supplier').setValue('1')
-    await flushPromises()
-    await wrapper.get('#create-provider-name').setValue('Grok account')
-    await wrapper.get('#create-provider-api-key').setValue('test-key')
-    await wrapper.get('#create-provider-form').trigger('submit.prevent')
-    await flushPromises()
-
-    expect(createProviderMock).toHaveBeenCalledWith(
-      expect.objectContaining({
-        name: 'Grok account',
-        platform: 'grok',
-        type: 'apikey',
-        credentials: expect.objectContaining({
-          base_url: 'https://supplier.example/v1',
-          api_key: 'test-key',
-        }),
-      }),
-    )
-    wrapper.unmount()
-  })
-
-  // A DeepSeek relay URL covers Chat by default. Other native protocols
-  // remain disabled until the operator configures them.
-  it('uses the saved DeepSeek address without enabling official endpoint defaults', async () => {
-    const wrapper = mountModal()
-    const endpoint = 'https://supplier.example/deepseek/v1'
-    await wrapper.setProps({
-      supplierPresets: [
         {
           id: 2,
-          name: 'DeepSeek relay',
-          platform: 'deepseek',
-          base_url: endpoint,
+          name: 'Address only',
+          base_url: 'https://empty.example/v1',
+          keys: [],
           created_at: '',
           updated_at: '',
         },
       ],
     })
-    await wrapper.get('#create-provider-supplier').setValue('2')
-    await flushPromises()
-    await wrapper.get('#create-provider-name').setValue('DeepSeek account')
-    await wrapper.get('#create-provider-api-key').setValue('test-key')
-    await wrapper.get('#create-provider-form').trigger('submit.prevent')
-    await flushPromises()
+    const supplier = wrapper.get('#create-provider-supplier')
+    await supplier.setValue('1')
+    await wrapper.get('#create-provider-supplier-key').setValue('21')
+    await supplier.setValue('2')
 
-    expect(createProviderMock).toHaveBeenCalledWith(
-      expect.objectContaining({
-        platform: 'deepseek',
-        credentials: expect.objectContaining({
-          base_url: endpoint,
-          api_base_urls: { chat_completions: endpoint },
-          upstream_protocols: ['openai_chat_completions'],
-        }),
-      }),
-    )
+    expect(wrapper.get('#create-provider-supplier-key').attributes()).toHaveProperty('disabled')
+    expect(wrapper.find('[data-testid="create-provider-supplier-url"]').exists()).toBe(false)
+    await wrapper.get('#create-provider-form').trigger('submit.prevent')
+    expect(createProviderMock).not.toHaveBeenCalled()
     wrapper.unmount()
   })
 

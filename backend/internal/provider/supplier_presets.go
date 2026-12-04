@@ -7,77 +7,82 @@ import (
 	"net/url"
 	"strings"
 	"time"
-
-	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 )
 
-// supplier_presets.go defines persistent public connection presets for API Key
-// providers. Presets contain no credentials, and every provider created from a
-// preset remains an independent scheduling and billing record. The service
-// validates the selected platform and endpoint on every write so stored rows
-// remain ordinary untrusted input when they are later applied to provider
-// credentials.
+// supplier_presets.go maintains the shared names and endpoints for supplier
+// keys. A supplier's connection address is public metadata in the admin API.
+// Its named credentials each select their own platform adapter and protocol,
+// and the address is checked against the operator URL policy on each save.
 //
 // @project-doc docs/interfaces/http_api.md#provider_supplier_presets
 
 var (
-	// ErrSupplierPresetInvalid identifies invalid names, platforms, and endpoint
-	// URLs before persistence.
-	ErrSupplierPresetInvalid = errors.New("invalid provider supplier preset")
-	// ErrSupplierPresetNotFound identifies update and delete requests for absent
-	// supplier presets.
-	ErrSupplierPresetNotFound = errors.New("provider supplier preset not found")
-	// ErrSupplierPresetConflict identifies a supplier name already in use.
-	ErrSupplierPresetConflict = errors.New("provider supplier preset name already exists")
+	// Supplier preset errors distinguish invalid metadata, an absent supplier,
+	// and case-insensitive name conflicts for administrator CRUD responses.
+	ErrSupplierPresetInvalid  = errors.New("invalid provider supplier preset")
+	ErrSupplierPresetNotFound = errors.New("provider supplier preset not found")           // absent supplier identity
+	ErrSupplierPresetConflict = errors.New("provider supplier preset name already exists") // conflicting supplier name
 )
 
-// SupplierPreset stores public connection metadata used to initialize provider
-// creation forms.
+// SupplierPreset describes one shared address and its selectable key metadata.
 type SupplierPreset struct {
-	ID        int64     `json:"id"`         // Persistent supplier preset identifier.
-	Name      string    `json:"name"`       // Administrator-visible supplier name.
-	Platform  string    `json:"platform"`   // API Key provider platform.
-	BaseURL   string    `json:"base_url"`   // Validated upstream API root.
-	CreatedAt time.Time `json:"created_at"` // Creation timestamp.
-	UpdatedAt time.Time `json:"updated_at"` // Latest update timestamp.
+	ID        int64         `json:"id"`         // Persistent supplier preset identifier.
+	Name      string        `json:"name"`       // Administrator-visible supplier name.
+	BaseURL   string        `json:"base_url"`   // Validated upstream API root.
+	Keys      []SupplierKey `json:"keys"`       // Named key choices without secrets.
+	CreatedAt time.Time     `json:"created_at"` // Supplier record creation timestamp.
+	UpdatedAt time.Time     `json:"updated_at"` // Supplier metadata update timestamp.
 }
 
 // SupplierPresetInput supplies the editable public metadata for one preset.
 type SupplierPresetInput struct {
-	Name     string `json:"name"`     // Administrator-visible supplier name.
-	Platform string `json:"platform"` // API Key provider platform.
-	BaseURL  string `json:"base_url"` // Upstream API root before normalization.
+	Name    string `json:"name"`     // Administrator-visible supplier name.
+	BaseURL string `json:"base_url"` // Upstream API root before normalization.
 }
 
-// SupplierPresetStore persists public connection presets without API Key
-// credentials or provider runtime state.
+// SupplierPresetStore owns supplier metadata and encrypted named key storage.
 type SupplierPresetStore interface {
-	// List returns all presets in display order.
+	// List returns supplier and key metadata in administrator display order.
 	List(context.Context) ([]SupplierPreset, error)
-	// Create stores one validated preset and returns database-generated fields.
+	// Create stores one validated supplier and returns its generated identity.
 	Create(context.Context, SupplierPresetInput) (*SupplierPreset, error)
-	// Update replaces editable metadata and returns the stored preset.
+	// Update replaces supplier name and address and returns current metadata.
 	Update(context.Context, int64, SupplierPresetInput) (*SupplierPreset, error)
-	// Delete removes one preset or reports ErrSupplierPresetNotFound.
+	// Delete removes a supplier and its keys or reports ErrSupplierPresetNotFound.
 	Delete(context.Context, int64) error
+	// AddKeys inserts the complete encrypted batch under one supplier. The
+	// store rejects the entire batch on a missing supplier or name conflict,
+	// returning only key metadata on success.
+	AddKeys(context.Context, int64, []StoredSupplierKey) ([]SupplierKey, error)
+	// UpdateKey replaces one supplier key's metadata and returns its current
+	// display fields. An empty ciphertext keeps the current encrypted value.
+	UpdateKey(context.Context, SupplierKeyReference, StoredSupplierKey) (*SupplierKey, error)
+	// DeleteKey removes the scoped key or reports ErrSupplierKeyNotFound.
+	DeleteKey(context.Context, SupplierKeyReference) error
+	// ReadKey reads metadata and ciphertext from the same supplier and key
+	// snapshot. An unknown pair returns ErrSupplierKeyNotFound, including when
+	// the key exists under a different supplier.
+	ReadKey(context.Context, SupplierKeyReference) (StoredSupplierKey, string, error)
 }
 
 // SupplierPresetURLValidator applies the operator's outbound URL policy and
 // returns its normalized endpoint.
 type SupplierPresetURLValidator func(string) (string, error)
 
-// SupplierPresetService validates supplier metadata before delegating
-// persistence. The store and URL policy are borrowed application services.
+// SupplierPresetService validates endpoints and encrypts recoverable supplier keys.
 type SupplierPresetService struct {
 	store       SupplierPresetStore        // Persistent preset repository.
 	validateURL SupplierPresetURLValidator // Current operator URL policy.
+	// cipher is nil if the deployment uses an ephemeral configuration key. In
+	// that case supplier metadata remains available and secret writes and reads fail.
+	cipher SupplierKeyCipher
 }
 
-// NewSupplierPresetService retains the repository and current URL validator.
-// The validator is required so supplier writes fail closed when application
-// assembly omits the outbound policy.
-func NewSupplierPresetService(store SupplierPresetStore, validateURL SupplierPresetURLValidator) *SupplierPresetService {
-	return &SupplierPresetService{store: store, validateURL: validateURL}
+// NewSupplierPresetService retains the repository, operator URL validator,
+// and stable deployment cipher. A missing validator rejects supplier writes.
+// A nil cipher leaves metadata operations available without enabling secret storage.
+func NewSupplierPresetService(store SupplierPresetStore, validateURL SupplierPresetURLValidator, cipher SupplierKeyCipher) *SupplierPresetService {
+	return &SupplierPresetService{store: store, validateURL: validateURL, cipher: cipher}
 }
 
 // List returns the repository's current presets. The caller receives the
@@ -108,7 +113,9 @@ func (s *SupplierPresetService) Update(ctx context.Context, id int64, input Supp
 	return s.store.Update(ctx, id, normalized)
 }
 
-// Delete removes one preset after validating its identifier.
+// Delete removes one preset and its keys after validating its identifier.
+// A nonpositive ID is rejected before persistence, and provider records retain
+// the connection settings they copied at creation.
 func (s *SupplierPresetService) Delete(ctx context.Context, id int64) error {
 	if id <= 0 {
 		return fmt.Errorf("%w: id must be positive", ErrSupplierPresetInvalid)
@@ -116,18 +123,14 @@ func (s *SupplierPresetService) Delete(ctx context.Context, id int64) error {
 	return s.store.Delete(ctx, id)
 }
 
-// normalizeSupplierPreset trims editable values, checks API Key platform
-// support, rejects URL components that cannot belong to a service root, and
-// applies the current operator scheme and host policy.
+// normalizeSupplierPreset trims the editable name and address, rejects invalid
+// names before parsing the address, and applies the operator scheme and host
+// policy to the resulting service URL.
 func normalizeSupplierPreset(input SupplierPresetInput, validateURL SupplierPresetURLValidator) (SupplierPresetInput, error) {
 	input.Name = strings.TrimSpace(input.Name)
-	input.Platform = strings.TrimSpace(input.Platform)
 	input.BaseURL = strings.TrimSpace(input.BaseURL)
 	if input.Name == "" || len([]rune(input.Name)) > 100 {
 		return SupplierPresetInput{}, fmt.Errorf("%w: name must contain between 1 and 100 characters", ErrSupplierPresetInvalid)
-	}
-	if !supplierPresetPlatformSupported(input.Platform) {
-		return SupplierPresetInput{}, fmt.Errorf("%w: platform does not support API Key providers", ErrSupplierPresetInvalid)
 	}
 	normalizedURL, err := ValidateOperatorBaseURL(input.BaseURL, validateURL)
 	if err != nil {
@@ -154,23 +157,4 @@ func ValidateOperatorBaseURL(raw string, validateURL SupplierPresetURLValidator)
 		return "", fmt.Errorf("base_url is not allowed: %w", err)
 	}
 	return normalized, nil
-}
-
-// supplierPresetPlatformSupported admits only platforms whose native
-// capability catalogue supports API Key authentication.
-func supplierPresetPlatformSupported(platform string) bool {
-	switch platform {
-	case capability.PlatformAnthropic,
-		capability.PlatformOpenAI,
-		capability.PlatformGemini,
-		capability.PlatformGrok,
-		capability.PlatformKimi,
-		capability.PlatformZhipu,
-		capability.PlatformDeepseek,
-		capability.PlatformJev,
-		capability.PlatformOpenCode:
-		return true
-	default:
-		return false
-	}
 }

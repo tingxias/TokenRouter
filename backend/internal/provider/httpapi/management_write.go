@@ -23,8 +23,10 @@ import (
 // responses bypass the creation closure and therefore have no newly captured
 // provider.
 //
-// Creation normalizes deprecated settings before computing its fingerprint and
-// applies platform privacy observations after the administrative create.
+// Creation normalizes deprecated settings before computing its fingerprint.
+// Saved key references stay in that fingerprint, and administration resolves
+// their credentials only while executing creation. The handler applies platform
+// privacy observations after the administrative create.
 // Follow-up callbacks receive the captured result after the executor returns.
 // Ordinary editing instead forwards selected fields to administration, where
 // pointer omission, sensitive credentials and explicit clearing values have
@@ -46,7 +48,10 @@ type CreateProviderRequest struct {
 	// Credentials is the required authorization object passed to creation.
 	// Administration validates platform-specific values and may normalize this
 	// borrowed map before constructing the stored provider.
-	Credentials map[string]any `json:"credentials" binding:"required" jsonschema:"API Key providers use api_key and base_url. Optional upstream_protocols contains IDs from protocol_capabilities.list, such as openai_responses or openai_chat_completions. OpenAI API Key credentials may set images_generations_mode and images_edits_mode to both, streaming, or non_streaming. Complete OAuth authorization in provider management."` // platform authorization creation values
+	Credentials map[string]any `json:"credentials" binding:"required" jsonschema:"Manual API Key providers use api_key and base_url. When supplier_key is present, the server supplies those fields and the upstream protocol. Optional upstream_protocols contains IDs from protocol_capabilities.list."` // platform authorization creation values
+	// SupplierKey selects a saved credential by supplier ID and key ID. The
+	// connection fields are resolved when the provider is created.
+	SupplierKey *providercore.SupplierKeyReference `json:"supplier_key,omitempty"`
 	// Extra optionally supplies provider configuration. Deprecated keys are
 	// discarded in place before idempotency fingerprinting, and creation validates
 	// its platform-specific configuration before storage.
@@ -167,22 +172,8 @@ func (h *ManagementHandler) Create(c *gin.Context) {
 	var createdProvider *providercore.Record
 
 	result, err := h.ExecuteAdminIdempotent(c, "admin.providers.create", req, h.DefaultWriteIdempotencyTTL(), func(ctx context.Context) (any, error) {
-		provider, execErr := h.adminService.CreateProvider(ctx, &providercore.CreateProviderInput{
-			Name:               req.Name,
-			Notes:              req.Notes,
-			Platform:           req.Platform,
-			Type:               req.Type,
-			Credentials:        req.Credentials,
-			Extra:              req.Extra,
-			ProxyID:            req.ProxyID,
-			Concurrency:        req.Concurrency,
-			Priority:           req.Priority,
-			RateMultiplier:     req.RateMultiplier,
-			LoadFactor:         req.LoadFactor,
-			GroupIDs:           req.GroupIDs,
-			ExpiresAt:          req.ExpiresAt,
-			AutoPauseOnExpired: req.AutoPauseOnExpired,
-		})
+		input := req.creationInput()
+		provider, execErr := h.adminService.CreateProvider(ctx, &input)
 		if execErr != nil {
 			return nil, execErr
 		}
@@ -208,6 +199,29 @@ func (h *ManagementHandler) Create(c *gin.Context) {
 		h.afterCreate(createdProvider)
 	}
 	response.Success(c, result.Data)
+}
+
+// creationInput converts both single and batch requests to the same creation
+// contract. Configuration maps remain borrowed, and a supplier key reference
+// remains an identifier through this mapping.
+func (req CreateProviderRequest) creationInput() providercore.CreateProviderInput {
+	return providercore.CreateProviderInput{
+		Name:               req.Name,
+		Notes:              req.Notes,
+		Platform:           req.Platform,
+		Type:               req.Type,
+		Credentials:        req.Credentials,
+		SupplierKey:        req.SupplierKey,
+		Extra:              req.Extra,
+		ProxyID:            req.ProxyID,
+		Concurrency:        req.Concurrency,
+		Priority:           req.Priority,
+		RateMultiplier:     req.RateMultiplier,
+		LoadFactor:         req.LoadFactor,
+		GroupIDs:           req.GroupIDs,
+		ExpiresAt:          req.ExpiresAt,
+		AutoPauseOnExpired: req.AutoPauseOnExpired,
+	}
 }
 
 // Duplicate creates a source provider copy within the administrator idempotency

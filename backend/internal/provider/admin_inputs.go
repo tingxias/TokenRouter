@@ -19,6 +19,9 @@ type CreateProviderInput struct {
 	// Credentials supplies platform authentication and protocol settings. Creation
 	// can normalize or replace this map and may retain nested input values.
 	Credentials map[string]any
+	// SupplierKey selects the server-owned endpoint, protocol, and secret for
+	// API Key creation. Nil takes the connection settings from Credentials.
+	SupplierKey *SupplierKeyReference
 	// Extra supplies provider configuration. CreateProvider copies its outer map
 	// before normalization; nested values can remain shared with this input.
 	Extra map[string]any

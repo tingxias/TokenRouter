@@ -14,7 +14,8 @@ import (
 // Batch creation accepts a strict list of complete provider requests and
 // returns an outcome for each supplied item. Deprecated Extra keys are
 // discarded before response idempotency records the payload, while the batch
-// use case owns privacy and post-creation task dispatch.
+// use case resolves saved key references through the same provider creation
+// path as a single request before dispatching privacy and post-creation tasks.
 
 // BatchCreate strictly binds at least one creation request and applies
 // administrator response idempotency. ManagementBatch owns item creation and
@@ -34,7 +35,7 @@ func (h *ManagementHandler) BatchCreate(c *gin.Context) {
 	h.ExecuteAdminIdempotentJSON(c, "admin.providers.batch_create", req, h.DefaultWriteIdempotencyTTL(), func(ctx context.Context) (any, error) {
 		inputs := make([]provider.CreateProviderInput, 0, len(req.Providers))
 		for _, item := range req.Providers {
-			inputs = append(inputs, provider.CreateProviderInput{Name: item.Name, Notes: item.Notes, Platform: item.Platform, Type: item.Type, Credentials: item.Credentials, Extra: item.Extra, ProxyID: item.ProxyID, Concurrency: item.Concurrency, Priority: item.Priority, RateMultiplier: item.RateMultiplier, LoadFactor: item.LoadFactor, GroupIDs: item.GroupIDs, ExpiresAt: item.ExpiresAt, AutoPauseOnExpired: item.AutoPauseOnExpired})
+			inputs = append(inputs, item.creationInput())
 		}
 		result, err := h.batch.Create(ctx, inputs)
 		if err != nil {

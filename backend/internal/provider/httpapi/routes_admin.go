@@ -20,7 +20,7 @@ type ProviderRouteEndpoints struct {
 	ProviderCRS         *CRSHandler              // external CRS source synchronization
 	ProviderCodexImport *CodexImportHandler      // Codex credential session imports
 	ProviderManagement  *ManagementHandler       // provider configuration and maintenance
-	ProviderSuppliers   *SupplierPresetsHandler  // public supplier connection presets
+	ProviderSuppliers   *SupplierPresetsHandler  // supplier and key maintenance
 	ProviderOAuthUsage  *OAuthUsageHandler       // OAuth usage and local statistics
 	ProviderOllama      *OllamaUsageHandler      // managed Ollama usage and sessions
 	ProviderTests       *TestHandler             // streaming provider connection tests
@@ -126,8 +126,9 @@ func RegisterScheduledTestRoutes(admin *gin.RouterGroup, endpoint *ScheduledTest
 	adminapi.Register(admin, ManagementOperations["providers.scheduled_test_plans.list"], endpoint.ListByProvider)
 }
 
-// RegisterProviderSupplierRoutes mounts supplier preset CRUD under the supplied
-// protected administrator group.
+// RegisterProviderSupplierRoutes mounts supplier and scoped key maintenance
+// under the supplied administrator group. The caller configures authentication
+// and auditing before these routes accept credentials.
 func RegisterProviderSupplierRoutes(admin *gin.RouterGroup, endpoint *SupplierPresetsHandler) {
 	suppliers := admin.Group("/provider-suppliers")
 	{
@@ -135,6 +136,9 @@ func RegisterProviderSupplierRoutes(admin *gin.RouterGroup, endpoint *SupplierPr
 		adminapi.Register(suppliers, ManagementOperations["provider_suppliers.create"], endpoint.Create)
 		adminapi.Register(suppliers, ManagementOperations["provider_suppliers.update"], endpoint.Update)
 		adminapi.Register(suppliers, ManagementOperations["provider_suppliers.delete"], endpoint.Delete)
+		adminapi.Register(suppliers, ManagementOperations["provider_suppliers.keys.create"], endpoint.AddKeys)
+		adminapi.Register(suppliers, ManagementOperations["provider_suppliers.keys.update"], endpoint.UpdateKey)
+		adminapi.Register(suppliers, ManagementOperations["provider_suppliers.keys.delete"], endpoint.DeleteKey)
 	}
 }
 

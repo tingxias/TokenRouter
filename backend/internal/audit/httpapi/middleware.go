@@ -62,29 +62,32 @@ var (
 	// auditActionOverrides supplies stable mutation actions when generic method and
 	// route derivation would obscure the authentication or management operation being recorded.
 	auditActionOverrides = map[string]string{
-		"POST /api/v1/auth/login":                                 audit.AuditActionLogin,
-		"POST /api/v1/auth/login/2fa":                             audit.AuditActionLogin2FA,
-		"POST /api/v1/auth/register":                              audit.AuditActionRegister,
-		"POST /api/v1/auth/refresh":                               audit.AuditActionTokenRefresh,
-		"POST /api/v1/user/totp/step-up":                          audit.AuditActionStepUpVerify,
-		"POST /api/v1/admin/audit-logs/clear":                     audit.AuditActionAuditLogClear,
-		"POST /api/v1/admin/providers/data":                       "admin.providers.import",
-		"POST /api/v1/admin/providers/:id/upstream-usage/query":   "admin.providers.upstream_usage.query",
-		"POST /api/v1/admin/providers/upstream-usage/query/batch": "admin.providers.upstream_usage.query_batch",
-		"POST /api/v1/admin/provider-suppliers":                   "admin.provider_suppliers.create",
-		"PUT /api/v1/admin/provider-suppliers/:id":                "admin.provider_suppliers.update",
-		"DELETE /api/v1/admin/provider-suppliers/:id":             "admin.provider_suppliers.delete",
-		"POST /api/v1/admin/backups":                              "admin.backups.create",
-		"POST /api/v1/admin/backups/:id/restore":                  "admin.backups.restore",
-		"DELETE /api/v1/admin/backups/:id":                        "admin.backups.delete",
-		"PUT /api/v1/admin/backups/s3-config":                     "admin.backups.s3_config.update",
-		"POST /api/v1/admin/settings/admin-api-key/regenerate":    "admin.admin_api_key.regenerate",
-		"DELETE /api/v1/admin/settings/admin-api-key":             "admin.admin_api_key.delete",
-		"POST /api/v1/subscriptions/:id/revoke":                   audit.AuditActionUserSubscriptionRevoke,
+		"POST /api/v1/auth/login":                                  audit.AuditActionLogin,
+		"POST /api/v1/auth/login/2fa":                              audit.AuditActionLogin2FA,
+		"POST /api/v1/auth/register":                               audit.AuditActionRegister,
+		"POST /api/v1/auth/refresh":                                audit.AuditActionTokenRefresh,
+		"POST /api/v1/user/totp/step-up":                           audit.AuditActionStepUpVerify,
+		"POST /api/v1/admin/audit-logs/clear":                      audit.AuditActionAuditLogClear,
+		"POST /api/v1/admin/providers/data":                        "admin.providers.import",
+		"POST /api/v1/admin/providers/:id/upstream-usage/query":    "admin.providers.upstream_usage.query",
+		"POST /api/v1/admin/providers/upstream-usage/query/batch":  "admin.providers.upstream_usage.query_batch",
+		"POST /api/v1/admin/provider-suppliers":                    "admin.provider_suppliers.create",
+		"PUT /api/v1/admin/provider-suppliers/:id":                 "admin.provider_suppliers.update",
+		"DELETE /api/v1/admin/provider-suppliers/:id":              "admin.provider_suppliers.delete",
+		"POST /api/v1/admin/provider-suppliers/:id/keys":           "admin.provider_suppliers.keys.create",
+		"PUT /api/v1/admin/provider-suppliers/:id/keys/:key_id":    "admin.provider_suppliers.keys.update",
+		"DELETE /api/v1/admin/provider-suppliers/:id/keys/:key_id": "admin.provider_suppliers.keys.delete",
+		"POST /api/v1/admin/backups":                               "admin.backups.create",
+		"POST /api/v1/admin/backups/:id/restore":                   "admin.backups.restore",
+		"DELETE /api/v1/admin/backups/:id":                         "admin.backups.delete",
+		"PUT /api/v1/admin/backups/s3-config":                      "admin.backups.s3_config.update",
+		"POST /api/v1/admin/settings/admin-api-key/regenerate":     "admin.admin_api_key.regenerate",
+		"DELETE /api/v1/admin/settings/admin-api-key":              "admin.admin_api_key.delete",
+		"POST /api/v1/subscriptions/:id/revoke":                    audit.AuditActionUserSubscriptionRevoke,
 	}
 
-	// auditBodyOmittedRoutes lists routes with opaque uploads or credentials whose field names are chosen dynamically.
-	// Key-based redaction cannot safely inspect these values, so the entire body is omitted.
+	// auditBodyOmittedRoutes lists credential writes and opaque uploads. Omit the
+	// whole body when it can contain secrets inside user-controlled strings or fields.
 	auditBodyOmittedRoutes = map[string]struct{}{
 		"PUT /api/v1/admin/plugins/:id/config":                       {},
 		"POST /api/v1/admin/plugins/uploads":                         {},
@@ -94,6 +97,8 @@ var (
 		"POST /api/v1/user/passkeys/register/finish":                 {},
 		"POST /api/v1/admin/providers/import/codex-session":          {},
 		"PUT /api/v1/admin/providers/:id/ollama-cloud-usage/session": {},
+		"POST /api/v1/admin/provider-suppliers/:id/keys":             {},
+		"PUT /api/v1/admin/provider-suppliers/:id/keys/:key_id":      {},
 	}
 )
 

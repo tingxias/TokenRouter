@@ -12,11 +12,11 @@ import (
 	response "github.com/TokenFlux/TokenRouter/internal/server/httpx"
 )
 
-// supplier_presets.go exposes provider-owned CRUD operations for public API
-// connection metadata. The handler accepts no API Key fields and delegates
-// validation, URL policy, and persistence to the provider service.
+// supplier_presets.go exposes administrator CRUD for shared supplier addresses
+// and named API Keys. Supplier and key mutations return display metadata.
+// The provider service validates endpoints and handles encryption before writes.
 
-// SupplierPresetCommands supplies validated supplier preset operations.
+// SupplierPresetCommands supplies validated supplier and key maintenance operations.
 type SupplierPresetCommands interface {
 	// List returns saved supplier metadata in display order.
 	List(context.Context) ([]providercore.SupplierPreset, error)
@@ -26,13 +26,23 @@ type SupplierPresetCommands interface {
 	Update(context.Context, int64, providercore.SupplierPresetInput) (*providercore.SupplierPreset, error)
 	// Delete removes one saved supplier preset.
 	Delete(context.Context, int64) error
+	// AddKeys saves a complete key batch, returning only the new key metadata.
+	AddKeys(context.Context, int64, []providercore.SupplierKeyInput) ([]providercore.SupplierKey, error)
+	// UpdateKey edits metadata and retains the current secret when none is supplied.
+	UpdateKey(context.Context, providercore.SupplierKeyReference, providercore.SupplierKeyInput) (*providercore.SupplierKey, error)
+	// DeleteKey removes a named key only from the selected supplier.
+	DeleteKey(context.Context, providercore.SupplierKeyReference) error
 }
 
-// SupplierPresetRequest supplies editable public supplier connection metadata.
+// SupplierPresetRequest carries the supplier name and shared upstream address.
 type SupplierPresetRequest struct {
-	Name     string `json:"name"`     // administrator-visible supplier name
-	Platform string `json:"platform"` // API Key provider platform
-	BaseURL  string `json:"base_url"` // upstream API root
+	Name    string `json:"name"`     // administrator-visible supplier name
+	BaseURL string `json:"base_url"` // shared upstream API root
+}
+
+// SupplierKeyBatchRequest groups the named keys saved together under one supplier.
+type SupplierKeyBatchRequest struct {
+	Keys []providercore.SupplierKeyInput `json:"keys" binding:"required"` // credentials submitted for insertion
 }
 
 // SupplierPresetsHandler binds supplier preset routes to provider services.
@@ -46,7 +56,7 @@ func NewSupplierPresetsHandler(commands SupplierPresetCommands) *SupplierPresets
 	return &SupplierPresetsHandler{commands: commands}
 }
 
-// List returns all saved supplier connection presets.
+// List returns saved supplier addresses and their selectable key metadata.
 func (h *SupplierPresetsHandler) List(c *gin.Context) {
 	values, err := h.commands.List(c.Request.Context())
 	if err != nil {
@@ -56,7 +66,7 @@ func (h *SupplierPresetsHandler) List(c *gin.Context) {
 	response.Success(c, values)
 }
 
-// Create strictly binds and validates one public supplier preset.
+// Create strictly binds and stores one supplier's shared connection metadata.
 func (h *SupplierPresetsHandler) Create(c *gin.Context) {
 	var request SupplierPresetRequest
 	if err := response.BindJSONStrict(c, &request); err != nil {
@@ -103,12 +113,76 @@ func (h *SupplierPresetsHandler) Delete(c *gin.Context) {
 	response.Success(c, gin.H{"deleted": true})
 }
 
+// AddKeys validates the owning supplier ID and strictly binds a batch of named
+// keys. The service saves every row together and returns metadata without the
+// submitted API Key values.
+func (h *SupplierPresetsHandler) AddKeys(c *gin.Context) {
+	supplierID, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	if err != nil || supplierID <= 0 {
+		response.BadRequest(c, "Invalid supplier preset ID")
+		return
+	}
+	var request SupplierKeyBatchRequest
+	if err := response.BindJSONStrict(c, &request); err != nil {
+		response.BadRequest(c, "Invalid supplier key batch")
+		return
+	}
+	values, err := h.commands.AddKeys(c.Request.Context(), supplierID, request.Keys)
+	if writeSupplierPresetError(c, err) {
+		return
+	}
+	response.Created(c, values)
+}
+
+// UpdateKey replaces one scoped key's metadata and accepts an optional new
+// secret. The saved secret is kept when the request omits a replacement.
+func (h *SupplierPresetsHandler) UpdateKey(c *gin.Context) {
+	ref, valid := supplierKeyPath(c)
+	if !valid {
+		return
+	}
+	var request providercore.SupplierKeyInput
+	if err := response.BindJSONStrict(c, &request); err != nil {
+		response.BadRequest(c, "Invalid supplier key")
+		return
+	}
+	value, err := h.commands.UpdateKey(c.Request.Context(), ref, request)
+	if writeSupplierPresetError(c, err) {
+		return
+	}
+	response.Success(c, value)
+}
+
+// DeleteKey deletes one key selected by its supplier and key identifiers.
+func (h *SupplierPresetsHandler) DeleteKey(c *gin.Context) {
+	ref, valid := supplierKeyPath(c)
+	if !valid {
+		return
+	}
+	if err := h.commands.DeleteKey(c.Request.Context(), ref); writeSupplierPresetError(c, err) {
+		return
+	}
+	response.Success(c, gin.H{"deleted": true})
+}
+
+// supplierKeyPath binds both route identifiers before a key edit or deletion.
+// Invalid or nonpositive IDs write a bad request response, and callers stop
+// processing when the returned flag is false.
+func supplierKeyPath(c *gin.Context) (providercore.SupplierKeyReference, bool) {
+	supplierID, supplierErr := strconv.ParseInt(c.Param("id"), 10, 64)
+	keyID, keyErr := strconv.ParseInt(c.Param("key_id"), 10, 64)
+	if supplierErr != nil || keyErr != nil || supplierID <= 0 || keyID <= 0 {
+		response.BadRequest(c, "Invalid supplier or key ID")
+		return providercore.SupplierKeyReference{}, false
+	}
+	return providercore.SupplierKeyReference{SupplierID: supplierID, KeyID: keyID}, true
+}
+
 // supplierPresetInput converts the HTTP representation to provider-owned input.
 func supplierPresetInput(request SupplierPresetRequest) providercore.SupplierPresetInput {
 	return providercore.SupplierPresetInput{
-		Name:     request.Name,
-		Platform: request.Platform,
-		BaseURL:  request.BaseURL,
+		Name:    request.Name,
+		BaseURL: request.BaseURL,
 	}
 }
 

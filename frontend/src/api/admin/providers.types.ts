@@ -756,6 +756,9 @@ export interface CreateProviderRequest {
   platform: ProviderPlatform // Upstream service platform.
   type: ProviderType // Record kind discriminator.
   credentials: Record<string, unknown> // Upstream authentication fields.
+  // When present, the server resolves the selected key, protocol, and supplier
+  // endpoint while keeping the other provider fields from the request.
+  supplier_key?: ProviderSupplierKeyReference
   extra?: Record<string, unknown> // Provider extension settings.
   proxy_id?: number | null // Assigned proxy identifier.
   concurrency?: number // Concurrent request ceiling.
@@ -767,13 +770,12 @@ export interface CreateProviderRequest {
   auto_pause_on_expired?: boolean // Pause expired provider.
 }
 
-// ProviderSupplierPreset stores public connection metadata used to prefill API
-// Key provider creation. Credentials remain attached to provider records.
+// ProviderSupplierPreset describes a shared upstream endpoint and its saved key choices.
 export interface ProviderSupplierPreset {
   id: number // Persistent supplier preset identifier.
   name: string // Administrator-visible supplier name.
-  platform: ProviderPlatform // API Key provider platform.
   base_url: string // Validated upstream API root.
+  keys: ProviderSupplierKey[] // Selectable key metadata.
   created_at: string // Creation timestamp.
   updated_at: string // Last update timestamp.
 }
@@ -781,8 +783,28 @@ export interface ProviderSupplierPreset {
 // ProviderSupplierPresetInput supplies public connection metadata for writes.
 export interface ProviderSupplierPresetInput {
   name: string // Administrator-visible supplier name.
-  platform: ProviderPlatform // API Key provider platform.
   base_url: string // Upstream API root.
+}
+
+// ProviderSupplierKey identifies one saved key without exposing its secret value.
+export interface ProviderSupplierKey {
+  id: number // Persistent key identifier.
+  name: string // Administrator-visible key name.
+  platform: ProviderPlatform // Native provider platform adapter.
+  protocol: ProtocolID // Selected native protocol.
+}
+
+// ProviderSupplierKeyInput supplies editable metadata and an optional replacement key.
+export type ProviderSupplierKeyInput = Omit<ProviderSupplierKey, 'id'> & {
+  // Creation requires the secret. An edit that omits it retains the latest
+  // stored value, so the browser can display an empty replacement field.
+  api_key?: string
+}
+
+// ProviderSupplierKeyReference selects a saved key under its owning supplier.
+export interface ProviderSupplierKeyReference {
+  supplier_id: number // Owning supplier identifier.
+  key_id: number // Selected key identifier.
 }
 
 // BatchProviderCreateResult describes each provider creation outcome.

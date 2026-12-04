@@ -23,6 +23,8 @@ import type {
   OpenAIQuotaRefreshResult,
   PreviewFromCRSResult,
   Provider,
+  ProviderSupplierKey,
+  ProviderSupplierKeyInput,
   ProviderSupplierPreset,
   ProviderSupplierPresetInput,
   ProviderListFilters,
@@ -178,7 +180,7 @@ export async function create(providerData: CreateProviderRequest): Promise<Provi
 }
 
 /**
- * listSupplierPresets returns public supplier metadata for provider forms.
+ * listSupplierPresets returns supplier addresses and named key choices for provider forms.
  */
 export async function listSupplierPresets(): Promise<ProviderSupplierPreset[]> {
   const { data } = await apiClient.get<ProviderSupplierPreset[]>('/admin/provider-suppliers')
@@ -211,11 +213,49 @@ export async function updateSupplierPreset(
 }
 
 /**
- * deleteSupplierPreset removes one supplier preset. Existing provider records
- * remain independent and keep their stored connection settings.
+ * deleteSupplierPreset removes a supplier and all its saved key choices. Provider
+ * records use the connection settings copied at creation and are independent of this deletion.
  */
 export async function deleteSupplierPreset(id: number): Promise<void> {
   await apiClient.delete(`/admin/provider-suppliers/${id}`)
+}
+
+/**
+ * addSupplierKeys saves named credentials as one batch under a supplier. Each
+ * row requires a secret. The result contains only key metadata for the picker.
+ */
+export async function addSupplierKeys(
+  supplierId: number,
+  keys: ProviderSupplierKeyInput[],
+): Promise<ProviderSupplierKey[]> {
+  const { data } = await apiClient.post<ProviderSupplierKey[]>(
+    `/admin/provider-suppliers/${supplierId}/keys`,
+    { keys },
+  )
+  return data
+}
+
+/**
+ * updateSupplierKey edits one scoped key and returns its display metadata.
+ * Omit the secret to keep the value currently stored under that key ID.
+ */
+export async function updateSupplierKey(
+  supplierId: number,
+  keyId: number,
+  input: ProviderSupplierKeyInput,
+): Promise<ProviderSupplierKey> {
+  const { data } = await apiClient.put<ProviderSupplierKey>(
+    `/admin/provider-suppliers/${supplierId}/keys/${keyId}`,
+    input,
+  )
+  return data
+}
+
+/**
+ * deleteSupplierKey removes one credential from its supplier's creation choices.
+ */
+export async function deleteSupplierKey(supplierId: number, keyId: number): Promise<void> {
+  await apiClient.delete(`/admin/provider-suppliers/${supplierId}/keys/${keyId}`)
 }
 
 /**
@@ -1140,6 +1180,9 @@ export const providersAPI = {
   createSupplierPreset,
   updateSupplierPreset,
   deleteSupplierPreset,
+  addSupplierKeys,
+  updateSupplierKey,
+  deleteSupplierKey,
   batchCreate,
   duplicate,
   update,

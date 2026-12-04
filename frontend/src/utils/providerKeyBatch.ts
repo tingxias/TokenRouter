@@ -1,16 +1,16 @@
 // providerKeyBatch.ts parses named API Key pairs pasted as tab-separated rows.
-// The parser leaves secret handling to the create dialog and returns no
-// partially accepted values when any nonempty row is malformed.
+// Provider creation and supplier maintenance assign their own settings to the
+// parsed pairs. If any row is malformed, the parser returns no partial batch.
 
-// ProviderKeyBatchEntry pairs the provider name with its upstream API Key.
+// ProviderKeyBatchEntry pairs a display name with its upstream API Key.
 export interface ProviderKeyBatchEntry {
-  name: string // Provider display name.
+  name: string // Provider or key name.
   apiKey: string // Upstream API Key.
 }
 
 // ProviderKeyBatchParseResult carries accepted rows or the first invalid line.
 export interface ProviderKeyBatchParseResult {
-  entries: ProviderKeyBatchEntry[] // Parsed provider entries.
+  entries: ProviderKeyBatchEntry[] // Parsed named key entries.
   invalidLine: number | null // One-based malformed source line.
 }
 
