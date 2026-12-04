@@ -113,14 +113,45 @@ func (s *Generic) ReportAdvancedProviderScheduleResult(selection *gatewayprovide
 		return
 	}
 	var ttftMs *int
+	primaryModel := ""
+	resultModel := ""
 	if result != nil {
 		ttftMs = result.Timings.TTFTMs()
+		primaryModel = strings.TrimSpace(result.UpstreamModel)
+		resultModel = strings.TrimSpace(result.Model)
+		if primaryModel == "" {
+			primaryModel = resultModel
+		}
 	}
+	if primaryModel == "" {
+		primaryModel = strings.TrimSpace(selection.RoutingModel)
+	}
+	if primaryModel == "" {
+		primaryModel = strings.TrimSpace(selection.RequestedModel)
+	}
+	stats := s.advancedSchedulerStats()
+	var feedback []policy.FeedbackConfig
 	if selection.AdvancedSchedulerFeedback != nil {
-		s.advancedSchedulerStats().Report(providerID, success, ttftMs, *selection.AdvancedSchedulerFeedback)
-		return
+		feedback = []policy.FeedbackConfig{*selection.AdvancedSchedulerFeedback}
 	}
-	s.advancedSchedulerStats().Report(providerID, success, ttftMs)
+	stats.ReportForModel(providerID, primaryModel, success, ttftMs, feedback...)
+	if ttftMs != nil && *ttftMs >= 0 {
+		seen := map[string]struct{}{}
+		if key := strings.ToLower(strings.TrimSpace(primaryModel)); key != "" {
+			seen[key] = struct{}{}
+		}
+		for _, alias := range []string{resultModel, selection.RoutingModel, selection.RequestedModel} {
+			key := strings.ToLower(strings.TrimSpace(alias))
+			if key == "" {
+				continue
+			}
+			if _, exists := seen[key]; exists {
+				continue
+			}
+			seen[key] = struct{}{}
+			stats.RecordModelTTFT(providerID, alias, ttftMs, feedback...)
+		}
+	}
 }
 
 // RecordAdvancedProviderSwitch increments switch feedback for an advanced
@@ -413,12 +444,23 @@ func (s *Generic) shouldUseGroupModelUnsupportedError(ctx context.Context, provi
 	return hasRelevantProvider
 }
 
-// groupModelUnsupportedErrorIfApplicable returns routing's typed rejection when
-// the relevant pool lacks the requested model. Otherwise it returns nil,
-// leaving the caller to produce its ordinary no-provider or capacity error.
+// groupModelUnsupportedErrorIfApplicable returns routing's typed rejection with
+// group-policy filtering and request effort context when the relevant pool
+// lacks the requested model. Otherwise it returns nil, leaving the caller to
+// produce its ordinary no-provider or capacity error.
 func (s *Generic) groupModelUnsupportedErrorIfApplicable(ctx context.Context, providers []gatewayprovider.ExecutionProvider, requestedModel string, platform string, excludedIDs map[int64]struct{}, useMixed bool, groupID *int64, schedGroup *routing.Group) error {
 	if s.shouldUseGroupModelUnsupportedError(ctx, providers, requestedModel, platform, excludedIDs, useMixed, groupID, schedGroup) {
-		if err := routing.NewGroupModelRejection(platform, requestedModel, modelRejectionSources(providers)); err != nil {
+		routingModel := s.groupMappedModelForProviderLayer(ctx, requestedModel)
+		policy := rejectionPolicy(ctx, s.groupPolicies, groupID)
+		if policy == nil {
+			policy = routing.BuildGroupPolicyView(schedGroup)
+		}
+		opts := routing.GroupModelRejectionOptions{
+			Policy:          policy,
+			RoutingModel:    routingModel,
+			RequestedEffort: requeststate.RoutingReasoningEffortFromContext(ctx),
+		}
+		if err := routing.NewGroupModelRejection(platform, requestedModel, modelRejectionSources(ctx, providers), opts); err != nil {
 			return err
 		}
 	}
