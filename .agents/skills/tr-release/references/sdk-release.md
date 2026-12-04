@@ -55,6 +55,10 @@ Set each SDK object's `decision`, `version`, and `reason`:
 Major must remain zero. Go and Web are independent; never bump one only to match the
 other. Describe incompatible changes and migrations explicitly. SDK package versions
 do not automatically change manifest `apiVersion` or host-version requirements.
+When a Go SDK baseline is skipped and the gateway fork has no mirrored Release,
+verification reads the stable Release from the repository named by the Go module
+path. Its source tag must resolve to the reviewed baseline commit, and the public
+Go proxy must provide the matching checksummed version.
 
 Do not reduce interface removals to cosmetic cleanup. When removing examples,
 distinguish documented SDK exports from demonstration packages and establish whether

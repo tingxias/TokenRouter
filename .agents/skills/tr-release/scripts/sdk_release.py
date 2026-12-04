@@ -96,6 +96,14 @@ def repository() -> str:
     return match[1]
 
 
+def go_module_repository() -> str:
+    """go_module_repository resolves the GitHub repository that owns the Go module."""
+    match = re.fullmatch(r"github\.com/([\w.-]+)/([\w.-]+)(?:/.*)?", MODULE)
+    if not match:
+        raise ReleaseError("Go SDK module must identify its GitHub source repository")
+    return f"{match[1]}/{match[2]}"
+
+
 def remote_tags() -> dict[str, str]:
     """remote_tags reads origin tag commits, preferring peeled annotated targets over tag objects.
 
@@ -107,6 +115,23 @@ def remote_tags() -> dict[str, str]:
         sha, ref = line.split("\t", 1)
         refs[ref.removeprefix("refs/tags/")] = sha
     return {name: refs.get(name + "^{}", sha) for name, sha in refs.items() if not name.endswith("^{}")}
+
+
+def remote_tag_commit(repo: str, tag: str) -> str:
+    """remote_tag_commit resolves an annotated or lightweight tag to its source commit."""
+    refs = {}
+    repository_url = f"https://github.com/{repo}.git"
+    for line in command(
+        "git",
+        "ls-remote",
+        "--tags",
+        repository_url,
+        f"refs/tags/{tag}",
+        f"refs/tags/{tag}^{{}}",
+    ).splitlines():
+        sha, ref = line.split("\t", 1)
+        refs[ref] = sha
+    return refs.get(f"refs/tags/{tag}^{{}}", refs.get(f"refs/tags/{tag}", ""))
 
 
 def commit_at(sha: str, head: str) -> str:
@@ -272,7 +297,7 @@ def check_review(review: dict, head: str) -> None:
                 or latest[sdk]["baseline_commit"] != expected_commit):
             raise ReleaseError(f"{sdk}: required publication is missing, stale, or conflicts with a newer version")
         if sdk == "go":
-            verify_go(selected, repo)
+            verify_go(selected, repo, expected_commit, decision == "skip")
         else:
             package = json.loads(command("git", "show", f"{head}:plugin-sdk/web/package.json"))
             if package.get("version") != selected or package.get("name") != PACKAGE:
@@ -280,17 +305,39 @@ def check_review(review: dict, head: str) -> None:
             verify_web(selected, expected_commit, item.get("integrity", ""))
 
 
-def verify_go(version: str, repo: str) -> None:
-    """verify_go checks the Go SDK Release and downloads its exact public module version.
+def verify_go(
+    version: str,
+    repo: str,
+    expected_commit: str,
+    allow_module_repository: bool,
+) -> None:
+    """verify_go checks the published Go SDK Release and downloads its public module version.
 
-    A tag alone cannot complete gateway acceptance. The Release must be public
-    and the module must be available through the public proxy with checksum verification.
+    It requires a stable GitHub Release and a checksummed module download before a
+    gateway tag can pass the SDK gate. The gateway fork's Release is checked first
+    because that repository records any SDK release prepared with the fork. For
+    an unchanged baseline only, a missing fork mirror falls back to the repository
+    declared by MODULE. The canonical tag must resolve to the reviewed source commit
+    before the public module download can satisfy the gate.
     """
     tag = f"plugin-sdk/go/v{version}"
-    release = json.loads(command("gh", "release", "view", tag, "--repo", repo,
-                                 "--json", "tagName,isDraft,isPrerelease"))
+    release_repo = repo
+    try:
+        release = json.loads(command("gh", "release", "view", tag, "--repo", repo,
+                                     "--json", "tagName,isDraft,isPrerelease"))
+    except ReleaseError:
+        # An unchanged SDK baseline may live upstream. Fallback only after the fork
+        # Release lookup fails.
+        module_repo = go_module_repository()
+        if not allow_module_repository or module_repo == repo:
+            raise
+        release_repo = module_repo
+        release = json.loads(command("gh", "release", "view", tag, "--repo", release_repo,
+                                     "--json", "tagName,isDraft,isPrerelease"))
     if release.get("tagName") != tag or release.get("isDraft") or release.get("isPrerelease"):
         raise ReleaseError("Go SDK Release has not completed stable publication")
+    if release_repo != repo and remote_tag_commit(release_repo, tag) != expected_commit:
+        raise ReleaseError("Canonical Go SDK Release tag does not match its reviewed source commit")
     env = {**os.environ, "GOWORK": "off", "GOPROXY": "https://proxy.golang.org", "GOSUMDB": "sum.golang.org",
            "GONOPROXY": "none", "GONOSUMDB": "none", "GOPRIVATE": ""}
     module = json.loads(command("go", "mod", "download", "-json", f"{MODULE}@v{version}", env=env))

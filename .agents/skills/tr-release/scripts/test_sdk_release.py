@@ -47,6 +47,8 @@ class SDKReleaseTests(unittest.TestCase):
         self.web_version("0.1.0")
         self.base = self.commit()
         self.tag("plugin-sdk/go/v0.1.0", self.base)
+        self.missing_origin_release = False
+        self.module_tag_commit = self.base
         self.npm = {"0.1.0": self.metadata("0.1.0", self.base)}
         self.addCleanup(patch.stopall)
         patch.object(sdk_release, "command", side_effect=self.inspect).start()
@@ -79,9 +81,9 @@ class SDKReleaseTests(unittest.TestCase):
                 "dist": {"integrity": "sha512-YXJ0aWZhY3Q="}}
 
     def inspect(self, *args, **kwargs):
-        """inspect intercepts external package observations while preserving actual Git commands.
+        """inspect intercepts registry and canonical tag observations around isolated Git history.
 
-        Unexpected commands fail the test rather than reaching the network. Exact
+        Unexpected external commands fail instead of reaching the network. Exact
         version reads distinguish a missing publication from an empty registry history.
         """
         if args[0] == "npm":
@@ -93,11 +95,24 @@ class SDKReleaseTests(unittest.TestCase):
             return json.dumps(self.npm[version])
         if args[0] == "gh":
             self.assertIn("--repo", args)
-            self.assertIn("TokenFlux/Test", args)
+            repo = args[args.index("--repo") + 1]
+            if repo == "TokenFlux/Test" and self.missing_origin_release:
+                raise sdk_release.ReleaseError("fork SDK Release is not mirrored")
+            self.assertIn(repo, {"TokenFlux/Test", "TokenFlux/TokenRouter"})
             return json.dumps({"tagName": args[3], "isDraft": False, "isPrerelease": False})
         if args[0] == "go":
             self.assertEqual(kwargs["env"]["GOPROXY"], "https://proxy.golang.org")
             return json.dumps({"Version": args[-1].split("@")[-1], "Sum": "h1:fixture"})
+        if (
+            args[0] == "git"
+            and args[1] == "ls-remote"
+            and args[3] == "https://github.com/TokenFlux/TokenRouter.git"
+        ):
+            ref = args[4]
+            return (
+                f"{'a' * 40}\t{ref}\n"
+                f"{self.module_tag_commit}\t{ref}^{{}}\n"
+            )
         self.assertEqual(args[0], "git")
         return self.run_command(*args, **kwargs)
 
@@ -139,6 +154,23 @@ class SDKReleaseTests(unittest.TestCase):
         self.assertEqual(report["go"]["changes"], [])
         self.assertEqual(report["web"]["changes"], [])
         sdk_release.check_review(report, report["head"])
+
+    def test_unchanged_go_sdk_uses_canonical_release_when_fork_has_no_mirror(self):
+        """A skipped Go baseline can use its module owner's release when the fork omits a mirror.
+
+        The canonical annotated tag must resolve to the same source commit recorded
+        by the fork before its stable Release and public module checksum are accepted.
+        """
+        self.write("gateway.txt", "new gateway behavior")
+        self.commit()
+        report = self.reviewed()
+        self.missing_origin_release = True
+
+        sdk_release.check_review(report, report["head"])
+
+        self.module_tag_commit = "f" * 40
+        with self.assertRaisesRegex(sdk_release.ReleaseError, "does not match"):
+            sdk_release.check_review(report, report["head"])
 
     def test_go_only_change_requires_publication_before_gateway_acceptance(self):
         """A Go implementation fix requires its patch release before the gateway.
