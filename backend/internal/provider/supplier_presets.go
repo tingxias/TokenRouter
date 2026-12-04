@@ -7,21 +7,24 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/TokenFlux/TokenRouter/internal/pkg/apperror"
 )
 
 // supplier_presets.go maintains the shared names and endpoints for supplier
 // keys. A supplier's connection address is public metadata in the admin API.
 // Its named credentials each select their own platform adapter and protocol,
-// and the address is checked against the operator URL policy on each save.
+// and address edits update matching provider credentials in the storage transaction.
 //
 // @project-doc docs/interfaces/http_api.md#provider_supplier_presets
 
 var (
-	// Supplier preset errors distinguish invalid metadata, an absent supplier,
-	// and case-insensitive name conflicts for administrator CRUD responses.
+	// Supplier preset errors distinguish invalid metadata, absent suppliers,
+	// name conflicts, and stale address snapshots in administrator responses.
 	ErrSupplierPresetInvalid  = errors.New("invalid provider supplier preset")
 	ErrSupplierPresetNotFound = errors.New("provider supplier preset not found")           // absent supplier identity
 	ErrSupplierPresetConflict = errors.New("provider supplier preset name already exists") // conflicting supplier name
+	ErrSupplierPresetChanged  = errors.New("provider supplier preset changed during update")
 )
 
 // SupplierPreset describes one shared address and its selectable key metadata.
@@ -40,14 +43,27 @@ type SupplierPresetInput struct {
 	BaseURL string `json:"base_url"` // Upstream API root before normalization.
 }
 
+// SupplierEndpointKey identifies a supplier credential for existing provider matching.
+type SupplierEndpointKey struct {
+	Platform string // Native provider platform adapter.
+	APIKey   string // Decrypted key compared only in server memory.
+}
+
 // SupplierPresetStore owns supplier metadata and encrypted named key storage.
 type SupplierPresetStore interface {
 	// List returns supplier and key metadata in administrator display order.
 	List(context.Context) ([]SupplierPreset, error)
+	// Get returns one supplier and its selectable key metadata or reports that
+	// the requested supplier identity is absent.
+	Get(context.Context, int64) (*SupplierPreset, error)
 	// Create stores one validated supplier and returns its generated identity.
 	Create(context.Context, SupplierPresetInput) (*SupplierPreset, error)
 	// Update replaces supplier name and address and returns current metadata.
 	Update(context.Context, int64, SupplierPresetInput) (*SupplierPreset, error)
+	// UpdateWithProviderEndpoints replaces a changed address and the matching
+	// provider credentials in one storage transaction. It checks the supplied
+	// prior address under lock and reports stale snapshots without partial writes.
+	UpdateWithProviderEndpoints(context.Context, SupplierPreset, SupplierPresetInput, []SupplierEndpointKey) (*SupplierPreset, error)
 	// Delete removes a supplier and its keys or reports ErrSupplierPresetNotFound.
 	Delete(context.Context, int64) error
 	// AddKeys inserts the complete encrypted batch under one supplier. The
@@ -100,8 +116,10 @@ func (s *SupplierPresetService) Create(ctx context.Context, input SupplierPreset
 	return s.store.Create(ctx, normalized)
 }
 
-// Update validates all editable fields before replacing a stored preset. A
-// nonpositive identifier is rejected without reaching persistence.
+// Update validates the replacement and propagates changed addresses to matching existing provider credentials.
+// Name-only edits update metadata directly. Address edits decrypt current keys before selecting matching providers.
+// The repository rechecks the previous address under lock and commits supplier, provider, and event changes together.
+// A stale address or storage failure stops the request before any partial endpoint update is applied to provider records.
 func (s *SupplierPresetService) Update(ctx context.Context, id int64, input SupplierPresetInput) (*SupplierPreset, error) {
 	if id <= 0 {
 		return nil, fmt.Errorf("%w: id must be positive", ErrSupplierPresetInvalid)
@@ -110,7 +128,49 @@ func (s *SupplierPresetService) Update(ctx context.Context, id int64, input Supp
 	if err != nil {
 		return nil, err
 	}
+	current, err := s.store.Get(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if normalized.BaseURL != current.BaseURL {
+		keys, err := s.supplierProviderKeys(ctx, current)
+		if err != nil {
+			return nil, err
+		}
+		return s.store.UpdateWithProviderEndpoints(ctx, *current, normalized, keys)
+	}
 	return s.store.Update(ctx, id, normalized)
+}
+
+// supplierProviderKeys decrypts current keys so persistence can match provider rows without putting secrets in SQL parameters.
+// A missing cipher, key read error, changed supplier address, or decrypt failure stops the address update before persistence.
+func (s *SupplierPresetService) supplierProviderKeys(ctx context.Context, supplier *SupplierPreset) ([]SupplierEndpointKey, error) {
+	if len(supplier.Keys) == 0 {
+		return nil, nil
+	}
+	if s.cipher == nil {
+		return nil, errSupplierKeyCipher
+	}
+
+	keys := make([]SupplierEndpointKey, 0, len(supplier.Keys))
+	for _, metadata := range supplier.Keys {
+		key, baseURL, err := s.store.ReadKey(ctx, SupplierKeyReference{
+			SupplierID: supplier.ID,
+			KeyID:      metadata.ID,
+		})
+		if err != nil {
+			return nil, err
+		}
+		if baseURL != supplier.BaseURL {
+			return nil, ErrSupplierPresetChanged
+		}
+		apiKey, err := s.cipher.Decrypt(key.Ciphertext)
+		if err != nil {
+			return nil, apperror.InternalServer("SUPPLIER_KEY_DECRYPTION_FAILED", "Could not read the saved supplier key")
+		}
+		keys = append(keys, SupplierEndpointKey{Platform: key.Platform, APIKey: apiKey})
+	}
+	return keys, nil
 }
 
 // Delete removes one preset and its keys after validating its identifier.

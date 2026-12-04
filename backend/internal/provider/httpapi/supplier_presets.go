@@ -14,7 +14,8 @@ import (
 
 // supplier_presets.go exposes administrator CRUD for shared supplier addresses
 // and named API Keys. Supplier and key mutations return display metadata.
-// The provider service validates endpoints and handles encryption before writes.
+// The provider service validates endpoints and handles encryption before writes,
+// while handlers preserve stable validation, stale-update, and conflict responses.
 
 // SupplierPresetCommands supplies validated supplier and key maintenance operations.
 type SupplierPresetCommands interface {
@@ -22,7 +23,7 @@ type SupplierPresetCommands interface {
 	List(context.Context) ([]providercore.SupplierPreset, error)
 	// Create validates and persists public supplier metadata.
 	Create(context.Context, providercore.SupplierPresetInput) (*providercore.SupplierPreset, error)
-	// Update validates and replaces public metadata for one saved supplier.
+	// Update validates supplier metadata and propagates changed addresses to matching providers.
 	Update(context.Context, int64, providercore.SupplierPresetInput) (*providercore.SupplierPreset, error)
 	// Delete removes one saved supplier preset.
 	Delete(context.Context, int64) error
@@ -186,8 +187,8 @@ func supplierPresetInput(request SupplierPresetRequest) providercore.SupplierPre
 	}
 }
 
-// writeSupplierPresetError writes stable validation, conflict, and missing
-// resource responses. Unclassified failures use shared cause-aware mapping.
+// writeSupplierPresetError maps supplier validation, conflict, and missing-resource errors to stable HTTP responses.
+// Name conflicts and stale address snapshots return 409, while other failures use shared cause-aware mapping.
 func writeSupplierPresetError(c *gin.Context, err error) bool {
 	switch {
 	case err == nil:
@@ -196,6 +197,8 @@ func writeSupplierPresetError(c *gin.Context, err error) bool {
 		response.BadRequest(c, err.Error())
 	case errors.Is(err, providercore.ErrSupplierPresetConflict):
 		response.Error(c, http.StatusConflict, "A supplier with this name already exists")
+	case errors.Is(err, providercore.ErrSupplierPresetChanged):
+		response.Error(c, http.StatusConflict, "Supplier address changed. Refresh and retry")
 	case errors.Is(err, providercore.ErrSupplierPresetNotFound):
 		response.NotFound(c, "Supplier preset not found")
 	default:

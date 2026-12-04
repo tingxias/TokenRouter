@@ -24,6 +24,7 @@ type supplierPresetStoreFixture struct {
 	values              []SupplierPreset    // Stored suppliers by identity.
 	input               SupplierPresetInput // Last supplier write input.
 	keys                []StoredSupplierKey // Last encrypted key batch.
+	endpointProviders   []*Record           // Existing records available to endpoint updates.
 	keyOwner            int64               // Owner of fixture keys.
 	err                 error               // Injected supplier write error.
 	calls               int                 // Supplier write attempt count.
@@ -36,6 +37,19 @@ type supplierKeyCipherFixture struct{}
 // List returns the fixture's current supplier values for assertions.
 func (s *supplierPresetStoreFixture) List(context.Context) ([]SupplierPreset, error) {
 	return append([]SupplierPreset(nil), s.values...), s.err
+}
+
+// Get returns fixture metadata for one supplier and preserves its key choices.
+func (s *supplierPresetStoreFixture) Get(_ context.Context, id int64) (*SupplierPreset, error) {
+	if s.err != nil {
+		return nil, s.err
+	}
+	for i := range s.values {
+		if s.values[i].ID == id {
+			return &s.values[i], nil
+		}
+	}
+	return nil, ErrSupplierPresetNotFound
 }
 
 // Create records an attempt and assigns an ID when no failure was injected.
@@ -74,6 +88,49 @@ func (s *supplierPresetStoreFixture) Update(_ context.Context, id int64, input S
 	return nil, ErrSupplierPresetNotFound
 }
 
+// UpdateWithProviderEndpoints simulates repository propagation for provider-creation tests.
+// It verifies the supplier's previous address before mutating fixture providers, then matches API keys and root URLs.
+// Matching platform, key, root address, and protocol slots change together while custom endpoint overrides remain intact.
+// Injected storage failures return before either provider credentials or supplier metadata change.
+// After propagation, the fixture records supplier metadata through its ordinary Update method.
+func (s *supplierPresetStoreFixture) UpdateWithProviderEndpoints(ctx context.Context, current SupplierPreset, input SupplierPresetInput, keys []SupplierEndpointKey) (*SupplierPreset, error) {
+	if s.err != nil {
+		s.calls++
+		s.input = input
+		return nil, s.err
+	}
+	supplier, err := s.Get(ctx, current.ID)
+	if err != nil {
+		return nil, err
+	}
+	if supplier.BaseURL != current.BaseURL {
+		return nil, ErrSupplierPresetChanged
+	}
+
+	matchingKeys := make(map[SupplierEndpointKey]struct{}, len(keys))
+	for _, key := range keys {
+		matchingKeys[key] = struct{}{}
+	}
+	for _, existing := range s.endpointProviders {
+		if existing.GetCredential("base_url") != current.BaseURL {
+			continue
+		}
+		key := SupplierEndpointKey{Platform: existing.Platform, APIKey: existing.GetCredential("api_key")}
+		if _, ok := matchingKeys[key]; !ok {
+			continue
+		}
+		existing.Credentials["base_url"] = input.BaseURL
+		if slots, ok := existing.Credentials["api_base_urls"].(map[string]any); ok {
+			for slot, endpoint := range slots {
+				if endpoint == current.BaseURL {
+					slots[slot] = input.BaseURL
+				}
+			}
+		}
+	}
+	return s.Update(ctx, current.ID, input)
+}
+
 // Delete records the attempt and removes a matching fixture supplier.
 func (s *supplierPresetStoreFixture) Delete(_ context.Context, id int64) error {
 	s.calls++
@@ -97,6 +154,12 @@ func (s *supplierPresetStoreFixture) AddKeys(_ context.Context, supplierID int64
 	for i := range keys {
 		keys[i].ID = int64(i + 1)
 		values = append(values, keys[i].SupplierKey)
+	}
+	for i := range s.values {
+		if s.values[i].ID == supplierID {
+			s.values[i].Keys = append(s.values[i].Keys, values...)
+			break
+		}
 	}
 	return values, nil
 }
@@ -300,4 +363,114 @@ func TestCreateProvidersFromNamedSupplierKeys(t *testing.T) {
 	_, err = admin.CreateProvider(t.Context(), rejected)
 	require.Equal(t, "SUPPLIER_KEY_BASE_URL_INVALID", apperror.Reason(err))
 	require.Same(t, lastCreated, providers.createdProvider)
+}
+
+// TestSupplierPresetServiceUpdatePropagatesEndpoint verifies that providers created from named supplier keys follow later address edits.
+// It exercises provider creation and supplier maintenance together, including protocol-specific endpoint copies and unrelated credentials.
+func TestSupplierPresetServiceUpdatePropagatesEndpoint(t *testing.T) {
+	const originalBaseURL = "https://relay.example.test/v1"
+	const updatedBaseURL = "https://updated-relay.example.test/v1"
+
+	store := &supplierPresetStoreFixture{}
+	service := NewSupplierPresetService(store, func(value string) (string, error) {
+		return value, nil
+	}, supplierKeyCipherFixture{})
+
+	supplier, err := service.Create(t.Context(), SupplierPresetInput{
+		Name:    "Relay",
+		BaseURL: originalBaseURL,
+	})
+	require.NoError(t, err)
+
+	apiKey := "fixture-key"
+	kimiAPIKey := "kimi-api-key"
+	keys, err := service.AddKeys(t.Context(), supplier.ID, []SupplierKeyInput{
+		{
+			Name:     "Codex",
+			Platform: PlatformOpenAI,
+			Protocol: capability.ProtocolOpenAIResponses,
+			APIKey:   &apiKey,
+		},
+		{
+			Name:     "Kimi",
+			Platform: PlatformKimi,
+			Protocol: capability.ProtocolAnthropicMessages,
+			APIKey:   &kimiAPIKey,
+		},
+	})
+	require.NoError(t, err)
+
+	providers := &deprecatedCreateStore{}
+	admin := NewAdmin(providers, AdminOptions{
+		SupplierKeys: service,
+		Creation:     CreationOptions{Now: time.Now, LoadLocation: time.LoadLocation},
+		Credentials: CreateCredentialHooks{
+			Validate: func(context.Context, *Record) error { return nil },
+		},
+	})
+	existingProvider, err := admin.CreateProvider(t.Context(), &CreateProviderInput{
+		Name:     "Codex",
+		Platform: PlatformOpenAI,
+		Type:     ProviderTypeAPIKey,
+		SupplierKey: &SupplierKeyReference{
+			SupplierID: supplier.ID,
+			KeyID:      keys[0].ID,
+		},
+	})
+	require.NoError(t, err)
+	require.Equal(t, originalBaseURL, existingProvider.GetCredential("base_url"))
+	store.endpointProviders = append(store.endpointProviders, existingProvider)
+
+	existingKimiProvider, err := admin.CreateProvider(t.Context(), &CreateProviderInput{
+		Name:     "Kimi",
+		Platform: PlatformKimi,
+		Type:     ProviderTypeAPIKey,
+		SupplierKey: &SupplierKeyReference{
+			SupplierID: supplier.ID,
+			KeyID:      keys[1].ID,
+		},
+	})
+	require.NoError(t, err)
+	require.Equal(t, originalBaseURL, existingKimiProvider.GetCredential("base_url"))
+	kimiEndpoints, ok := existingKimiProvider.Credentials["api_base_urls"].(map[string]any)
+	require.True(t, ok)
+	require.Equal(t, originalBaseURL, kimiEndpoints[APIProtocolAnthropic])
+	kimiEndpoints[APIProtocolResponses] = "https://custom-relay.example.test/v1"
+	store.endpointProviders = append(store.endpointProviders, existingKimiProvider)
+	store.endpointProviders = append(store.endpointProviders, &Record{
+		Platform: PlatformOpenAI,
+		Type:     ProviderTypeAPIKey,
+		Credentials: map[string]any{
+			"api_key":  "unrelated-api-key",
+			"base_url": originalBaseURL,
+			"api_base_urls": map[string]any{
+				APIProtocolAnthropic: originalBaseURL,
+			},
+		},
+	})
+	store.endpointProviders = append(store.endpointProviders, &Record{
+		Platform: PlatformKimi,
+		Type:     ProviderTypeAPIKey,
+		Credentials: map[string]any{
+			"api_key":  apiKey,
+			"base_url": originalBaseURL,
+		},
+	})
+
+	_, err = service.Update(t.Context(), supplier.ID, SupplierPresetInput{
+		Name:    supplier.Name,
+		BaseURL: updatedBaseURL,
+	})
+	require.NoError(t, err)
+	require.Equal(t, updatedBaseURL, existingProvider.GetCredential("base_url"))
+	require.Equal(t, updatedBaseURL, existingKimiProvider.GetCredential("base_url"))
+	updatedKimiEndpoints, ok := existingKimiProvider.Credentials["api_base_urls"].(map[string]any)
+	require.True(t, ok)
+	require.Equal(t, updatedBaseURL, updatedKimiEndpoints[APIProtocolAnthropic])
+	require.Equal(t, "https://custom-relay.example.test/v1", updatedKimiEndpoints[APIProtocolResponses])
+	require.Equal(t, originalBaseURL, store.endpointProviders[2].GetCredential("base_url"))
+	unrelatedEndpoints, ok := store.endpointProviders[2].Credentials["api_base_urls"].(map[string]any)
+	require.True(t, ok)
+	require.Equal(t, originalBaseURL, unrelatedEndpoints[APIProtocolAnthropic])
+	require.Equal(t, originalBaseURL, store.endpointProviders[3].GetCredential("base_url"))
 }

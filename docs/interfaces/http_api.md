@@ -183,7 +183,7 @@ RequestLogger
 | `DELETE /provider-suppliers/:id/keys/:key_id`、`DELETE /provider-suppliers/:id` | 删除指定 Key，或删除供应商及其全部 Key。 |
 
 - 供应商 Key 使用固定的 `security.secret_encryption_key` 加密保存。供应商维护响应只包含元数据。带密钥的写入请求体从审计记录中省略。
-- 单个和批量提供商创建项均可传 `supplier_key: { supplier_id, key_id }`。`type` 须为 `apikey`，`platform` 须与 Key 一致，`credentials` 可传空对象或提供商的其他凭据选项。服务端按归属查找 Key，重新校验共用地址，并填充密钥、地址和选定的原生协议。创建成功后，提供商独立保存该次连接配置。
+- 单个和批量提供商创建项均可传 `supplier_key: { supplier_id, key_id }`。`type` 须为 `apikey`，`platform` 须与 Key 一致，`credentials` 可传空对象或提供商的其他凭据选项。服务端按归属查找 Key，重新校验共用地址，并填充密钥、地址和选定的原生协议。修改供应商地址时，系统会在同一事务中同步更新仍使用该 Key 和旧地址的提供商凭据及匹配的协议端点，并发布调度变更。
 - `POST /api/v1/admin/providers/batch` 接收 `{ "providers": [...] }`，按输入顺序返回每项的 `name`、`success` 和成功的 `id` 或失败的 `error`。管理界面发送 `Idempotency-Key`。网络结果不明时，在同一个表单里原样重试可复用该键。
 - 分组关联：创建、编辑、批量创建/更新和可选分组导入均使用显式 `group_ids`，可关联任意分组。通用备份不含分组关系，未指定分组不自动绑定默认分组；Spark 影子未指定分组时可继承母提供商已有分组（母提供商无分组则影子同样无分组）。OAuth-only、隐私和实际协议能力继续约束资格。
 - 严格 JSON 绑定：提供商写入、备份、Codex 导入及 OAuth/PAT/SSO 创建入口对 `confirm_mixed_channel_risk`、`skip_default_group_bind` 等未知结构字段返回 400 且无确认旁路；`credentials`、`extra` 等动态 map 照常接收并由领域层校验。

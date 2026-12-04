@@ -20,8 +20,8 @@ import (
 // Creation reads the endpoint and matching key in one scoped lookup. The server
 // owns the connection fields, so a client cannot redirect a saved key through
 // a submitted address or enable another protocol alongside the saved one.
-// The provider receives its own credentials, with no runtime dependency on
-// later changes to the supplier or key.
+// The provider stores its own credentials. Address edits explicitly propagate
+// matching supplier changes rather than requiring a runtime lookup.
 
 const (
 	// maxSupplierKeysPerBatch bounds the number of credentials encrypted and

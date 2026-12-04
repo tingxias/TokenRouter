@@ -9,6 +9,7 @@ import (
 
 	"github.com/lib/pq"
 
+	dbent "github.com/TokenFlux/TokenRouter/ent"
 	postgresinfra "github.com/TokenFlux/TokenRouter/internal/infra/postgres"
 	providercore "github.com/TokenFlux/TokenRouter/internal/provider"
 )
@@ -16,6 +17,16 @@ import (
 // provider_supplier_presets.go stores the name and endpoint shared by a
 // supplier's named keys. Metadata reads include the available key choices in
 // display order and keep encrypted credentials out of supplier CRUD results.
+// Existing provider rows do not retain their supplier-key reference, so
+// address edits match the platform, decrypted API key, and previous root URL
+// together. Protocol-specific endpoint copies change only when they still equal
+// that previous URL, preserving provider-specific endpoint overrides.
+//
+// The store locks the supplier and candidate provider rows before writing so a
+// concurrent edit cannot be replaced using a stale address snapshot. Provider
+// credentials, supplier metadata, and the scheduler event share one transaction.
+// Locally owned transactions refresh runtime snapshots after commit, while an
+// outer transaction leaves commit and publication timing with its caller.
 
 const (
 	// Supplier queries share a column order and explicitly project selectable
@@ -31,13 +42,14 @@ const (
 
 // supplierPresetStore persists supplier connection settings and encrypted keys.
 type supplierPresetStore struct {
-	exec postgresinfra.Executor // ProviderStore-owned SQL executor.
+	exec          postgresinfra.Executor // ProviderStore-owned SQL executor.
+	providerStore *ProviderStore         // Transaction and scheduler integration for provider updates.
 }
 
 // NewSupplierPresetStore adapts the shared ProviderStore executor to the
 // supplier preset repository. ProviderStore retains ownership of the SQL pool.
 func NewSupplierPresetStore(store *ProviderStore) providercore.SupplierPresetStore {
-	return &supplierPresetStore{exec: store.sql}
+	return &supplierPresetStore{exec: store.sql, providerStore: store}
 }
 
 // List returns suppliers with their keys, ordered by case-insensitive name and ID.
@@ -60,6 +72,19 @@ func (s *supplierPresetStore) List(ctx context.Context) ([]providercore.Supplier
 		values = append(values, value)
 	}
 	return values, rows.Err()
+}
+
+// Get returns one supplier and its selectable key metadata from the same query.
+func (s *supplierPresetStore) Get(ctx context.Context, id int64) (*providercore.SupplierPreset, error) {
+	value, err := querySupplierPreset(ctx, s.exec, `
+		SELECT `+supplierPresetColumns+`, `+supplierKeyMetadata+`
+		FROM provider_supplier_presets AS supplier
+		WHERE id = $1
+	`, id)
+	if err != nil {
+		return nil, supplierPresetStoreError(err)
+	}
+	return &value, nil
 }
 
 // Create inserts one validated supplier with an empty set of keys. It maps
@@ -89,6 +114,255 @@ func (s *supplierPresetStore) Update(ctx context.Context, id int64, input provid
 		return nil, supplierPresetStoreError(err)
 	}
 	return &value, nil
+}
+
+// UpdateWithProviderEndpoints updates a supplier address and returns its saved metadata.
+// Callers provide the prior supplier snapshot and decrypted named keys, which are
+// compared against provider rows without placing secret values in SQL parameters.
+// The store locks and rechecks the old supplier address before locking candidate
+// providers, then changes only root addresses and protocol slots that still equal
+// the old URL.
+//
+// Provider credentials, supplier metadata, and the scheduler event share the
+// caller's transaction or a transaction opened here. A locally owned transaction
+// commits before runtime snapshots refresh, while an outer transaction leaves
+// commit and publication timing to its owner. Read, write, event, or commit errors
+// prevent a successful result, and deferred rollback discards unfinished local
+// writes.
+func (s *supplierPresetStore) UpdateWithProviderEndpoints(
+	ctx context.Context,
+	current providercore.SupplierPreset,
+	input providercore.SupplierPresetInput,
+	keys []providercore.SupplierEndpointKey,
+) (*providercore.SupplierPreset, error) {
+	if s.providerStore == nil || s.providerStore.client == nil {
+		return nil, errors.New("provider storage is unavailable")
+	}
+
+	baseCtx := ctx
+	contextTx := dbent.TxFromContext(ctx)
+	exec := s.exec
+	var tx *dbent.Tx
+	if contextTx != nil {
+		exec = contextTx.Client()
+	} else {
+		var err error
+		tx, err = s.providerStore.client.Tx(ctx)
+		if err != nil {
+			if !errors.Is(err, dbent.ErrTxStarted) {
+				return nil, err
+			}
+			exec = s.providerStore.client
+		}
+		if tx != nil {
+			// Keep supplier, provider, and outbox writes together so any persistence error rolls back the address change.
+			defer func() { _ = tx.Rollback() }()
+			ctx = dbent.NewTxContext(ctx, tx)
+			exec = tx.Client()
+		}
+	}
+
+	var currentBaseURL string
+	rows, err := exec.QueryContext(ctx, `
+		SELECT base_url
+		FROM provider_supplier_presets
+		WHERE id = $1
+		FOR UPDATE
+	`, current.ID)
+	if err != nil {
+		return nil, err
+	}
+	if !rows.Next() {
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		_ = rows.Close()
+		return nil, providercore.ErrSupplierPresetNotFound
+	}
+	if err := rows.Scan(&currentBaseURL); err != nil {
+		_ = rows.Close()
+		return nil, err
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if currentBaseURL != current.BaseURL {
+		return nil, providercore.ErrSupplierPresetChanged
+	}
+
+	providerIDs, err := supplierProviderIDs(ctx, exec, current.BaseURL, keys)
+	if err != nil {
+		return nil, err
+	}
+	if len(providerIDs) > 0 {
+		result, err := exec.ExecContext(ctx, `
+			WITH endpoint_updates AS (
+				SELECT
+					id,
+					credentials AS previous_credentials,
+					jsonb_set(
+						CASE
+							WHEN jsonb_typeof(credentials -> 'api_base_urls') = 'object' THEN
+								jsonb_set(
+									credentials,
+									'{api_base_urls}',
+									(
+										SELECT COALESCE(
+											jsonb_object_agg(
+												endpoint.slot,
+												CASE
+													WHEN endpoint.value = to_jsonb($2::text) THEN to_jsonb($3::text)
+													ELSE endpoint.value
+												END
+											),
+											'{}'::jsonb
+										)
+										FROM jsonb_each(credentials -> 'api_base_urls') AS endpoint(slot, value)
+									),
+									true
+								)
+							ELSE credentials
+						END,
+						'{base_url}',
+						to_jsonb($3::text),
+						true
+					) AS updated_credentials
+				FROM providers
+				WHERE id = ANY($1::bigint[])
+					AND deleted_at IS NULL
+					AND credentials ->> 'base_url' = $2
+			)
+			UPDATE providers AS provider
+			SET
+				credentials = endpoint_updates.updated_credentials,
+				extra = CASE
+					WHEN provider.platform IN ('openai', 'anthropic')
+						AND provider.type = 'apikey'
+						AND endpoint_updates.previous_credentials IS DISTINCT FROM endpoint_updates.updated_credentials
+						AND (
+							endpoint_updates.previous_credentials -> 'api_key'
+								IS DISTINCT FROM endpoint_updates.updated_credentials -> 'api_key'
+							OR NOT (
+								`+OllamaCloudBaseURLMatchesSQL("endpoint_updates.previous_credentials ->> 'base_url'")+`
+								AND `+OllamaCloudBaseURLMatchesSQL("endpoint_updates.updated_credentials ->> 'base_url'")+`
+							)
+						)
+					THEN (COALESCE(provider.extra, '{}'::jsonb)
+							- 'upstream_billing_probe'
+							- 'upstream_billing_probe_enabled'
+							- 'openai_long_context_billing_enabled')
+						- 'ollama_cloud_usage_session'
+						- 'ollama_cloud_usage_auto_refresh'
+						- 'ollama_cloud_usage_snapshot'
+					WHEN provider.platform IN ('kimi', 'zhipu', 'deepseek')
+						AND provider.type = 'apikey'
+						AND endpoint_updates.previous_credentials IS DISTINCT FROM endpoint_updates.updated_credentials
+					THEN (COALESCE(provider.extra, '{}'::jsonb)
+							- 'upstream_billing_probe'
+							- 'upstream_billing_probe_enabled'
+							- 'openai_long_context_billing_enabled')
+						- 'cn_usage_monitor_snapshot'
+					ELSE COALESCE(provider.extra, '{}'::jsonb)
+						- 'upstream_billing_probe'
+						- 'upstream_billing_probe_enabled'
+						- 'openai_long_context_billing_enabled'
+				END,
+				updated_at = NOW()
+			FROM endpoint_updates
+			WHERE provider.id = endpoint_updates.id
+		`, pq.Array(providerIDs), current.BaseURL, input.BaseURL)
+		if err != nil {
+			return nil, err
+		}
+		affected, err := result.RowsAffected()
+		if err != nil {
+			return nil, err
+		}
+		if affected != int64(len(providerIDs)) {
+			return nil, errors.New("supplier provider set changed during endpoint update")
+		}
+		// The scheduler learns about credential changes only when provider rows and their event commit together.
+		if err := s.providerStore.enqueue(ctx, exec, ProviderBulkChanged, nil, nil, map[string]any{
+			"provider_ids": providerIDs,
+		}); err != nil {
+			return nil, err
+		}
+	}
+
+	value, err := querySupplierPreset(ctx, exec, `
+		UPDATE provider_supplier_presets AS supplier
+		SET name = $2, base_url = $3, updated_at = NOW()
+		WHERE id = $1
+		RETURNING `+supplierPresetColumns+`, `+supplierKeyMetadata+`
+	`, current.ID, input.Name, input.BaseURL)
+	if err != nil {
+		return nil, supplierPresetStoreError(err)
+	}
+	if tx != nil {
+		// Commit both configuration changes and the scheduler event before refreshing the runtime snapshot from durable state.
+		if err := tx.Commit(); err != nil {
+			return nil, err
+		}
+	}
+	// A caller-owned transaction controls later publication. Locally committed updates refresh the matching snapshots here.
+	if contextTx == nil && len(providerIDs) > 0 {
+		s.providerStore.afterChanges(baseCtx, providerIDs)
+	}
+	return &value, nil
+}
+
+// supplierProviderIDs returns provider IDs whose platform, key, and endpoint match supplier credentials.
+// Call it inside the endpoint update transaction so its row locks remain held through credential replacement.
+// An empty key set returns no IDs and avoids locking unrelated provider rows.
+func supplierProviderIDs(ctx context.Context, exec postgresinfra.Executor, baseURL string, keys []providercore.SupplierEndpointKey) ([]int64, error) {
+	if len(keys) == 0 {
+		return nil, nil
+	}
+	matchingKeys := make(map[providercore.SupplierEndpointKey]struct{}, len(keys))
+	platformSet := make(map[string]struct{}, len(keys))
+	for _, key := range keys {
+		matchingKeys[key] = struct{}{}
+		platformSet[key.Platform] = struct{}{}
+	}
+	platforms := make([]string, 0, len(platformSet))
+	for platform := range platformSet {
+		platforms = append(platforms, platform)
+	}
+
+	rows, err := exec.QueryContext(ctx, `
+		SELECT id, platform, credentials ->> 'api_key'
+		FROM providers
+		WHERE deleted_at IS NULL
+			AND type = $2
+			AND platform = ANY($3::text[])
+			AND credentials ->> 'base_url' = $1
+		FOR UPDATE
+	`, baseURL, providercore.ProviderTypeAPIKey, pq.Array(platforms))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	ids := make([]int64, 0)
+	for rows.Next() {
+		var id int64
+		var platform string
+		var apiKey sql.NullString
+		if err := rows.Scan(&id, &platform, &apiKey); err != nil {
+			return nil, err
+		}
+		key := providercore.SupplierEndpointKey{Platform: platform, APIKey: apiKey.String}
+		if _, ok := matchingKeys[key]; apiKey.Valid && ok {
+			ids = append(ids, id)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	return ids, nil
 }
 
 // Delete removes the supplier and its keys through the database foreign key.
