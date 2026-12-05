@@ -908,11 +908,10 @@ var ManagementOperations = map[string]*adminapi.Operation{
 		ID:     "providers.models.sync_upstream_preview.create",
 		Module: "providers",
 		Title:  "Sync Upstream Models Preview",
-		Description: "SyncUpstreamModelsPreview strictly binds temporary API-key credentials and queries an " +
-			"unsaved provider record. It applies the same sanitized error categories as stored-provider " +
-			"synchronization, and the handler performs no provider configuration write. Omitted body " +
-			"fields follow the HTTP handler defaults; explicit null and empty collections retain their " +
-			"documented meanings.",
+		Description: "SyncUpstreamModelsPreview queries an unsaved provider using temporary API-key credentials " +
+			"or a saved supplier-key reference. Saved supplier keys resolve their current endpoint and secret " +
+			"server-side. The handler applies stored-provider error categories and performs no provider " +
+			"configuration write. Omitted body fields follow the HTTP handler defaults.",
 		Method:      "POST",
 		Path:        "/api/v1/admin/providers/models/sync-upstream-preview",
 		Response:    "json",
@@ -1625,13 +1624,14 @@ type ProviderBatchClearErrorRequest struct {
 	ProviderIDs []int64 `json:"provider_ids"` // requested provider identifier list
 }
 
-// ProviderModelsSyncPreviewRequest carries the administrative request decoded by its existing HTTP handler.
+// ProviderModelsSyncPreviewRequest selects temporary credentials or a saved supplier key for an unsaved model query.
 type ProviderModelsSyncPreviewRequest struct {
-	ProviderMode string `json:"provider_mode,omitempty"`     // selected OpenCode service mode
-	Platform     string `json:"platform" binding:"required"` // temporary upstream platform identifier
-	Type         string `json:"type" binding:"required"`     // temporary provider authentication kind
-	BaseURL      string `json:"base_url"`                    // temporary upstream root URL
-	APIKey       string `json:"api_key" binding:"required"`  // temporary upstream API key
+	ProviderMode string                         `json:"provider_mode,omitempty"`     // selected OpenCode service mode
+	Platform     string                         `json:"platform" binding:"required"` // temporary upstream platform identifier
+	Type         string                         `json:"type" binding:"required"`     // temporary provider authentication kind
+	BaseURL      string                         `json:"base_url"`                    // temporary URL, omitted for a saved key
+	APIKey       string                         `json:"api_key"`                     // temporary API Key, required without a saved key
+	SupplierKey  *provider.SupplierKeyReference `json:"supplier_key,omitempty"`      // saved supplier key resolved by the server
 }
 
 // GrokOAuthProviderCreateRequest carries the administrative request decoded by its existing HTTP handler.

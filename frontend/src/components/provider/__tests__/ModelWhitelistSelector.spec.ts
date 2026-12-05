@@ -171,6 +171,25 @@ describe('ModelWhitelistSelector', () => {
     expect(showSuccess).toHaveBeenCalled()
   })
 
+  // A create form can select an encrypted supplier key without exposing its secret to the
+  // browser. The selector must keep its sync action visible and submit only the saved reference.
+  it('创建提供商时使用供应商 Key 引用预览上游模型', async () => {
+    syncUpstreamModelsPreview.mockResolvedValue({ models: ['gpt-5.1', 'o3'] })
+    const syncCredentials = {
+      platform: 'openai',
+      type: 'apikey',
+      supplier_key: { supplier_id: 7, key_id: 12 },
+    }
+    const wrapper = mountSelector({ syncCredentials })
+
+    const button = syncButton(wrapper)
+    await button.trigger('click')
+
+    expect(syncUpstreamModelsPreview).toHaveBeenCalledWith(syncCredentials, expect.any(AbortSignal))
+    expect(syncUpstreamModels).not.toHaveBeenCalled()
+    expect(wrapper.emitted('update:modelValue')?.[0]?.[0]).toEqual(['gpt-5.1', 'o3'])
+  })
+
   // An edit form supplies both a saved provider ID and preview credentials.
   // Synchronization must prefer the saved-provider endpoint and merge its model result
   // into the emitted selection.

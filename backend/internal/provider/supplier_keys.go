@@ -11,17 +11,20 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 )
 
-// supplier_keys.go stores named upstream credentials and applies them to new
-// provider records. A key belongs to one supplier and chooses one native
-// protocol within its API Key platform. Multiple keys can use different
-// adapters at the same address. Supplier API responses contain only key
-// metadata, and the repository receives authenticated ciphertext on writes.
+// supplier_keys.go stores named upstream credentials and resolves them for
+// provider creation or unsaved model discovery. A key belongs to one supplier
+// and chooses one native protocol within its API Key platform. Multiple keys
+// can use different adapters at the same address. Supplier API responses
+// contain only key metadata, and the repository receives authenticated
+// ciphertext on writes.
 //
-// Creation reads the endpoint and matching key in one scoped lookup. The server
-// owns the connection fields, so a client cannot redirect a saved key through
-// a submitted address or enable another protocol alongside the saved one.
-// The provider stores its own credentials. Address edits explicitly propagate
-// matching supplier changes, and key rotations update provider rows in place.
+// Creation and model previews read the endpoint and matching key in one scoped
+// lookup. The server owns the connection fields, so a client cannot redirect a
+// saved key through a submitted address or enable another protocol alongside
+// the saved one. Creation stores resolved credentials on the provider, while
+// model previews use the same credentials only for their live query. Address
+// edits explicitly propagate matching supplier changes, and key rotations
+// update provider rows in place.
 
 const (
 	// maxSupplierKeysPerBatch bounds the number of credentials encrypted and
@@ -204,6 +207,25 @@ func (s *SupplierPresetService) withSupplierKey(ctx context.Context, input *Crea
 	delete(resolved.Credentials, "api_base_urls")
 	applySupplierKeyEndpoint(&resolved, key.Protocol, baseURL)
 	return &resolved, nil
+}
+
+// ResolveForModelPreview resolves one saved supplier key into an unsaved API Key provider record for discovery.
+// The scoped key, current endpoint, platform, and native protocol are validated before its credentials reach model synchronization.
+func (s *SupplierPresetService) ResolveForModelPreview(ctx context.Context, platform string, ref SupplierKeyReference) (*Record, error) {
+	input, err := s.withSupplierKey(ctx, &CreateProviderInput{
+		Platform:    platform,
+		Type:        ProviderTypeAPIKey,
+		Credentials: make(map[string]any),
+		SupplierKey: &ref,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &Record{
+		Platform:    input.Platform,
+		Type:        input.Type,
+		Credentials: input.Credentials,
+	}, nil
 }
 
 // prepareKey validates supplier key metadata and encrypts a supplied secret.

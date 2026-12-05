@@ -14,11 +14,12 @@ import (
 )
 
 // management_model_sync.go handles live model queries for saved providers and
-// unsaved credential previews.
+// unsaved credential or supplier-key previews.
 // Live model queries use the model-sync use case for stored or temporary
 // credentials. The HTTP layer distinguishes local configuration failures from
-// upstream failures and sends sanitized messages; preview constructs an unsaved
-// record, including the requested service mode, so query results can be
+// upstream failures and sends sanitized messages. Preview resolves a saved
+// supplier-key reference on the server or constructs a record from temporary
+// credentials, including the requested service mode, so results can be
 // inspected before provider creation.
 
 // SyncUpstreamModels loads provider credentials and requests a live
@@ -79,11 +80,10 @@ func (h *ManagementHandler) SyncUpstreamModels(c *gin.Context) {
 	response.Success(c, result)
 }
 
-// SyncUpstreamModelsPreview strictly binds temporary API-key credentials and
-// queries an unsaved provider record. A blank provider_mode stays absent so the
-// record uses its platform default mode. It applies the same sanitized error
-// categories as stored-provider synchronization, and the handler performs no
-// provider configuration write.
+// SyncUpstreamModelsPreview queries an unsaved provider using temporary credentials or a saved supplier-key reference.
+// Supplier-key previews reject client credential and endpoint overrides, then resolve the current saved connection on the server.
+// A blank provider_mode stays absent so the record uses its platform default mode.
+// The handler applies stored-provider error categories and performs no provider configuration write.
 // POST /api/v1/admin/providers/models/sync-upstream-preview
 func (h *ManagementHandler) SyncUpstreamModelsPreview(c *gin.Context) {
 	var req ProviderModelsSyncPreviewRequest
@@ -92,21 +92,51 @@ func (h *ManagementHandler) SyncUpstreamModelsPreview(c *gin.Context) {
 		return
 	}
 
-	tempProvider := &providercore.Record{
-		Platform: req.Platform,
-		Type:     req.Type,
-		Credentials: map[string]any{
-			"api_key":  req.APIKey,
-			"base_url": req.BaseURL,
-		},
-	}
-	if req.ProviderMode != "" {
-		tempProvider.Credentials["provider_mode"] = req.ProviderMode
-	}
-
 	if h.models == nil {
 		response.InternalError(c, "Provider test service is not configured")
 		return
+	}
+
+	var tempProvider *providercore.Record
+	if req.SupplierKey != nil {
+		if req.Type != string(providercore.ProviderTypeAPIKey) {
+			response.BadRequest(c, "Supplier key previews require API Key authentication")
+			return
+		}
+		if req.APIKey != "" || req.BaseURL != "" {
+			response.BadRequest(c, "Supplier key previews use saved credentials and endpoint settings")
+			return
+		}
+		if h.supplierKeyModelPreview == nil {
+			response.InternalError(c, "Supplier key preview service is not configured")
+			return
+		}
+		var err error
+		tempProvider, err = h.supplierKeyModelPreview.ResolveForModelPreview(
+			c.Request.Context(),
+			req.Platform,
+			*req.SupplierKey,
+		)
+		if err != nil {
+			response.ErrorFrom(c, err)
+			return
+		}
+	} else {
+		if req.APIKey == "" {
+			response.BadRequest(c, "api_key is required")
+			return
+		}
+		tempProvider = &providercore.Record{
+			Platform: req.Platform,
+			Type:     req.Type,
+			Credentials: map[string]any{
+				"api_key":  req.APIKey,
+				"base_url": req.BaseURL,
+			},
+		}
+	}
+	if req.ProviderMode != "" {
+		tempProvider.Credentials["provider_mode"] = req.ProviderMode
 	}
 
 	result, err := h.models.Query(c.Request.Context(), tempProvider)

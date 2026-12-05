@@ -499,6 +499,41 @@ func TestCreateProvidersFromNamedSupplierKeys(t *testing.T) {
 	require.Same(t, lastCreated, providers.createdProvider)
 }
 
+// TestSupplierPresetServiceResolveForModelPreview reuses the stored key resolver without persisting a provider.
+// It verifies that preview receives the current endpoint, decrypted secret, and selected native protocol.
+func TestSupplierPresetServiceResolveForModelPreview(t *testing.T) {
+	const secret = "fixture-preview-secret"
+	store := &supplierPresetStoreFixture{
+		keyOwner: 7,
+		keys: []StoredSupplierKey{{
+			SupplierKey: SupplierKey{
+				ID:       1,
+				Name:     "Codex",
+				Platform: PlatformOpenAI,
+				Protocol: capability.ProtocolOpenAIResponses,
+			},
+			Ciphertext: base64.StdEncoding.EncodeToString([]byte(secret)),
+		}},
+	}
+	service := NewSupplierPresetService(store, func(value string) (string, error) {
+		return value, nil
+	}, supplierKeyCipherFixture{})
+
+	record, err := service.ResolveForModelPreview(t.Context(), PlatformOpenAI, SupplierKeyReference{
+		SupplierID: 7,
+		KeyID:      1,
+	})
+
+	require.NoError(t, err)
+	require.Zero(t, record.ID)
+	require.Equal(t, ProviderTypeAPIKey, record.Type)
+	require.Equal(t, PlatformOpenAI, record.Platform)
+	require.Equal(t, secret, record.GetCredential("api_key"))
+	require.Equal(t, "https://relay.example.test/v1", record.GetCredential("base_url"))
+	require.Equal(t, []capability.ProtocolID{capability.ProtocolOpenAIResponses}, record.UpstreamProtocols())
+	require.Zero(t, store.calls)
+}
+
 // TestSupplierPresetServiceUpdatePropagatesEndpoint verifies that providers created from named supplier keys follow later address edits.
 // It exercises provider creation and supplier maintenance together, including protocol-specific endpoint copies and unrelated credentials.
 func TestSupplierPresetServiceUpdatePropagatesEndpoint(t *testing.T) {

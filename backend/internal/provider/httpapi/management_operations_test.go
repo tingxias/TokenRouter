@@ -8,8 +8,9 @@ import (
 
 // management_operations_test.go checks model synchronization permissions against
 // their public argument schemas. Saved-provider discovery accepts a record ID,
-// while temporary destinations and credentials belong to the separately authorized
-// preview operation, keeping synchronization permission tied to saved settings.
+// while temporary credentials or saved supplier-key references belong to the
+// separately authorized preview operation, keeping saved synchronization bound
+// to persisted settings.
 
 // TestModelSyncOperationCannotOverrideStoredCredentials exercises the public MCP
 // schema for the saved-provider operation. Caller-provided destinations, mode changes,
@@ -28,5 +29,9 @@ func TestModelSyncOperationCannotOverrideStoredCredentials(t *testing.T) {
 	preview := ManagementOperations["providers.models.sync_upstream_preview.create"]
 	require.NotEqual(t, operation.ID, preview.ID)
 	require.NoError(t, preview.Validate(map[string]any{"body": map[string]any{"platform": "opencode", "type": "apikey", "provider_mode": "go", "api_key": "temporary-key", "base_url": "https://preview.example"}}))
-	require.Error(t, preview.Validate(map[string]any{"body": map[string]any{"platform": "opencode", "type": "apikey", "base_url": "https://preview.example"}}))
+	require.NoError(t, preview.Validate(map[string]any{"body": map[string]any{
+		"platform":     "openai",
+		"type":         "apikey",
+		"supplier_key": map[string]any{"supplier_id": 7, "key_id": 12},
+	}}))
 }

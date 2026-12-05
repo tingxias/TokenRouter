@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -20,11 +21,12 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 )
 
-// management_model_sync_test.go checks stored and preview model-query HTTP
-// responses. Errors distinguish invalid local credentials from upstream
-// failures and return safe messages. management_model_sync.go is tested through
-// the production model catalogue adapter with fixed consumable responses,
-// including preview parsing and duplicate-ID normalization.
+// management_model_sync_test.go checks stored-provider and unsaved model-query
+// HTTP responses, including previews resolved from saved supplier-key references.
+// Errors distinguish invalid local credentials from upstream failures and return
+// safe messages. management_model_sync.go is tested through the production model
+// catalogue adapter with fixed consumable responses, including preview parsing,
+// duplicate-ID normalization, and server-side supplier-key resolution.
 
 // syncUpstreamHTTPUpstream returns a controlled model-list response or injected
 // transport error.
@@ -35,6 +37,26 @@ type syncUpstreamHTTPUpstream struct {
 	resp     *http.Response  // borrowed consumable upstream response
 	err      error           // injected upstream transport failure
 	requests []*http.Request // captured upstream query requests
+}
+
+// syncUpstreamSupplierKeyPreviewFixture resolves a fixed provider record and captures the reference.
+type syncUpstreamSupplierKeyPreviewFixture struct {
+	record   *providercore.Record              // Controlled provider record.
+	platform string                            // Requested provider platform.
+	ref      providercore.SupplierKeyReference // Requested saved key identity.
+	calls    int                               // Resolver invocation count.
+}
+
+// ResolveForModelPreview returns the fixture record and captures its selected supplier key.
+func (f *syncUpstreamSupplierKeyPreviewFixture) ResolveForModelPreview(
+	_ context.Context,
+	platform string,
+	ref providercore.SupplierKeyReference,
+) (*providercore.Record, error) {
+	f.platform = platform
+	f.ref = ref
+	f.calls++
+	return f.record, nil
 }
 
 // TestProviderHandlerSyncUpstreamModels_ConfigErrorReturnsBadRequest loads an
@@ -130,6 +152,71 @@ func TestProviderHandlerSyncUpstreamModelsPreview_UsesProvidedCredentials(t *tes
 	require.Equal(t, []string{"gpt-5.1", "o3"}, resp.Data.Models)
 }
 
+// TestProviderHandlerSyncUpstreamModelsPreview_UsesSavedSupplierKey supplies a saved key reference without secret fields.
+// The handler resolves the current provider credentials on the server and sends only model IDs back to the browser.
+func TestProviderHandlerSyncUpstreamModelsPreview_UsesSavedSupplierKey(t *testing.T) {
+	const secret = "supplier-preview-secret"
+	resolver := &syncUpstreamSupplierKeyPreviewFixture{
+		record: &providercore.Record{
+			Platform: capability.PlatformOpenAI,
+			Type:     capability.ProviderTypeAPIKey,
+			Credentials: map[string]any{
+				"api_key":  secret,
+				"base_url": "https://supplier.example/v1",
+			},
+		},
+	}
+	upstream := &syncUpstreamHTTPUpstream{resp: &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"application/json"}},
+		Body:       io.NopCloser(strings.NewReader(`{"data":[{"id":"gpt-5.1"}]}`)),
+	}}
+	router := setupSyncUpstreamModelsRouter(newManagementMutationFixture(), upstream, resolver)
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(
+		http.MethodPost,
+		"/api/v1/admin/providers/models/sync-upstream-preview",
+		strings.NewReader(`{"platform":"openai","type":"apikey","supplier_key":{"supplier_id":7,"key_id":12}}`),
+	)
+	req.Header.Set("Content-Type", "application/json")
+	router.ServeHTTP(rec, req)
+
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Equal(t, 1, resolver.calls)
+	require.Equal(t, capability.PlatformOpenAI, resolver.platform)
+	require.Equal(t, providercore.SupplierKeyReference{SupplierID: 7, KeyID: 12}, resolver.ref)
+	require.Len(t, upstream.requests, 1)
+	require.Equal(t, "Bearer "+secret, upstream.requests[0].Header.Get("Authorization"))
+	require.Contains(t, rec.Body.String(), "gpt-5.1")
+	require.NotContains(t, rec.Body.String(), secret)
+}
+
+// TestProviderHandlerSyncUpstreamModelsPreview_RejectsSupplierKeyOverrides attempts to replace saved connection fields.
+// The request must fail before resolving the key or making an authenticated upstream call.
+func TestProviderHandlerSyncUpstreamModelsPreview_RejectsSupplierKeyOverrides(t *testing.T) {
+	resolver := &syncUpstreamSupplierKeyPreviewFixture{record: &providercore.Record{
+		Platform:    capability.PlatformOpenAI,
+		Type:        capability.ProviderTypeAPIKey,
+		Credentials: map[string]any{"api_key": "stored-key", "base_url": "https://supplier.example/v1"},
+	}}
+	upstream := &syncUpstreamHTTPUpstream{}
+	router := setupSyncUpstreamModelsRouter(newManagementMutationFixture(), upstream, resolver)
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(
+		http.MethodPost,
+		"/api/v1/admin/providers/models/sync-upstream-preview",
+		strings.NewReader(`{"platform":"openai","type":"apikey","supplier_key":{"supplier_id":7,"key_id":12},"api_key":"replacement"}`),
+	)
+	req.Header.Set("Content-Type", "application/json")
+	router.ServeHTTP(rec, req)
+
+	require.Equal(t, http.StatusBadRequest, rec.Code)
+	require.Zero(t, resolver.calls)
+	require.Empty(t, upstream.requests)
+	require.NotContains(t, rec.Body.String(), "replacement")
+}
+
 // TestProviderHandlerSyncUpstreamModelsPreview_ConfigErrorReturnsBadRequest
 // omits the required temporary API key from preview JSON. Binding rejects the
 // request with 400 and exposes the required-field message before querying
@@ -170,15 +257,23 @@ func (u *syncUpstreamHTTPUpstream) DoWithTLS(req *http.Request, proxyURL string,
 
 // setupSyncUpstreamModelsRouter mounts stored and preview model queries using
 // the production catalogue parser and URL policy. The supplied transport
-// controls responses, and an eight-MiB body limit bounds parsed fixture
-// results.
-func setupSyncUpstreamModelsRouter(adminSvc ProviderManagement, upstream provideradapter.QoderTransport) *gin.Engine {
+// controls responses, an optional resolver enables saved supplier-key previews,
+// and an eight-MiB body limit bounds parsed fixture results.
+func setupSyncUpstreamModelsRouter(
+	adminSvc ProviderManagement,
+	upstream provideradapter.QoderTransport,
+	supplierKeyPreview ...SupplierKeyModelPreviewResolver,
+) *gin.Engine {
 	router := gin.New()
 	modelPolicy := egress.OperatorURLPolicy{}
 	catalogue := &provideradapter.ModelCatalogue{Transport: upstream, Options: provideradapter.ModelCatalogueOptions{ValidateURL: modelPolicy.Validate, OperatorValidator: modelPolicy.Validate, BodyLimit: 8 * 1024 * 1024, CodexModelsURL: provideradapter.DefaultCodexModelsURL}}
 	models := providercore.NewModelSyncService(catalogue.FetchUpstreamSupportedModels)
 	models.Suggest = providercore.OpenCodeProtocolSuggestions(nil)
-	handler := NewManagementHandler(adminSvc, ManagementOptions{Models: models})
+	options := ManagementOptions{Models: models}
+	if len(supplierKeyPreview) > 0 {
+		options.SupplierKeyModelPreview = supplierKeyPreview[0]
+	}
+	handler := NewManagementHandler(adminSvc, options)
 	router.POST("/api/v1/admin/providers/:id/models/sync-upstream", handler.SyncUpstreamModels)
 	router.POST("/api/v1/admin/providers/models/sync-upstream-preview", handler.SyncUpstreamModelsPreview)
 	return router

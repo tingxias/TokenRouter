@@ -87,6 +87,13 @@ type ProviderRuntimePresenter interface {
 // handler dependency.
 type ProviderRuntimePresenterFunc func(context.Context, *providercore.Record) ProviderWithConcurrency
 
+// SupplierKeyModelPreviewResolver resolves saved supplier credentials for unsaved model discovery.
+type SupplierKeyModelPreviewResolver interface {
+	// ResolveForModelPreview returns the current saved connection as an unsaved API Key provider record.
+	// The method validates the scoped key and current endpoint before exposing credentials to model discovery.
+	ResolveForModelPreview(context.Context, string, providercore.SupplierKeyReference) (*providercore.Record, error)
+}
+
 // ManagementHandler binds HTTP provider requests to administrative use cases
 // and response presentation. Its service and callback references are borrowed;
 // configure the dependencies reached by each mounted endpoint and keep them
@@ -94,21 +101,22 @@ type ProviderRuntimePresenterFunc func(context.Context, *providercore.Record) Pr
 type ManagementHandler struct {
 	idempotencyhttp.Executor // administrator write idempotency binding
 
-	models           *providercore.ModelSyncService                    // live upstream model queries
-	supplierPresets  *SupplierPresetsHandler                           // public supplier connection presets
-	reports          ProviderReportOptions                             // local usage report callbacks
-	catalog          *routing.AdminCatalog                             // administrator model eligibility catalogue
-	modelDefaults    providercore.ModelMappingDefaults                 // platform mapping default callbacks
-	modelRules       func(*providercore.Record) routing.CatalogueRules // per-record catalogue rules callback
-	listing          *providercore.ManagementList                      // paginated runtime list use case
-	runtimePresenter *RuntimePresenter                                 // loaded list response presentation
-	recovery         *providercore.RecoveryService                     // recoverable runtime state maintenance
-	batch            *providercore.ManagementBatch                     // bounded administrative batch use case
-	managed          *providercore.ManagedRefreshService               // credential refresh and reauthorization
-	adminService     ProviderManagement                                // provider administrative storage operations
-	presenter        ProviderRuntimePresenter                          // individual record response presenter
-	ollamaCloudUsage *providercore.OllamaCloudUsageService             // optional shared Ollama usage resolution
-	privacy          ProviderCreationPrivacy                           // creation privacy observation callbacks
+	models                  *providercore.ModelSyncService                    // live upstream model queries
+	supplierPresets         *SupplierPresetsHandler                           // public supplier connection presets
+	supplierKeyModelPreview SupplierKeyModelPreviewResolver                   // saved-key resolution for temporary model discovery
+	reports                 ProviderReportOptions                             // local usage report callbacks
+	catalog                 *routing.AdminCatalog                             // administrator model eligibility catalogue
+	modelDefaults           providercore.ModelMappingDefaults                 // platform mapping default callbacks
+	modelRules              func(*providercore.Record) routing.CatalogueRules // per-record catalogue rules callback
+	listing                 *providercore.ManagementList                      // paginated runtime list use case
+	runtimePresenter        *RuntimePresenter                                 // loaded list response presentation
+	recovery                *providercore.RecoveryService                     // recoverable runtime state maintenance
+	batch                   *providercore.ManagementBatch                     // bounded administrative batch use case
+	managed                 *providercore.ManagedRefreshService               // credential refresh and reauthorization
+	adminService            ProviderManagement                                // provider administrative storage operations
+	presenter               ProviderRuntimePresenter                          // individual record response presenter
+	ollamaCloudUsage        *providercore.OllamaCloudUsageService             // optional shared Ollama usage resolution
+	privacy                 ProviderCreationPrivacy                           // creation privacy observation callbacks
 	// afterCreate receives the captured creation record after a successful
 	// response operation. Idempotent replay supplies nil, so callbacks handle that
 	// value before reading fields.
@@ -136,20 +144,21 @@ type ProviderCreationPrivacy interface {
 // management endpoints. Construction retains these service and callback
 // references; their owners manage shutdown after the handlers finish using them.
 type ManagementOptions struct {
-	Models           *providercore.ModelSyncService                    // live upstream model queries
-	SupplierPresets  *SupplierPresetsHandler                           // public supplier connection presets
-	Reports          ProviderReportOptions                             // local usage report callbacks
-	Catalog          *routing.AdminCatalog                             // administrator model eligibility catalogue
-	ModelDefaults    providercore.ModelMappingDefaults                 // platform mapping default callbacks
-	ModelRules       func(*providercore.Record) routing.CatalogueRules // per-record catalogue rules callback
-	List             *providercore.ManagementList                      // paginated runtime list use case
-	RuntimePresenter *RuntimePresenter                                 // loaded list response presentation
-	Recovery         *providercore.RecoveryService                     // recoverable runtime state maintenance
-	Batch            *providercore.ManagementBatch                     // bounded administrative batch use case
-	Managed          *providercore.ManagedRefreshService               // credential refresh and reauthorization
-	Presenter        ProviderRuntimePresenter                          // individual record response presenter
-	Ollama           *providercore.OllamaCloudUsageService             // optional shared Ollama usage resolution
-	Privacy          ProviderCreationPrivacy                           // creation privacy observation callbacks
+	Models                  *providercore.ModelSyncService                    // live upstream model queries
+	SupplierPresets         *SupplierPresetsHandler                           // public supplier connection presets
+	SupplierKeyModelPreview SupplierKeyModelPreviewResolver                   // saved-key resolution for temporary model discovery
+	Reports                 ProviderReportOptions                             // local usage report callbacks
+	Catalog                 *routing.AdminCatalog                             // administrator model eligibility catalogue
+	ModelDefaults           providercore.ModelMappingDefaults                 // platform mapping default callbacks
+	ModelRules              func(*providercore.Record) routing.CatalogueRules // per-record catalogue rules callback
+	List                    *providercore.ManagementList                      // paginated runtime list use case
+	RuntimePresenter        *RuntimePresenter                                 // loaded list response presentation
+	Recovery                *providercore.RecoveryService                     // recoverable runtime state maintenance
+	Batch                   *providercore.ManagementBatch                     // bounded administrative batch use case
+	Managed                 *providercore.ManagedRefreshService               // credential refresh and reauthorization
+	Presenter               ProviderRuntimePresenter                          // individual record response presenter
+	Ollama                  *providercore.OllamaCloudUsageService             // optional shared Ollama usage resolution
+	Privacy                 ProviderCreationPrivacy                           // creation privacy observation callbacks
 	// AfterCreate receives the captured creation record after a successful
 	// response operation. Idempotent replay supplies nil, so callbacks handle that
 	// value before reading fields.
@@ -168,7 +177,25 @@ func (f ProviderRuntimePresenterFunc) Present(ctx context.Context, v *providerco
 // constructor supplies no substitutes or background lifecycle and retains
 // callback references.
 func NewManagementHandler(admin ProviderManagement, options ManagementOptions) *ManagementHandler {
-	return &ManagementHandler{models: options.Models, supplierPresets: options.SupplierPresets, reports: options.Reports, catalog: options.Catalog, modelDefaults: options.ModelDefaults, modelRules: options.ModelRules, listing: options.List, runtimePresenter: options.RuntimePresenter, recovery: options.Recovery, batch: options.Batch, managed: options.Managed, adminService: admin, presenter: options.Presenter, ollamaCloudUsage: options.Ollama, privacy: options.Privacy, afterCreate: options.AfterCreate}
+	return &ManagementHandler{
+		models:                  options.Models,
+		supplierPresets:         options.SupplierPresets,
+		supplierKeyModelPreview: options.SupplierKeyModelPreview,
+		reports:                 options.Reports,
+		catalog:                 options.Catalog,
+		modelDefaults:           options.ModelDefaults,
+		modelRules:              options.ModelRules,
+		listing:                 options.List,
+		runtimePresenter:        options.RuntimePresenter,
+		recovery:                options.Recovery,
+		batch:                   options.Batch,
+		managed:                 options.Managed,
+		adminService:            admin,
+		presenter:               options.Presenter,
+		ollamaCloudUsage:        options.Ollama,
+		privacy:                 options.Privacy,
+		afterCreate:             options.AfterCreate,
+	}
 }
 
 // SupplierPresets returns the provider-owned supplier handler for registration

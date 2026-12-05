@@ -2548,11 +2548,22 @@ function onCnPresetSelect(preset: {
   apiKeyBaseUrl.value = adaptiveBaseUrls.value.chat_completions
 }
 
-// syncPreviewCredentials supplies entered API Key credentials to model discovery;
-// absent manual keys and saved supplier selections disable preview. Adaptive CN
-// discovery uses the Chat endpoint, and platforms with modes send the drafted mode.
+// syncPreviewCredentials supplies temporary API Key credentials or a saved supplier-key
+// reference for model discovery. A supplier without a selected key cannot be previewed.
+// Adaptive CN discovery uses the Chat endpoint, and platform modes use the current draft.
 const syncPreviewCredentials = computed(() => {
+  const supplierKey = selectedSupplierKey.value
+  const supplier = selectedSupplierPreset.value
+  if (supplierKey && supplier) {
+    return {
+      platform: supplierKey.platform,
+      type: 'apikey',
+      supplier_key: { supplier_id: supplier.id, key_id: supplierKey.id },
+      provider_mode: modeChoices.value.length > 0 ? providerMode.value : undefined,
+    }
+  }
   if (selectedSupplierPresetId.value !== null) return undefined
+
   const apiKey = apiKeyBatchEnabled.value
     ? apiKeyBatchRows.value.find((row) => row.apiKey.trim())?.apiKey.trim()
     : apiKeyValue.value.trim()

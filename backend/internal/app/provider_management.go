@@ -197,7 +197,7 @@ func provideProviderManagement(admin *provider.Admin, presenter *providerhttp.Ru
 		}
 		return value, nil
 	}
-	return providerhttp.NewManagementHandler(admin, providerhttp.ManagementOptions{Models: models, SupplierPresets: providerhttp.NewSupplierPresetsHandler(suppliers), Reports: providerhttp.ProviderReportOptions{Now: calendar.Now, StartOfDay: calendar.StartOfDay, Query: query}, Catalog: catalog, ModelDefaults: provideradapter.ModelDefaults(), ModelRules: func(v *provider.Record) routing.CatalogueRules {
+	return providerhttp.NewManagementHandler(admin, providerhttp.ManagementOptions{Models: models, SupplierPresets: providerhttp.NewSupplierPresetsHandler(suppliers), SupplierKeyModelPreview: suppliers, Reports: providerhttp.ProviderReportOptions{Now: calendar.Now, StartOfDay: calendar.StartOfDay, Query: query}, Catalog: catalog, ModelDefaults: provideradapter.ModelDefaults(), ModelRules: func(v *provider.Record) routing.CatalogueRules {
 		return (gatewayprovider.ModelPolicy{Record: v}).CatalogueRules()
 	}, List: listing, RuntimePresenter: presenter, Recovery: recovery, Batch: provider.NewManagementBatch(admin, managed, provider.ManagementCreationOptions{Privacy: privacy, Background: tasks.Go, AfterCreate: func(v *provider.Record) {
 		if v == nil {

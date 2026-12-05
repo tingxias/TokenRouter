@@ -293,7 +293,12 @@ describe('CreateProviderModal OpenAI provider options', () => {
       expect(wrapper.get('[data-testid="create-provider-supplier-url"]').text()).toBe(
         'https://supplier.example/v1',
       )
-      expect(wrapper.getComponent(ModelRestrictionFields).props('syncCredentials')).toBeUndefined()
+      expect(wrapper.getComponent(ModelRestrictionFields).props('syncCredentials')).toEqual({
+        platform,
+        type: 'apikey',
+        supplier_key: { supplier_id: 1, key_id: keyId },
+        provider_mode: undefined,
+      })
       await wrapper.get('#create-provider-form').trigger('submit.prevent')
       await flushPromises()
 

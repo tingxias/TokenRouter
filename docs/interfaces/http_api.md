@@ -198,6 +198,7 @@ RequestLogger
   - `POST /api/v1/admin/providers/:id/advanced-scheduler-score/preview`：接受 `group_id` 及可选 `requested_model`、`sticky_provider_id`、`previous_response_provider_id` 做无状态模拟，拒绝其他字段。不支持 previous-response 的提供商返回 `ignored`；分组摘要无平台字段，未关联目标分组标记 `group_mismatch`。
   - 硬过滤范围：复用仅凭请求信息可判断的硬过滤；endpoint、transport、compact、media 等依赖请求上下文的能力标记 `not_evaluated`。
 - 同步、导入与用量：
+  - `POST /api/v1/admin/providers/models/sync-upstream-preview` 可用临时 API Key 凭据或 `supplier_key: { supplier_id, key_id }` 查询未保存提供商的上游模型。供应商 Key 由服务端按当前保存的地址和密钥解析，预览不写入提供商配置。
   - CRS 同步与预览位于 `/api/v1/admin/providers/sync/crs` 和 `/preview`，默认同步代理（传 `false` 关闭）；"只创建选中项"传空集时已存在提供商照常更新。
   - Codex session 导入位于 `/api/v1/admin/providers/import/codex-session`，含请求校验、逐项结果和幂等 scope。
   - Ollama Cloud 的设置、状态、会话和刷新路由需管理员认证，敏感会话内容不回显。

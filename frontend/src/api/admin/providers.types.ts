@@ -1365,17 +1365,24 @@ export interface SyncUpstreamModelsResult {
   model_protocols?: Record<string, ProtocolID> // Suggested protocol per model.
 }
 
-// SyncUpstreamPreviewParams supplies platform, provider type and temporary
-// credentials for an upstream model preview.
-export interface SyncUpstreamPreviewParams {
+// SyncUpstreamPreviewParams selects temporary credentials or a saved supplier key for discovery.
+export type SyncUpstreamPreviewParams = {
   platform: string // Provider platform identifier.
   type: string // Represented record category.
-  base_url?: string // Requested base url.
-  api_key: string // Upstream provider credential.
-  // provider_mode is the drafted credentials.provider_mode for platforms with modes;
-  // OpenCode selects its payg or Go service root and catalog from it.
+  // OpenCode selects its service root and catalog from the drafted mode.
   provider_mode?: string // Drafted provider service mode.
-}
+} & (
+  | {
+      base_url?: string // Temporary upstream endpoint.
+      api_key: string // Temporary upstream credential.
+      supplier_key?: never // Omit when previewing a saved supplier key.
+    }
+  | {
+      supplier_key: ProviderSupplierKeyReference // Saved supplier and key identity.
+      api_key?: never // The server resolves the saved credential.
+      base_url?: never // The server resolves the saved endpoint.
+    }
+)
 
 // CRSPreviewProvider identifies a remote CRS account and the provider identity
 // proposed for import.
