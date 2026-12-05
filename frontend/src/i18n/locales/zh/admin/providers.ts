@@ -110,6 +110,7 @@ export default {
       keyFieldsRequired: '请检查第 {index} 行的名称、Key 和平台。',
       saveKeyFailed: '保存 API Key 失败。',
       errors: {
+        SUPPLIER_KEY_CHANGED: '供应商 Key 已有更新，请刷新列表后重试。',
         SUPPLIER_KEY_NAME_CONFLICT: '同一供应商内的 Key 名称不能重复。',
         SUPPLIER_KEY_ENCRYPTION_UNAVAILABLE:
           '请先在服务端配置固定的 security.secret_encryption_key。',

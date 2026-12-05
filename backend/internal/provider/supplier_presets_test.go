@@ -164,6 +164,54 @@ func (s *supplierPresetStoreFixture) AddKeys(_ context.Context, supplierID int64
 	return values, nil
 }
 
+// UpdateKey replaces key metadata while preserving ciphertext for metadata-only edits.
+func (s *supplierPresetStoreFixture) UpdateKey(_ context.Context, ref SupplierKeyReference, key StoredSupplierKey) (*SupplierKey, error) {
+	if s.err != nil {
+		return nil, s.err
+	}
+	if ref.SupplierID != s.keyOwner || ref.KeyID <= 0 || ref.KeyID > int64(len(s.keys)) {
+		return nil, ErrSupplierKeyNotFound
+	}
+	index := ref.KeyID - 1
+	if key.Ciphertext == "" {
+		key.Ciphertext = s.keys[index].Ciphertext
+	}
+	key.ID = ref.KeyID
+	s.keys[index] = key
+	return &key.SupplierKey, nil
+}
+
+// UpdateKeyWithProviderCredentials simulates one atomic rotation over fixture rows.
+func (s *supplierPresetStoreFixture) UpdateKeyWithProviderCredentials(
+	ctx context.Context,
+	ref SupplierKeyReference,
+	key StoredSupplierKey,
+	rotation SupplierKeyRotation,
+) (*SupplierKey, error) {
+	if ref.SupplierID != s.keyOwner || ref.KeyID <= 0 || ref.KeyID > int64(len(s.keys)) {
+		return nil, ErrSupplierKeyNotFound
+	}
+	index := ref.KeyID - 1
+	current := s.keys[index]
+	if current != rotation.CurrentKey || rotation.CurrentBaseURL != "https://relay.example.test/v1" {
+		return nil, ErrSupplierKeyChanged
+	}
+	if rotation.Previous.APIKey != rotation.ReplacementAPIKey {
+		for _, existing := range s.endpointProviders {
+			if existing.Type != ProviderTypeAPIKey ||
+				existing.Platform != rotation.Previous.Platform ||
+				existing.GetCredential("base_url") != rotation.CurrentBaseURL ||
+				existing.GetCredential("api_key") != rotation.Previous.APIKey {
+				continue
+			}
+			existing.Credentials["api_key"] = rotation.ReplacementAPIKey
+		}
+	}
+	key.ID = ref.KeyID
+	s.keys[index] = key
+	return &key.SupplierKey, nil
+}
+
 // ReadKey returns a fixture key only under its assigned supplier and uses the
 // same fixed address for all keys under that owner. A mismatched pair returns
 // the same error as a missing key.
@@ -224,6 +272,92 @@ func TestSupplierKeyBatchRejectsInvalidEntry(t *testing.T) {
 	_, err = service.AddKeys(t.Context(), 1, inputs[:1])
 	require.ErrorIs(t, err, errSupplierKeyCipher)
 	require.Empty(t, store.keys)
+}
+
+// TestSupplierPresetServiceUpdateKeyPropagatesRotation updates only providers
+// that still use the supplier's old platform, API Key, and shared endpoint.
+func TestSupplierPresetServiceUpdateKeyPropagatesRotation(t *testing.T) {
+	const (
+		supplierID = int64(7)
+		keyID      = int64(1)
+		baseURL    = "https://relay.example.test/v1"
+		oldAPIKey  = "old-supplier-key"
+		newAPIKey  = "rotated-supplier-key"
+	)
+	oldCiphertext, err := (supplierKeyCipherFixture{}).Encrypt(oldAPIKey)
+	require.NoError(t, err)
+	store := &supplierPresetStoreFixture{
+		keyOwner: supplierID,
+		keys: []StoredSupplierKey{{
+			SupplierKey: SupplierKey{
+				ID:       keyID,
+				Name:     "primary",
+				Platform: PlatformOpenAI,
+				Protocol: capability.ProtocolOpenAIResponses,
+			},
+			Ciphertext: oldCiphertext,
+		}},
+		endpointProviders: []*Record{
+			{
+				ID:       9,
+				Type:     ProviderTypeAPIKey,
+				Platform: PlatformOpenAI,
+				Credentials: map[string]any{
+					"api_key":  oldAPIKey,
+					"base_url": baseURL,
+				},
+			},
+			{
+				ID:       10,
+				Type:     ProviderTypeAPIKey,
+				Platform: PlatformOpenAI,
+				Credentials: map[string]any{
+					"api_key":  "manually-replaced-key",
+					"base_url": baseURL,
+				},
+			},
+			{
+				ID:       11,
+				Type:     ProviderTypeAPIKey,
+				Platform: PlatformOpenAI,
+				Credentials: map[string]any{
+					"api_key":  oldAPIKey,
+					"base_url": "https://custom.example.test/v1",
+				},
+			},
+			{
+				ID:       12,
+				Type:     ProviderTypeAPIKey,
+				Platform: PlatformAnthropic,
+				Credentials: map[string]any{
+					"api_key":  oldAPIKey,
+					"base_url": baseURL,
+				},
+			},
+		},
+	}
+	service := NewSupplierPresetService(store, nil, supplierKeyCipherFixture{})
+	replacementAPIKey := newAPIKey
+
+	result, err := service.UpdateKey(t.Context(), SupplierKeyReference{
+		SupplierID: supplierID,
+		KeyID:      keyID,
+	}, SupplierKeyInput{
+		Name:     "primary",
+		Platform: PlatformOpenAI,
+		Protocol: capability.ProtocolOpenAIResponses,
+		APIKey:   &replacementAPIKey,
+	})
+
+	require.NoError(t, err)
+	require.Equal(t, "primary", result.Name)
+	require.Equal(t, newAPIKey, store.endpointProviders[0].GetCredential("api_key"))
+	require.Equal(t, "manually-replaced-key", store.endpointProviders[1].GetCredential("api_key"))
+	require.Equal(t, oldAPIKey, store.endpointProviders[2].GetCredential("api_key"))
+	require.Equal(t, oldAPIKey, store.endpointProviders[3].GetCredential("api_key"))
+	storedAPIKey, err := (supplierKeyCipherFixture{}).Decrypt(store.keys[0].Ciphertext)
+	require.NoError(t, err)
+	require.Equal(t, newAPIKey, storedAPIKey)
 }
 
 // TestSupplierPresetServiceRejectsURLCredentialsAndQuery prevents saved public

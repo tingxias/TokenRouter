@@ -111,6 +111,7 @@ export default {
       keyFieldsRequired: 'Check the key name, credential, and platform in row {index}.',
       saveKeyFailed: 'Could not save the API keys.',
       errors: {
+        SUPPLIER_KEY_CHANGED: 'This supplier key changed. Refresh the list and retry.',
         SUPPLIER_KEY_NAME_CONFLICT: 'Choose a different name for each key under this supplier.',
         SUPPLIER_KEY_ENCRYPTION_UNAVAILABLE:
           'Set a persistent security.secret_encryption_key on the server before saving keys.',

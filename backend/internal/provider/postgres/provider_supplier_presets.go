@@ -312,6 +312,194 @@ func (s *supplierPresetStore) UpdateWithProviderEndpoints(
 	return &value, nil
 }
 
+// UpdateKeyWithProviderCredentials rotates a named key and matching provider credentials.
+// The supplier and key snapshot is locked and rechecked before matching providers by the
+// old platform, secret, and shared endpoint. Provider writes and their scheduler event
+// commit with the encrypted key replacement, then locally owned transactions refresh
+// the committed provider snapshots.
+func (s *supplierPresetStore) UpdateKeyWithProviderCredentials(
+	ctx context.Context,
+	ref providercore.SupplierKeyReference,
+	key providercore.StoredSupplierKey,
+	rotation providercore.SupplierKeyRotation,
+) (*providercore.SupplierKey, error) {
+	if s.providerStore == nil || s.providerStore.client == nil {
+		return nil, errors.New("provider storage is unavailable")
+	}
+
+	baseCtx := ctx
+	contextTx := dbent.TxFromContext(ctx)
+	exec := s.exec
+	var tx *dbent.Tx
+	if contextTx != nil {
+		exec = contextTx.Client()
+	} else {
+		var err error
+		tx, err = s.providerStore.client.Tx(ctx)
+		if err != nil {
+			if !errors.Is(err, dbent.ErrTxStarted) {
+				return nil, err
+			}
+			exec = s.providerStore.client
+		}
+		if tx != nil {
+			defer func() { _ = tx.Rollback() }()
+			ctx = dbent.NewTxContext(ctx, tx)
+			exec = tx.Client()
+		}
+	}
+
+	rows, err := exec.QueryContext(ctx, `
+		SELECT supplier.base_url, key.id, key.name, key.platform, key.protocol, key.ciphertext
+		FROM provider_supplier_presets AS supplier
+		JOIN provider_supplier_keys AS key ON key.supplier_id = supplier.id
+		WHERE supplier.id = $1 AND key.id = $2
+		FOR UPDATE OF supplier, key
+	`, ref.SupplierID, ref.KeyID)
+	if err != nil {
+		return nil, supplierKeyStoreError(err)
+	}
+	if !rows.Next() {
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return nil, supplierKeyStoreError(err)
+		}
+		_ = rows.Close()
+		return nil, providercore.ErrSupplierKeyNotFound
+	}
+	var baseURL string
+	var current providercore.StoredSupplierKey
+	if err := rows.Scan(
+		&baseURL,
+		&current.ID,
+		&current.Name,
+		&current.Platform,
+		&current.Protocol,
+		&current.Ciphertext,
+	); err != nil {
+		_ = rows.Close()
+		return nil, supplierKeyStoreError(err)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, supplierKeyStoreError(err)
+	}
+	if baseURL != rotation.CurrentBaseURL ||
+		current != rotation.CurrentKey ||
+		rotation.Previous.Platform != rotation.CurrentKey.Platform {
+		return nil, providercore.ErrSupplierKeyChanged
+	}
+
+	var providerIDs []int64
+	if rotation.Previous.APIKey != rotation.ReplacementAPIKey {
+		providerIDs, err = supplierProviderIDs(ctx, exec, rotation.CurrentBaseURL, []providercore.SupplierEndpointKey{
+			rotation.Previous,
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
+	if len(providerIDs) > 0 {
+		result, err := exec.ExecContext(ctx, `
+			WITH credential_updates AS (
+				SELECT
+					id,
+					jsonb_set(
+						COALESCE(credentials, '{}'::jsonb),
+						'{api_key}',
+						to_jsonb($2::text),
+						true
+					) AS updated_credentials
+				FROM providers
+				WHERE id = ANY($1::bigint[])
+					AND deleted_at IS NULL
+					AND type = $6
+					AND platform = $5
+					AND credentials ->> 'base_url' = $3
+					AND credentials ->> 'api_key' = $4
+			)
+			UPDATE providers AS provider
+			SET
+				credentials = credential_updates.updated_credentials,
+				extra = CASE
+					WHEN provider.platform IN ('openai', 'anthropic')
+						AND provider.type = 'apikey'
+					THEN (COALESCE(provider.extra, '{}'::jsonb)
+							- 'upstream_billing_probe'
+							- 'upstream_billing_probe_enabled'
+							- 'openai_long_context_billing_enabled')
+						- 'ollama_cloud_usage_session'
+						- 'ollama_cloud_usage_auto_refresh'
+						- 'ollama_cloud_usage_snapshot'
+					WHEN provider.platform IN ('kimi', 'zhipu', 'deepseek')
+						AND provider.type = 'apikey'
+					THEN (COALESCE(provider.extra, '{}'::jsonb)
+							- 'upstream_billing_probe'
+							- 'upstream_billing_probe_enabled'
+							- 'openai_long_context_billing_enabled')
+						- 'cn_usage_monitor_snapshot'
+					ELSE COALESCE(provider.extra, '{}'::jsonb)
+						- 'upstream_billing_probe'
+						- 'upstream_billing_probe_enabled'
+						- 'openai_long_context_billing_enabled'
+				END,
+				updated_at = NOW()
+			FROM credential_updates
+			WHERE provider.id = credential_updates.id
+		`, pq.Array(providerIDs), rotation.ReplacementAPIKey, rotation.CurrentBaseURL,
+			rotation.Previous.APIKey, rotation.Previous.Platform, providercore.ProviderTypeAPIKey)
+		if err != nil {
+			return nil, err
+		}
+		affected, err := result.RowsAffected()
+		if err != nil {
+			return nil, err
+		}
+		if affected != int64(len(providerIDs)) {
+			return nil, errors.New("supplier provider set changed during key update")
+		}
+		if err := s.providerStore.enqueue(ctx, exec, ProviderBulkChanged, nil, nil, map[string]any{
+			"provider_ids": providerIDs,
+		}); err != nil {
+			return nil, err
+		}
+	}
+
+	rows, err = exec.QueryContext(ctx, `
+		UPDATE provider_supplier_keys
+		SET name = $3, platform = $4, protocol = $5, ciphertext = $6
+		WHERE supplier_id = $1 AND id = $2
+		RETURNING id, name, platform, protocol
+	`, ref.SupplierID, ref.KeyID, key.Name, key.Platform, key.Protocol, key.Ciphertext)
+	if err != nil {
+		return nil, supplierKeyStoreError(err)
+	}
+	if !rows.Next() {
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return nil, supplierKeyStoreError(err)
+		}
+		_ = rows.Close()
+		return nil, providercore.ErrSupplierKeyNotFound
+	}
+	var value providercore.SupplierKey
+	if err := rows.Scan(&value.ID, &value.Name, &value.Platform, &value.Protocol); err != nil {
+		_ = rows.Close()
+		return nil, supplierKeyStoreError(err)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, supplierKeyStoreError(err)
+	}
+	if tx != nil {
+		if err := tx.Commit(); err != nil {
+			return nil, err
+		}
+	}
+	if contextTx == nil && len(providerIDs) > 0 {
+		s.providerStore.afterChanges(baseCtx, providerIDs)
+	}
+	return &value, nil
+}
+
 // supplierProviderIDs returns provider IDs whose platform, key, and endpoint match supplier credentials.
 // Call it inside the endpoint update transaction so its row locks remain held through credential replacement.
 // An empty key set returns no IDs and avoids locking unrelated provider rows.

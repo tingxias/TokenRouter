@@ -21,7 +21,7 @@ import (
 // owns the connection fields, so a client cannot redirect a saved key through
 // a submitted address or enable another protocol alongside the saved one.
 // The provider stores its own credentials. Address edits explicitly propagate
-// matching supplier changes rather than requiring a runtime lookup.
+// matching supplier changes, and key rotations update provider rows in place.
 
 const (
 	// maxSupplierKeysPerBatch bounds the number of credentials encrypted and
@@ -34,6 +34,7 @@ var (
 	// key choices in both supplier maintenance and provider creation responses.
 	ErrSupplierKeyNotFound = apperror.NotFound("SUPPLIER_KEY_NOT_FOUND", "Supplier key not found")
 	ErrSupplierKeyConflict = apperror.Conflict("SUPPLIER_KEY_NAME_CONFLICT", "Key names must be unique within a supplier")
+	ErrSupplierKeyChanged  = apperror.Conflict("SUPPLIER_KEY_CHANGED", "Supplier key changed during update")
 	errSupplierKeyCipher   = apperror.ServiceUnavailable("SUPPLIER_KEY_ENCRYPTION_UNAVAILABLE", "Configure security.secret_encryption_key to store or use supplier keys")
 )
 
@@ -61,6 +62,15 @@ type StoredSupplierKey struct {
 	// Ciphertext is empty only when an update keeps the stored credential. The
 	// repository never returns this field through an administrator response.
 	Ciphertext string `json:"-"`
+}
+
+// SupplierKeyRotation supplies the locked snapshot and credential values
+// needed to update matching provider records with a replacement secret.
+type SupplierKeyRotation struct {
+	CurrentKey        StoredSupplierKey   // Key snapshot read before encryption.
+	CurrentBaseURL    string              // Supplier endpoint from the same snapshot.
+	Previous          SupplierEndpointKey // Old provider identity used for exact matching.
+	ReplacementAPIKey string              // New provider credential stored after key rotation.
 }
 
 // SupplierKeyReference selects a saved credential within an explicit supplier.
@@ -104,8 +114,8 @@ func (s *SupplierPresetService) AddKeys(ctx context.Context, supplierID int64, i
 }
 
 // UpdateKey saves the selected key's metadata and optional replacement secret.
-// Omission keeps the current encrypted value in storage, including a rotation
-// completed after the administrator opened the form.
+// Secret replacements update matching provider credentials with the key, while
+// omission keeps the current encrypted value, including a concurrent rotation.
 func (s *SupplierPresetService) UpdateKey(ctx context.Context, ref SupplierKeyReference, input SupplierKeyInput) (*SupplierKey, error) {
 	if err := ref.validate(); err != nil {
 		return nil, err
@@ -114,7 +124,25 @@ func (s *SupplierPresetService) UpdateKey(ctx context.Context, ref SupplierKeyRe
 	if err != nil {
 		return nil, err
 	}
-	return s.store.UpdateKey(ctx, ref, key)
+	if input.APIKey == nil {
+		return s.store.UpdateKey(ctx, ref, key)
+	}
+	current, baseURL, err := s.store.ReadKey(ctx, ref)
+	if err != nil {
+		return nil, err
+	}
+	previousAPIKey, err := s.cipher.Decrypt(current.Ciphertext)
+	if err != nil {
+		return nil, apperror.InternalServer("SUPPLIER_KEY_DECRYPTION_FAILED", "Could not read the saved supplier key")
+	}
+	replacementAPIKey := strings.TrimSpace(*input.APIKey)
+	rotation := SupplierKeyRotation{
+		CurrentKey:        current,
+		CurrentBaseURL:    baseURL,
+		Previous:          SupplierEndpointKey{Platform: current.Platform, APIKey: previousAPIKey},
+		ReplacementAPIKey: replacementAPIKey,
+	}
+	return s.store.UpdateKeyWithProviderCredentials(ctx, ref, key, rotation)
 }
 
 // DeleteKey removes the credential only if it belongs to the supplied supplier.
@@ -204,7 +232,7 @@ func (s *SupplierPresetService) prepareKey(input SupplierKeyInput) (StoredSuppli
 		return StoredSupplierKey{}, errSupplierKeyCipher
 	}
 	ciphertext, err := s.cipher.Encrypt(plaintext)
-	if err != nil {
+	if err != nil || ciphertext == "" {
 		return StoredSupplierKey{}, apperror.InternalServer("SUPPLIER_KEY_ENCRYPTION_FAILED", "Could not encrypt the supplier key")
 	}
 	key.Ciphertext = ciphertext

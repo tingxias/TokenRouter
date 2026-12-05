@@ -29,7 +29,8 @@ type SupplierPresetCommands interface {
 	Delete(context.Context, int64) error
 	// AddKeys saves a complete key batch, returning only the new key metadata.
 	AddKeys(context.Context, int64, []providercore.SupplierKeyInput) ([]providercore.SupplierKey, error)
-	// UpdateKey edits metadata and retains the current secret when none is supplied.
+	// UpdateKey edits key metadata, propagates changed secrets, and retains the
+	// current secret when none is supplied.
 	UpdateKey(context.Context, providercore.SupplierKeyReference, providercore.SupplierKeyInput) (*providercore.SupplierKey, error)
 	// DeleteKey removes a named key only from the selected supplier.
 	DeleteKey(context.Context, providercore.SupplierKeyReference) error
@@ -136,7 +137,7 @@ func (h *SupplierPresetsHandler) AddKeys(c *gin.Context) {
 }
 
 // UpdateKey replaces one scoped key's metadata and accepts an optional new
-// secret. The saved secret is kept when the request omits a replacement.
+// secret. A changed secret is propagated to matching providers in the store.
 func (h *SupplierPresetsHandler) UpdateKey(c *gin.Context) {
 	ref, valid := supplierKeyPath(c)
 	if !valid {
@@ -188,7 +189,7 @@ func supplierPresetInput(request SupplierPresetRequest) providercore.SupplierPre
 }
 
 // writeSupplierPresetError maps supplier validation, conflict, and missing-resource errors to stable HTTP responses.
-// Name conflicts and stale address snapshots return 409, while other failures use shared cause-aware mapping.
+// Name conflicts and stale supplier snapshots return 409, while other failures use shared cause-aware mapping.
 func writeSupplierPresetError(c *gin.Context, err error) bool {
 	switch {
 	case err == nil:
@@ -199,6 +200,8 @@ func writeSupplierPresetError(c *gin.Context, err error) bool {
 		response.Error(c, http.StatusConflict, "A supplier with this name already exists")
 	case errors.Is(err, providercore.ErrSupplierPresetChanged):
 		response.Error(c, http.StatusConflict, "Supplier address changed. Refresh and retry")
+	case errors.Is(err, providercore.ErrSupplierKeyChanged):
+		response.Error(c, http.StatusConflict, "Supplier key changed. Refresh and retry")
 	case errors.Is(err, providercore.ErrSupplierPresetNotFound):
 		response.NotFound(c, "Supplier preset not found")
 	default:

@@ -14,7 +14,8 @@ import (
 // supplier_presets.go maintains the shared names and endpoints for supplier
 // keys. A supplier's connection address is public metadata in the admin API.
 // Its named credentials each select their own platform adapter and protocol,
-// and address edits update matching provider credentials in the storage transaction.
+// and address edits and key rotations update matching provider credentials in
+// the storage transaction.
 //
 // @project-doc docs/interfaces/http_api.md#provider_supplier_presets
 
@@ -70,9 +71,11 @@ type SupplierPresetStore interface {
 	// store rejects the entire batch on a missing supplier or name conflict,
 	// returning only key metadata on success.
 	AddKeys(context.Context, int64, []StoredSupplierKey) ([]SupplierKey, error)
-	// UpdateKey replaces one supplier key's metadata and returns its current
-	// display fields. An empty ciphertext keeps the current encrypted value.
+	// UpdateKey edits metadata and preserves the current ciphertext when none is supplied.
 	UpdateKey(context.Context, SupplierKeyReference, StoredSupplierKey) (*SupplierKey, error)
+	// UpdateKeyWithProviderCredentials rotates one key and all matching
+	// provider credentials after checking the current supplier and key snapshot.
+	UpdateKeyWithProviderCredentials(context.Context, SupplierKeyReference, StoredSupplierKey, SupplierKeyRotation) (*SupplierKey, error)
 	// DeleteKey removes the scoped key or reports ErrSupplierKeyNotFound.
 	DeleteKey(context.Context, SupplierKeyReference) error
 	// ReadKey reads metadata and ciphertext from the same supplier and key

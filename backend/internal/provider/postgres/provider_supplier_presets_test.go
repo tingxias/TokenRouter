@@ -13,6 +13,7 @@ import (
 	dbent "github.com/TokenFlux/TokenRouter/ent"
 	postgresinfra "github.com/TokenFlux/TokenRouter/internal/infra/postgres"
 	providercore "github.com/TokenFlux/TokenRouter/internal/provider"
+	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 )
 
 // provider_supplier_presets_test.go verifies transactional supplier endpoint
@@ -111,6 +112,137 @@ func TestSupplierPresetEndpointUpdatePropagatesProviderCredentials(t *testing.T)
 	require.Equal(t, 1, events.writeCount)
 	require.Equal(t, map[string]any{"provider_ids": []int64{9}}, events.payload)
 	require.Equal(t, []int64{9}, events.syncedIDs)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+// TestSupplierKeyRotationPropagatesProviderCredentials verifies that the
+// encrypted supplier key, matching provider credentials, and scheduler event
+// commit together before provider snapshots are refreshed.
+func TestSupplierKeyRotationPropagatesProviderCredentials(t *testing.T) {
+	const (
+		supplierID    = int64(42)
+		keyID         = int64(7)
+		baseURL       = "https://relay.example.test/v1"
+		oldAPIKey     = "old-supplier-key"
+		newAPIKey     = "rotated-supplier-key"
+		oldCiphertext = "encrypted-old-supplier-key"
+		newCiphertext = "encrypted-rotated-supplier-key"
+	)
+	currentKey := providercore.StoredSupplierKey{
+		SupplierKey: providercore.SupplierKey{
+			ID:       keyID,
+			Name:     "Primary",
+			Platform: providercore.PlatformOpenAI,
+			Protocol: capability.ProtocolOpenAIResponses,
+		},
+		Ciphertext: oldCiphertext,
+	}
+	replacementKey := providercore.StoredSupplierKey{
+		SupplierKey: providercore.SupplierKey{
+			ID:       keyID,
+			Name:     "Primary",
+			Platform: providercore.PlatformOpenAI,
+			Protocol: capability.ProtocolOpenAIResponses,
+		},
+		Ciphertext: newCiphertext,
+	}
+
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+
+	client := dbent.NewClient(dbent.Driver(entsql.OpenDB(dialect.Postgres, db)))
+	t.Cleanup(func() { _ = client.Close() })
+	events := &supplierEndpointEventsFixture{}
+	providerStore := NewProviderStore(client, db, ProviderStoreOptions{Events: events})
+	store := &supplierPresetStore{exec: db, providerStore: providerStore}
+
+	mock.ExpectBegin()
+	mock.ExpectQuery("SELECT supplier.base_url, key.id").
+		WithArgs(supplierID, keyID).
+		WillReturnRows(sqlmock.NewRows([]string{"base_url", "id", "name", "platform", "protocol", "ciphertext"}).
+			AddRow(baseURL, keyID, currentKey.Name, currentKey.Platform, currentKey.Protocol, oldCiphertext))
+	mock.ExpectQuery("SELECT id, platform, credentials ->> 'api_key'").
+		WithArgs(baseURL, providercore.ProviderTypeAPIKey, sqlmock.AnyArg()).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "platform", "api_key"}).
+			AddRow(int64(9), providercore.PlatformOpenAI, oldAPIKey).
+			AddRow(int64(10), providercore.PlatformOpenAI, "manually-replaced-key").
+			AddRow(int64(11), providercore.PlatformAnthropic, oldAPIKey))
+	mock.ExpectExec("WITH credential_updates AS").
+		WithArgs(sqlmock.AnyArg(), newAPIKey, baseURL, oldAPIKey, providercore.PlatformOpenAI, providercore.ProviderTypeAPIKey).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectQuery("UPDATE provider_supplier_keys").
+		WithArgs(supplierID, keyID, replacementKey.Name, replacementKey.Platform, replacementKey.Protocol, newCiphertext).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "name", "platform", "protocol"}).
+			AddRow(keyID, replacementKey.Name, replacementKey.Platform, replacementKey.Protocol))
+	mock.ExpectCommit()
+
+	result, err := store.UpdateKeyWithProviderCredentials(context.Background(),
+		providercore.SupplierKeyReference{SupplierID: supplierID, KeyID: keyID},
+		replacementKey,
+		providercore.SupplierKeyRotation{
+			CurrentKey:        currentKey,
+			CurrentBaseURL:    baseURL,
+			Previous:          providercore.SupplierEndpointKey{Platform: providercore.PlatformOpenAI, APIKey: oldAPIKey},
+			ReplacementAPIKey: newAPIKey,
+		},
+	)
+
+	require.NoError(t, err)
+	require.Equal(t, keyID, result.ID)
+	require.Equal(t, ProviderBulkChanged, events.event)
+	require.Equal(t, 1, events.writeCount)
+	require.Equal(t, map[string]any{"provider_ids": []int64{9}}, events.payload)
+	require.Equal(t, []int64{9}, events.syncedIDs)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+// TestSupplierKeyRotationRejectsStaleSnapshot verifies that a key edit racing
+// with another administrator stops before provider matching and rolls back.
+func TestSupplierKeyRotationRejectsStaleSnapshot(t *testing.T) {
+	const (
+		supplierID = int64(42)
+		keyID      = int64(7)
+		baseURL    = "https://relay.example.test/v1"
+	)
+	currentKey := providercore.StoredSupplierKey{
+		SupplierKey: providercore.SupplierKey{
+			ID:       keyID,
+			Name:     "Primary",
+			Platform: providercore.PlatformOpenAI,
+			Protocol: capability.ProtocolOpenAIResponses,
+		},
+		Ciphertext: "encrypted-current-supplier-key",
+	}
+
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+
+	client := dbent.NewClient(dbent.Driver(entsql.OpenDB(dialect.Postgres, db)))
+	t.Cleanup(func() { _ = client.Close() })
+	providerStore := NewProviderStore(client, db, ProviderStoreOptions{})
+	store := &supplierPresetStore{exec: db, providerStore: providerStore}
+
+	mock.ExpectBegin()
+	mock.ExpectQuery("SELECT supplier.base_url, key.id").
+		WithArgs(supplierID, keyID).
+		WillReturnRows(sqlmock.NewRows([]string{"base_url", "id", "name", "platform", "protocol", "ciphertext"}).
+			AddRow(baseURL, keyID, "Renamed concurrently", currentKey.Platform, currentKey.Protocol, currentKey.Ciphertext))
+	mock.ExpectRollback()
+
+	_, err = store.UpdateKeyWithProviderCredentials(context.Background(),
+		providercore.SupplierKeyReference{SupplierID: supplierID, KeyID: keyID},
+		currentKey,
+		providercore.SupplierKeyRotation{
+			CurrentKey:        currentKey,
+			CurrentBaseURL:    baseURL,
+			Previous:          providercore.SupplierEndpointKey{Platform: currentKey.Platform, APIKey: "old-supplier-key"},
+			ReplacementAPIKey: "rotated-supplier-key",
+		},
+	)
+
+	require.ErrorIs(t, err, providercore.ErrSupplierKeyChanged)
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
