@@ -12,11 +12,10 @@ import (
 )
 
 // supplier_keys.go stores named upstream credentials and resolves them for
-// provider creation or unsaved model discovery. A key belongs to one supplier
-// and chooses one native protocol within its API Key platform. Multiple keys
-// can use different adapters at the same address. Supplier API responses
-// contain only key metadata, and the repository receives authenticated
-// ciphertext on writes.
+// provider creation, unsaved model discovery, and usage display. Each key
+// selects one platform and native protocol at the shared address, while
+// supplier API responses expose metadata and matching provider names without
+// credential values.
 //
 // Creation and model previews read the endpoint and matching key in one scoped
 // lookup. The server owns the connection fields, so a client cannot redirect a
@@ -41,12 +40,46 @@ var (
 	errSupplierKeyCipher   = apperror.ServiceUnavailable("SUPPLIER_KEY_ENCRYPTION_UNAVAILABLE", "Configure security.secret_encryption_key to store or use supplier keys")
 )
 
-// SupplierKey is the selectable metadata for one named upstream credential.
+// SupplierKey describes selectable metadata and current usage for one named upstream credential.
 type SupplierKey struct {
 	ID       int64                 `json:"id"`       // Persistent key identifier.
 	Name     string                `json:"name"`     // Administrator-visible key name.
 	Platform string                `json:"platform"` // Native provider platform adapter.
 	Protocol capability.ProtocolID `json:"protocol"` // Enabled native upstream protocol.
+	// Providers contains all current matches. Empty means unused, while nil
+	// means the server could not inspect the encrypted key.
+	Providers []SupplierKeyProvider `json:"providers"` // Provider records using this key's connection values.
+}
+
+// SupplierKeyProvider identifies a provider using the saved key's current connection values.
+type SupplierKeyProvider struct {
+	ID   int64  `json:"id"`   // Persistent provider identifier.
+	Name string `json:"name"` // Administrator-visible provider name.
+}
+
+// SupplierKeyUsageCandidate carries encrypted server-side key data for usage inspection.
+type SupplierKeyUsageCandidate struct {
+	// SupplierID, BaseURL, and Key identify one current candidate. Ciphertext
+	// remains encrypted until the service decrypts it in memory for matching.
+	SupplierID int64             // Owning supplier identifier.
+	BaseURL    string            // Shared API root copied into provider configuration.
+	Key        StoredSupplierKey // Saved key metadata and ciphertext.
+}
+
+// SupplierKeyUsageLookup supplies one decrypted connection identity for in-memory matching.
+type SupplierKeyUsageLookup struct {
+	// Reference, BaseURL, and Platform describe one identity with APIKey. The
+	// credential remains in process memory for matching and never enters query parameters.
+	Reference SupplierKeyReference // Supplier and key identity receiving matches.
+	BaseURL   string               // Shared API root copied into provider configuration.
+	Platform  string               // Native provider adapter copied into provider configuration.
+	APIKey    string               // Decrypted credential compared only in server memory.
+}
+
+// SupplierKeyUsage contains the current provider records matching one saved key.
+type SupplierKeyUsage struct {
+	Reference SupplierKeyReference  // Supplier and key identity receiving these providers.
+	Providers []SupplierKeyProvider // Non-deleted API Key provider records with matching credentials.
 }
 
 // SupplierKeyInput describes editable metadata and an optional credential replacement.
@@ -88,6 +121,17 @@ type SupplierKeyCipher interface {
 	Encrypt(string) (string, error)
 	// Decrypt verifies ciphertext before exposing the recovered key to creation.
 	Decrypt(string) (string, error)
+}
+
+// MatchesPersistedSnapshot reports whether two saved keys retain identical
+// metadata and encrypted credentials. It ignores derived provider usage
+// because that list is refreshed from current provider configuration.
+func (key StoredSupplierKey) MatchesPersistedSnapshot(other StoredSupplierKey) bool {
+	return key.ID == other.ID &&
+		key.Name == other.Name &&
+		key.Platform == other.Platform &&
+		key.Protocol == other.Protocol &&
+		key.Ciphertext == other.Ciphertext
 }
 
 // AddKeys validates and encrypts one batch before inserting any keys. Names

@@ -11,11 +11,10 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/pkg/apperror"
 )
 
-// supplier_presets.go maintains the shared names and endpoints for supplier
-// keys. A supplier's connection address is public metadata in the admin API.
-// Its named credentials each select their own platform adapter and protocol,
-// and address edits and key rotations update matching provider credentials in
-// the storage transaction.
+// supplier_presets.go maintains shared supplier addresses and named API Keys
+// for provider creation. The service encrypts credentials, reports matching
+// provider usage from current connection values, and applies supplier changes
+// to matching provider records transactionally.
 //
 // @project-doc docs/interfaces/http_api.md#provider_supplier_presets
 
@@ -71,6 +70,13 @@ type SupplierPresetStore interface {
 	// store rejects the entire batch on a missing supplier or name conflict,
 	// returning only key metadata on success.
 	AddKeys(context.Context, int64, []StoredSupplierKey) ([]SupplierKey, error)
+	// ListKeyUsageCandidates returns encrypted keys and shared addresses for server-side usage inspection.
+	// Callers decrypt only after listing, keep plaintext in memory, and skip keys whose ciphertext cannot be read.
+	ListKeyUsageCandidates(context.Context) ([]SupplierKeyUsageCandidate, error)
+	// ListProviderKeyUsage matches provider configuration against decrypted keys and returns names for every matching key.
+	// Implementations compare credentials in memory. Decrypted supplier keys
+	// stay out of SQL parameters, and usage matches contain only provider metadata.
+	ListProviderKeyUsage(context.Context, []SupplierKeyUsageLookup) ([]SupplierKeyUsage, error)
 	// UpdateKey edits metadata and preserves the current ciphertext when none is supplied.
 	UpdateKey(context.Context, SupplierKeyReference, StoredSupplierKey) (*SupplierKey, error)
 	// UpdateKeyWithProviderCredentials rotates one key and all matching
@@ -104,10 +110,67 @@ func NewSupplierPresetService(store SupplierPresetStore, validateURL SupplierPre
 	return &SupplierPresetService{store: store, validateURL: validateURL, cipher: cipher}
 }
 
-// List returns the repository's current presets. The caller receives the
-// repository error unchanged so transport adapters can preserve its cause.
+// List returns supplier metadata and key usage matched against current API Key provider configuration.
+// A missing cipher or unreadable ciphertext leaves usage unknown, while storage errors stop the response.
 func (s *SupplierPresetService) List(ctx context.Context) ([]SupplierPreset, error) {
-	return s.store.List(ctx)
+	values, err := s.store.List(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if s.cipher == nil {
+		return values, nil
+	}
+
+	candidates, err := s.store.ListKeyUsageCandidates(ctx)
+	if err != nil {
+		return nil, err
+	}
+	listedKeys := make(map[SupplierKeyReference]*SupplierKey)
+	for supplierIndex := range values {
+		supplier := &values[supplierIndex]
+		for keyIndex := range supplier.Keys {
+			key := &supplier.Keys[keyIndex]
+			listedKeys[SupplierKeyReference{SupplierID: supplier.ID, KeyID: key.ID}] = key
+		}
+	}
+	lookups := make([]SupplierKeyUsageLookup, 0, len(candidates))
+	for _, candidate := range candidates {
+		reference := SupplierKeyReference{SupplierID: candidate.SupplierID, KeyID: candidate.Key.ID}
+		value := listedKeys[reference]
+		if value == nil {
+			continue
+		}
+		apiKey, err := s.cipher.Decrypt(candidate.Key.Ciphertext)
+		if err != nil {
+			continue
+		}
+		value.Providers = []SupplierKeyProvider{}
+		lookups = append(lookups, SupplierKeyUsageLookup{
+			Reference: reference,
+			BaseURL:   candidate.BaseURL,
+			Platform:  candidate.Key.Platform,
+			APIKey:    apiKey,
+		})
+	}
+	if len(lookups) == 0 {
+		return values, nil
+	}
+
+	usages, err := s.store.ListProviderKeyUsage(ctx, lookups)
+	if err != nil {
+		return nil, err
+	}
+	for _, usage := range usages {
+		if value := listedKeys[usage.Reference]; value != nil {
+			providers := usage.Providers
+			if providers == nil {
+				// Preserve an empty array so clients distinguish a readable unused key from unknown usage.
+				providers = []SupplierKeyProvider{}
+			}
+			value.Providers = providers
+		}
+	}
+	return values, nil
 }
 
 // Create validates and stores one public supplier preset.

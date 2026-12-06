@@ -19,7 +19,9 @@ import (
 
 // SupplierPresetCommands supplies validated supplier and key maintenance operations.
 type SupplierPresetCommands interface {
-	// List returns saved supplier metadata in display order.
+	// List returns saved supplier metadata and current provider usage in display
+	// order. The response identifies matching providers by name and leaves usage
+	// unknown when credentials cannot be checked.
 	List(context.Context) ([]providercore.SupplierPreset, error)
 	// Create validates and persists public supplier metadata.
 	Create(context.Context, providercore.SupplierPresetInput) (*providercore.SupplierPreset, error)
@@ -58,7 +60,7 @@ func NewSupplierPresetsHandler(commands SupplierPresetCommands) *SupplierPresets
 	return &SupplierPresetsHandler{commands: commands}
 }
 
-// List returns saved supplier addresses and their selectable key metadata.
+// List returns supplier addresses, selectable key metadata, and current matching provider usage.
 func (h *SupplierPresetsHandler) List(c *gin.Context) {
 	values, err := h.commands.List(c.Request.Context())
 	if err != nil {

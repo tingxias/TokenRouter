@@ -451,7 +451,7 @@ var ManagementOperations = map[string]*adminapi.Operation{
 		ID:          "provider_suppliers.list",
 		Module:      "providers",
 		Title:       "List suppliers",
-		Description: "Returns supplier names, shared base URLs, and named key choices with their platforms and protocols.",
+		Description: "Returns supplier names, shared base URLs, and named key choices with platform, protocol, and current provider usage.",
 		Method:      "GET",
 		Path:        "/api/v1/admin/provider-suppliers",
 		ReadOnly:    true,

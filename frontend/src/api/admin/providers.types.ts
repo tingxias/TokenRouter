@@ -792,10 +792,18 @@ export interface ProviderSupplierKey {
   name: string // Administrator-visible key name.
   platform: ProviderPlatform // Native provider platform adapter.
   protocol: ProtocolID // Selected native protocol.
+  // Null means usage could not be checked. An empty array means no provider currently matches this key.
+  providers?: ProviderSupplierKeyProvider[] | null
+}
+
+// ProviderSupplierKeyProvider identifies a provider currently using one supplier key's connection values.
+export interface ProviderSupplierKeyProvider {
+  id: number // Persistent provider identifier.
+  name: string // Administrator-visible provider name.
 }
 
 // ProviderSupplierKeyInput supplies editable metadata and an optional replacement key.
-export type ProviderSupplierKeyInput = Omit<ProviderSupplierKey, 'id'> & {
+export type ProviderSupplierKeyInput = Omit<ProviderSupplierKey, 'id' | 'providers'> & {
   // Creation requires the secret. An edit that omits it retains the latest
   // stored value, so the browser can display an empty replacement field.
   api_key?: string

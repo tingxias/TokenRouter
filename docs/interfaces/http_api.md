@@ -176,7 +176,7 @@ RequestLogger
 
 | 方法和路径 | 请求和结果 |
 | --- | --- |
-| `GET /provider-suppliers` | 列出供应商名称、共用地址和 Key 元数据。每把 Key 返回 `id`、`name`、`platform`、`protocol`。 |
+| `GET /provider-suppliers` | 列出供应商名称、共用地址和 Key 元数据。每把 Key 返回 `id`、`name`、`platform`、`protocol` 和 `providers`。`providers` 包含匹配提供商的 `id`、`name`，空数组表示未使用，`null` 表示无法判断。 |
 | `POST /provider-suppliers`、`PUT /provider-suppliers/:id` | 保存 `name` 和 `base_url`。供应商名称忽略大小写后须唯一，地址须通过当前上游 URL 策略。 |
 | `POST /provider-suppliers/:id/keys` | 原子保存 `{ "keys": [...] }` 中的 1 至 100 把 Key。每项包含 `name`、`platform`、`protocol`、`api_key`。Key 名称在同一供应商内忽略大小写后须唯一，协议须属于该平台的原生 API Key 协议。 |
 | `PUT /provider-suppliers/:id/keys/:key_id` | 更新 Key 元数据。省略 `api_key` 或传 `null` 可保留当前密钥。密钥值变化时，仍使用旧平台、旧密钥和当前供应商地址的有效 API Key 提供商会与 Key 在同一事务中更新，并发布调度变更。 |

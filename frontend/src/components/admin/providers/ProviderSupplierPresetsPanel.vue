@@ -250,6 +250,32 @@
               <p class="text-xs text-gray-500">
                 {{ platformLabel(key.platform) }} · {{ protocolName(key.protocol) }}
               </p>
+              <div
+                class="mt-2 flex flex-wrap items-center gap-1.5"
+                data-testid="supplier-key-usage"
+              >
+                <span
+                  v-if="key.providers === null || key.providers === undefined"
+                  class="badge badge-gray text-xs"
+                >
+                  {{ t('admin.providers.supplierPresets.usageUnknown') }}
+                </span>
+                <template v-else-if="key.providers.length > 0">
+                  <span class="badge badge-success text-xs">
+                    {{ t('admin.providers.supplierPresets.used') }}
+                  </span>
+                  <span
+                    v-for="provider in key.providers"
+                    :key="provider.id"
+                    class="badge badge-gray break-all text-xs"
+                  >
+                    {{ provider.name }}
+                  </span>
+                </template>
+                <span v-else class="badge badge-gray text-xs">
+                  {{ t('admin.providers.supplierPresets.unused') }}
+                </span>
+              </div>
             </div>
             <button
               type="button"
@@ -395,6 +421,32 @@
               <p class="text-xs text-gray-500">
                 {{ platformLabel(key.platform) }} · {{ protocolName(key.protocol) }}
               </p>
+              <div
+                class="mt-2 flex flex-wrap items-center gap-1.5"
+                data-testid="supplier-key-usage"
+              >
+                <span
+                  v-if="key.providers === null || key.providers === undefined"
+                  class="badge badge-gray text-xs"
+                >
+                  {{ t('admin.providers.supplierPresets.usageUnknown') }}
+                </span>
+                <template v-else-if="key.providers.length > 0">
+                  <span class="badge badge-success text-xs">
+                    {{ t('admin.providers.supplierPresets.used') }}
+                  </span>
+                  <span
+                    v-for="provider in key.providers"
+                    :key="provider.id"
+                    class="badge badge-gray break-all text-xs"
+                  >
+                    {{ provider.name }}
+                  </span>
+                </template>
+                <span v-else class="badge badge-gray text-xs">
+                  {{ t('admin.providers.supplierPresets.unused') }}
+                </span>
+              </div>
             </div>
             <button
               type="button"
@@ -477,10 +529,9 @@ import { platformLabel } from '@/utils/platformColors'
 import { useAppStore } from '@/stores/app'
 import SupplierKeyEditor from './SupplierKeyEditor.vue'
 
-// ProviderSupplierPresetsPanel.vue maintains supplier endpoints and their named API Keys.
-// The standalone page uses a searchable, platform-filtered table with supplier and key
-// dialogs. Provider creation keeps the compact embedded card view. SupplierKeyEditor owns
-// unsaved key text and returns only stored metadata after its request succeeds.
+// ProviderSupplierPresetsPanel.vue maintains shared supplier endpoints, named API Keys, and current provider usage status.
+// The standalone page uses a searchable, platform-filtered table with supplier and key dialogs.
+// Provider creation keeps the compact embedded card view, and key writes reload usage metadata before the updated supplier remains visible.
 
 // Props selects the table or embedded-card presentation and controls modal loading.
 interface Props {
@@ -609,8 +660,8 @@ watch(
   },
 )
 
-// load refreshes suppliers without retrieving saved secret values. A failed
-// load keeps the error state visible so an administrator can retry the request.
+// load refreshes supplier metadata and usage without retrieving saved secret values.
+// It surfaces failures to administrators and leaves the current rows available for another refresh.
 const load = async () => {
   if (loading.value) return
   loading.value = true
@@ -675,8 +726,8 @@ const supplierPlatforms = (supplier: ProviderSupplierPreset): ProviderPlatform[]
     platformLabel(left).localeCompare(platformLabel(right)),
   )
 
-// saveSupplier replaces supplier metadata with the server response. New embedded
-// suppliers continue into key entry, while failed requests retain editable fields.
+// saveSupplier submits trimmed metadata and replaces the matching list row with the server response.
+// New embedded suppliers continue into key entry, address edits reload usage, and failures retain editable fields for correction.
 const saveSupplier = async () => {
   if (actionsLocked.value || loading.value || loadFailed.value) return
   savingSupplier.value = true
@@ -690,6 +741,12 @@ const saveSupplier = async () => {
     if (index < 0) presets.value.unshift(saved)
     else presets.value[index] = saved
     if (keyManagerSupplier.value?.id === saved.id) keyManagerSupplier.value = saved
+    if (existingId) {
+      await load()
+      if (keyManagerSupplier.value?.id === saved.id) {
+        keyManagerSupplier.value = presets.value.find((preset) => preset.id === saved.id) ?? null
+      }
+    }
     if (props.layout === 'table') showSupplierDialog.value = false
     if (!existingId) {
       pagination.page = 1
@@ -706,9 +763,10 @@ const saveSupplier = async () => {
   }
 }
 
-// applySavedKeys merges write metadata by ID. Additions and renames appear
-// together in display order, and the successful editor closes with its draft.
-const applySavedKeys = (supplier: ProviderSupplierPreset, keys: ProviderSupplierKey[]) => {
+// applySavedKeys merges key-write metadata and reloads provider usage for the changed supplier.
+// The reload refreshes status after additions or rotations and rebinds the open key dialog to current supplier data.
+const applySavedKeys = async (supplier: ProviderSupplierPreset, keys: ProviderSupplierKey[]) => {
+  const supplierId = supplier.id
   const byId = new Map((supplier.keys ?? []).map((key) => [key.id, key]))
   for (const key of keys) byId.set(key.id, key)
   supplier.keys = Array.from(byId.values()).sort((left, right) =>
@@ -716,6 +774,10 @@ const applySavedKeys = (supplier: ProviderSupplierPreset, keys: ProviderSupplier
   )
   keyEditor.value = null
   emit('changed')
+  await load()
+  if (keyManagerSupplier.value?.id === supplierId) {
+    keyManagerSupplier.value = presets.value.find((preset) => preset.id === supplierId) ?? null
+  }
 }
 
 // remove applies the confirmed scope after the server acknowledges deletion.

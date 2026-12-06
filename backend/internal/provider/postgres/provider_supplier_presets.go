@@ -17,10 +17,11 @@ import (
 // provider_supplier_presets.go stores the name and endpoint shared by a
 // supplier's named keys. Metadata reads include the available key choices in
 // display order and keep encrypted credentials out of supplier CRUD results.
-// Existing provider rows do not retain their supplier-key reference, so
-// address edits match the platform, decrypted API key, and previous root URL
-// together. Protocol-specific endpoint copies change only when they still equal
-// that previous URL, preserving provider-specific endpoint overrides.
+// Usage reads compare decrypted supplier keys with provider credentials in
+// memory because provider rows retain copied connection settings without a
+// supplier-key reference. Address edits use the platform, decrypted API key,
+// and previous root URL together. Protocol-specific endpoint copies change only
+// when they still equal that previous URL, preserving provider overrides.
 //
 // The store locks the supplier and candidate provider rows before writing so a
 // concurrent edit cannot be replaced using a stale address snapshot. Provider
@@ -72,6 +73,120 @@ func (s *supplierPresetStore) List(ctx context.Context) ([]providercore.Supplier
 		values = append(values, value)
 	}
 	return values, rows.Err()
+}
+
+// ListKeyUsageCandidates returns saved encrypted keys with their current shared
+// endpoints for usage inspection.
+// Callers decrypt each candidate in memory and omit usage when ciphertext cannot be authenticated.
+func (s *supplierPresetStore) ListKeyUsageCandidates(ctx context.Context) ([]providercore.SupplierKeyUsageCandidate, error) {
+	rows, err := s.exec.QueryContext(ctx, `
+		SELECT supplier.id, supplier.base_url, key.id, key.name, key.platform, key.protocol, key.ciphertext
+		FROM provider_supplier_presets AS supplier
+		JOIN provider_supplier_keys AS key ON key.supplier_id = supplier.id
+		ORDER BY supplier.id, key.id
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	values := make([]providercore.SupplierKeyUsageCandidate, 0)
+	for rows.Next() {
+		var value providercore.SupplierKeyUsageCandidate
+		if err := rows.Scan(
+			&value.SupplierID,
+			&value.BaseURL,
+			&value.Key.ID,
+			&value.Key.Name,
+			&value.Key.Platform,
+			&value.Key.Protocol,
+			&value.Key.Ciphertext,
+		); err != nil {
+			return nil, err
+		}
+		values = append(values, value)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	return values, nil
+}
+
+// ListProviderKeyUsage returns names for provider credentials matching each
+// decrypted key lookup. Query parameters contain endpoint and platform filters.
+// The application compares API keys after scanning the candidate rows.
+func (s *supplierPresetStore) ListProviderKeyUsage(
+	ctx context.Context,
+	lookups []providercore.SupplierKeyUsageLookup,
+) ([]providercore.SupplierKeyUsage, error) {
+	if len(lookups) == 0 {
+		return nil, nil
+	}
+
+	endpoints := make(map[[2]string]struct{}, len(lookups))
+	matchingKeys := make(map[[3]string][]providercore.SupplierKeyReference, len(lookups))
+	for _, lookup := range lookups {
+		endpoints[[2]string{lookup.BaseURL, lookup.Platform}] = struct{}{}
+		identity := [3]string{lookup.BaseURL, lookup.Platform, lookup.APIKey}
+		matchingKeys[identity] = append(matchingKeys[identity], lookup.Reference)
+	}
+	baseURLs := make([]string, 0, len(endpoints))
+	platforms := make([]string, 0, len(endpoints))
+	for endpoint := range endpoints {
+		baseURLs = append(baseURLs, endpoint[0])
+		platforms = append(platforms, endpoint[1])
+	}
+
+	rows, err := s.exec.QueryContext(ctx, `
+		WITH endpoints AS (
+			SELECT * FROM unnest($1::text[], $2::text[]) AS endpoint(base_url, platform)
+		)
+		SELECT provider.id, provider.name, provider.platform,
+			provider.credentials ->> 'base_url', provider.credentials ->> 'api_key'
+		FROM providers AS provider
+		JOIN endpoints
+			ON endpoints.base_url = provider.credentials ->> 'base_url'
+			AND endpoints.platform = provider.platform
+		WHERE provider.deleted_at IS NULL AND provider.type = $3
+		ORDER BY lower(provider.name), provider.id
+	`, pq.Array(baseURLs), pq.Array(platforms), providercore.ProviderTypeAPIKey)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	usageByReference := make(map[providercore.SupplierKeyReference][]providercore.SupplierKeyProvider)
+	for rows.Next() {
+		var provider providercore.SupplierKeyProvider
+		var platform, baseURL string
+		var apiKey sql.NullString
+		if err := rows.Scan(&provider.ID, &provider.Name, &platform, &baseURL, &apiKey); err != nil {
+			return nil, err
+		}
+		if !apiKey.Valid {
+			continue
+		}
+		references := matchingKeys[[3]string{baseURL, platform, apiKey.String}]
+		for _, reference := range references {
+			usageByReference[reference] = append(usageByReference[reference], provider)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+
+	values := make([]providercore.SupplierKeyUsage, 0, len(lookups))
+	for _, lookup := range lookups {
+		values = append(values, providercore.SupplierKeyUsage{
+			Reference: lookup.Reference,
+			Providers: usageByReference[lookup.Reference],
+		})
+	}
+	return values, nil
 }
 
 // Get returns one supplier and its selectable key metadata from the same query.
@@ -384,7 +499,7 @@ func (s *supplierPresetStore) UpdateKeyWithProviderCredentials(
 		return nil, supplierKeyStoreError(err)
 	}
 	if baseURL != rotation.CurrentBaseURL ||
-		current != rotation.CurrentKey ||
+		!current.MatchesPersistedSnapshot(rotation.CurrentKey) ||
 		rotation.Previous.Platform != rotation.CurrentKey.Platform {
 		return nil, providercore.ErrSupplierKeyChanged
 	}

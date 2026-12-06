@@ -20,15 +20,18 @@ import (
 
 // supplierPresetStoreFixture captures normalized writes and serves a scoped key snapshot.
 type supplierPresetStoreFixture struct {
-	SupplierPresetStore                     // Unused single-key mutation methods.
-	values              []SupplierPreset    // Stored suppliers by identity.
-	input               SupplierPresetInput // Last supplier write input.
-	keys                []StoredSupplierKey // Last encrypted key batch.
-	endpointProviders   []*Record           // Existing records available to endpoint updates.
-	keyOwner            int64               // Owner of fixture keys.
-	err                 error               // Injected supplier write error.
-	calls               int                 // Supplier write attempt count.
-	nextID              int64               // Last assigned supplier ID.
+	SupplierPresetStore                             // Unused single-key mutation methods.
+	values              []SupplierPreset            // Stored suppliers by identity.
+	input               SupplierPresetInput         // Last supplier write input.
+	keys                []StoredSupplierKey         // Last encrypted key batch.
+	usageCandidates     []SupplierKeyUsageCandidate // Encrypted keys available for usage inspection.
+	usageLookups        []SupplierKeyUsageLookup    // Decrypted identities requested by the service.
+	usageResults        []SupplierKeyUsage          // Provider names returned for requested keys.
+	endpointProviders   []*Record                   // Existing records available to endpoint updates.
+	keyOwner            int64                       // Owner of fixture keys.
+	err                 error                       // Injected supplier write error.
+	calls               int                         // Supplier write attempt count.
+	nextID              int64                       // Last assigned supplier ID.
 }
 
 // supplierKeyCipherFixture supplies reversible test values without production encryption.
@@ -37,6 +40,17 @@ type supplierKeyCipherFixture struct{}
 // List returns the fixture's current supplier values for assertions.
 func (s *supplierPresetStoreFixture) List(context.Context) ([]SupplierPreset, error) {
 	return append([]SupplierPreset(nil), s.values...), s.err
+}
+
+// ListKeyUsageCandidates returns encrypted fixture keys for service-level usage matching.
+func (s *supplierPresetStoreFixture) ListKeyUsageCandidates(context.Context) ([]SupplierKeyUsageCandidate, error) {
+	return s.usageCandidates, s.err
+}
+
+// ListProviderKeyUsage captures decrypted lookups and returns their fixture provider matches.
+func (s *supplierPresetStoreFixture) ListProviderKeyUsage(_ context.Context, lookups []SupplierKeyUsageLookup) ([]SupplierKeyUsage, error) {
+	s.usageLookups = append([]SupplierKeyUsageLookup(nil), lookups...)
+	return s.usageResults, s.err
 }
 
 // Get returns fixture metadata for one supplier and preserves its key choices.
@@ -193,7 +207,7 @@ func (s *supplierPresetStoreFixture) UpdateKeyWithProviderCredentials(
 	}
 	index := ref.KeyID - 1
 	current := s.keys[index]
-	if current != rotation.CurrentKey || rotation.CurrentBaseURL != "https://relay.example.test/v1" {
+	if !current.MatchesPersistedSnapshot(rotation.CurrentKey) || rotation.CurrentBaseURL != "https://relay.example.test/v1" {
 		return nil, ErrSupplierKeyChanged
 	}
 	if rotation.Previous.APIKey != rotation.ReplacementAPIKey {
@@ -231,6 +245,102 @@ func (supplierKeyCipherFixture) Encrypt(plaintext string) (string, error) {
 func (supplierKeyCipherFixture) Decrypt(encoded string) (string, error) {
 	plaintext, err := base64.StdEncoding.DecodeString(encoded)
 	return string(plaintext), err
+}
+
+// TestSupplierPresetServiceListShowsMatchingProviders verifies that decrypted key identities receive matching provider names.
+// It checks known-unused and unreadable states separately, then confirms serialized supplier data contains no credential values.
+func TestSupplierPresetServiceListShowsMatchingProviders(t *testing.T) {
+	const (
+		baseURL      = "https://relay.example.test/v1"
+		usedAPIKey   = "test-used-key"
+		unusedAPIKey = "unmatched-key"
+	)
+	usedCiphertext, err := (supplierKeyCipherFixture{}).Encrypt(usedAPIKey)
+	require.NoError(t, err)
+	unusedCiphertext, err := (supplierKeyCipherFixture{}).Encrypt(unusedAPIKey)
+	require.NoError(t, err)
+
+	usedReference := SupplierKeyReference{SupplierID: 4, KeyID: 41}
+	unusedReference := SupplierKeyReference{SupplierID: 4, KeyID: 42}
+	unreadableReference := SupplierKeyReference{SupplierID: 4, KeyID: 43}
+	store := &supplierPresetStoreFixture{
+		values: []SupplierPreset{{
+			ID:      4,
+			Name:    "Relay",
+			BaseURL: baseURL,
+			Keys: []SupplierKey{
+				{ID: usedReference.KeyID, Name: "Used", Platform: PlatformOpenAI},
+				{ID: unusedReference.KeyID, Name: "Unused", Platform: PlatformAnthropic},
+				{ID: unreadableReference.KeyID, Name: "Unreadable", Platform: PlatformOpenAI},
+			},
+		}},
+		usageCandidates: []SupplierKeyUsageCandidate{
+			{SupplierID: usedReference.SupplierID, BaseURL: baseURL, Key: StoredSupplierKey{SupplierKey: storeKey(usedReference.KeyID, PlatformOpenAI), Ciphertext: usedCiphertext}},
+			{SupplierID: unusedReference.SupplierID, BaseURL: baseURL, Key: StoredSupplierKey{SupplierKey: storeKey(unusedReference.KeyID, PlatformAnthropic), Ciphertext: unusedCiphertext}},
+			{SupplierID: unreadableReference.SupplierID, BaseURL: baseURL, Key: StoredSupplierKey{SupplierKey: storeKey(unreadableReference.KeyID, PlatformOpenAI), Ciphertext: "unreadable"}},
+		},
+		usageResults: []SupplierKeyUsage{
+			{
+				Reference: usedReference,
+				Providers: []SupplierKeyProvider{
+					{ID: 71, Name: "Codex Primary"},
+					{ID: 72, Name: "Codex Backup"},
+				},
+			},
+			{Reference: unusedReference},
+		},
+	}
+	service := NewSupplierPresetService(store, nil, supplierKeyCipherFixture{})
+
+	values, err := service.List(t.Context())
+	require.NoError(t, err)
+	require.Len(t, store.usageLookups, 2)
+	require.Equal(t, []SupplierKeyUsageLookup{
+		{Reference: usedReference, BaseURL: baseURL, Platform: PlatformOpenAI, APIKey: usedAPIKey},
+		{Reference: unusedReference, BaseURL: baseURL, Platform: PlatformAnthropic, APIKey: unusedAPIKey},
+	}, store.usageLookups)
+	require.Equal(t, []SupplierKeyProvider{
+		{ID: 71, Name: "Codex Primary"},
+		{ID: 72, Name: "Codex Backup"},
+	}, values[0].Keys[0].Providers)
+	require.NotNil(t, values[0].Keys[1].Providers)
+	require.Empty(t, values[0].Keys[1].Providers)
+	require.Nil(t, values[0].Keys[2].Providers)
+
+	encoded, err := json.Marshal(values)
+	require.NoError(t, err)
+	require.NotContains(t, string(encoded), `"api_key"`)
+	require.NotContains(t, string(encoded), `"ciphertext"`)
+	require.Contains(t, string(encoded), `"providers":[]`)
+	require.Contains(t, string(encoded), `"providers":null`)
+	require.Contains(t, string(encoded), "Codex Primary")
+	require.Contains(t, string(encoded), "Codex Backup")
+}
+
+// storeKey builds key metadata for candidates whose ciphertext remains separately protected.
+func storeKey(id int64, platform string) SupplierKey {
+	return SupplierKey{ID: id, Name: "fixture", Platform: platform}
+}
+
+// TestStoredSupplierKeyMatchesPersistedSnapshotIgnoresUsage verifies that derived provider names do not affect key rotation snapshot identity.
+// A changed credential still invalidates the same snapshot, preserving concurrent-edit detection while list responses carry usage metadata.
+func TestStoredSupplierKeyMatchesPersistedSnapshotIgnoresUsage(t *testing.T) {
+	snapshot := StoredSupplierKey{
+		SupplierKey: SupplierKey{
+			ID:       41,
+			Name:     "Primary",
+			Platform: PlatformOpenAI,
+			Protocol: "openai_responses",
+		},
+		Ciphertext: "current-ciphertext",
+	}
+	withUsage := snapshot
+	withUsage.Providers = []SupplierKeyProvider{{ID: 71, Name: "Codex Primary"}}
+	rotated := snapshot
+	rotated.Ciphertext = "replacement-ciphertext"
+
+	require.True(t, withUsage.MatchesPersistedSnapshot(snapshot))
+	require.False(t, snapshot.MatchesPersistedSnapshot(rotated))
 }
 
 // TestSupplierPresetServiceCreateNormalizesPublicMetadata verifies that names

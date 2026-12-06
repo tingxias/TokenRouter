@@ -276,3 +276,81 @@ func TestSupplierPresetEndpointUpdateRejectsStaleAddress(t *testing.T) {
 	require.ErrorIs(t, err, providercore.ErrSupplierPresetChanged)
 	require.NoError(t, mock.ExpectationsWereMet())
 }
+
+// TestSupplierPresetStoreListKeyUsageCandidatesReturnsEncryptedSnapshots verifies that usage inspection reads current supplier and key snapshots.
+// It checks the selected metadata and ciphertext columns without exposing secrets through the administrator response model.
+func TestSupplierPresetStoreListKeyUsageCandidatesReturnsEncryptedSnapshots(t *testing.T) {
+	const (
+		supplierID = int64(42)
+		keyID      = int64(7)
+		baseURL    = "https://relay.example.test/v1"
+		ciphertext = "authenticated-ciphertext"
+	)
+
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	store := &supplierPresetStore{exec: db}
+	mock.ExpectQuery("SELECT supplier\\.id, supplier\\.base_url, key\\.id").
+		WillReturnRows(sqlmock.NewRows([]string{"supplier_id", "base_url", "key_id", "name", "platform", "protocol", "ciphertext"}).
+			AddRow(supplierID, baseURL, keyID, "Primary", providercore.PlatformOpenAI, capability.ProtocolOpenAIResponses, ciphertext))
+
+	values, err := store.ListKeyUsageCandidates(context.Background())
+
+	require.NoError(t, err)
+	require.Equal(t, []providercore.SupplierKeyUsageCandidate{{
+		SupplierID: supplierID,
+		BaseURL:    baseURL,
+		Key: providercore.StoredSupplierKey{
+			SupplierKey: providercore.SupplierKey{
+				ID:       keyID,
+				Name:     "Primary",
+				Platform: providercore.PlatformOpenAI,
+				Protocol: capability.ProtocolOpenAIResponses,
+			},
+			Ciphertext: ciphertext,
+		},
+	}}, values)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+// TestSupplierPresetStoreListProviderKeyUsageMatchesCredentials verifies that candidate provider rows match decrypted key identities in application memory.
+// Multiple providers appear for one key, while a provider with another credential remains excluded from every key result.
+func TestSupplierPresetStoreListProviderKeyUsageMatchesCredentials(t *testing.T) {
+	const (
+		baseURL  = "https://relay.example.test/v1"
+		usedKey  = "test-used-key"
+		otherKey = "test-other-key"
+	)
+	usedReference := providercore.SupplierKeyReference{SupplierID: 42, KeyID: 7}
+	unusedReference := providercore.SupplierKeyReference{SupplierID: 42, KeyID: 8}
+
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	store := &supplierPresetStore{exec: db}
+	mock.ExpectQuery("WITH endpoints AS").
+		WithArgs(sqlmock.AnyArg(), sqlmock.AnyArg(), providercore.ProviderTypeAPIKey).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "name", "platform", "base_url", "api_key"}).
+			AddRow(int64(21), "Primary", providercore.PlatformOpenAI, baseURL, usedKey).
+			AddRow(int64(22), "Backup", providercore.PlatformOpenAI, baseURL, usedKey).
+			AddRow(int64(23), "Other credential", providercore.PlatformOpenAI, baseURL, otherKey))
+
+	values, err := store.ListProviderKeyUsage(context.Background(), []providercore.SupplierKeyUsageLookup{
+		{Reference: usedReference, BaseURL: baseURL, Platform: providercore.PlatformOpenAI, APIKey: usedKey},
+		{Reference: unusedReference, BaseURL: baseURL, Platform: providercore.PlatformOpenAI, APIKey: "unmatched-key"},
+	})
+
+	require.NoError(t, err)
+	require.Equal(t, []providercore.SupplierKeyUsage{
+		{
+			Reference: usedReference,
+			Providers: []providercore.SupplierKeyProvider{
+				{ID: 21, Name: "Primary"},
+				{ID: 22, Name: "Backup"},
+			},
+		},
+		{Reference: unusedReference},
+	}, values)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
