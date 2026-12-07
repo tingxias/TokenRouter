@@ -77,6 +77,91 @@ func TestAdvancedSchedulerUsesRoutingModelAndKeepsRequestedModel(t *testing.T) {
 	require.True(t, scheduler.isProviderRequestCompatible(context.Background(), provider, req))
 }
 
+// TestSelectBoundProviderForCapabilityKeepsSavedTaskOwner fixes Seedance status
+// and delete requests to the creating provider. An ineligible owner fails
+// closed without rebinding the task to another eligible provider.
+func TestSelectBoundProviderForCapabilityKeepsSavedTaskOwner(t *testing.T) {
+	groupID := int64(4213)
+	const (
+		ownerID     = int64(42131)
+		alternateID = int64(42132)
+		sessionHash = "seedance-task-hash"
+	)
+	group := &routing.Group{ID: groupID, Hydrated: true, Status: routing.StatusActive}
+	ctx := requeststate.WithGroup(context.Background(), group)
+	newProvider := func(id int64, enabled bool) gatewayprovider.ExecutionProvider {
+		protocols := []string{}
+		if enabled {
+			protocols = []string{string(capability.ProtocolSeedanceTasks)}
+		}
+		return gatewayprovider.ExecutionProvider{Record: providercore.Record{
+			LoadLocation: time.LoadLocation,
+			ID:           id,
+			Platform:     capability.PlatformOpenAI,
+			Type:         capability.ProviderTypeAPIKey,
+			Status:       billing.StatusActive,
+			Schedulable:  true,
+			Concurrency:  1,
+			GroupIDs:     []int64{groupID},
+			Credentials: map[string]any{
+				"base_url":                        "https://ark.example.test/api/v3",
+				"model_whitelist":                 []string{"*"},
+				providercore.UpstreamProtocolsKey: protocols,
+			},
+		}}
+	}
+
+	for _, ownerEnabled := range []bool{true, false} {
+		name := "selects saved owner"
+		if !ownerEnabled {
+			name = "fails closed when saved owner is ineligible"
+		}
+		t.Run(name, func(t *testing.T) {
+			cache := &schedulerTestGatewayCache{sessionBindings: map[string]int64{sessionHash: ownerID}}
+			cfg := &config.Config{}
+			service := newCompatibleSelectionForTest(CompatibleDependencies{
+				Reads: Reads{Providers: schedulerTestOpenAIProviderRepo{providers: []gatewayprovider.ExecutionProvider{
+					newProvider(ownerID, ownerEnabled),
+					newProvider(alternateID, true),
+				}}},
+				Shared: Shared{
+					Cache:       cache,
+					Concurrency: schedulercore.NewConcurrencyService(schedulerTestConcurrencyCache{}, schedulercore.Diagnostics{Logf: logging.LegacyPrintf, Event: logging.Event}),
+				},
+			}, cfg)
+
+			selected, decision, err := service.SelectBoundProviderForCapability(
+				ctx,
+				&groupID,
+				sessionHash,
+				ownerID,
+				"seedance-1-0-pro-250528",
+				egress.OpenAIUpstreamTransportHTTPSSE,
+				providercore.OpenAIEndpointCapabilitySeedance,
+				capability.PlatformOpenAI,
+			)
+			if !ownerEnabled {
+				require.ErrorIs(t, err, schedulercore.ErrNoAvailableProviders)
+				require.Nil(t, selected)
+				require.Equal(t, ownerID, cache.sessionBindings[sessionHash])
+				require.Empty(t, cache.deletedSessions)
+				return
+			}
+
+			require.NoError(t, err)
+			require.NotNil(t, selected)
+			require.Equal(t, ownerID, selected.Provider.Record.ID)
+			require.True(t, selected.PreserveStickyBinding)
+			require.Equal(t, openAIProviderScheduleLayerSessionSticky, decision.Layer)
+			require.Equal(t, ownerID, decision.SelectedProviderID)
+			require.Equal(t, ownerID, cache.sessionBindings[sessionHash])
+			if selected.ReleaseFunc != nil {
+				selected.ReleaseFunc()
+			}
+		})
+	}
+}
+
 // TestOpenAIGatewayService_MessagesRoutingModelUsesFullMappingChain supplies
 // client, group, dispatch, and final upstream names with one allowed target.
 // Both fixture dependency variants choose the dispatch-compatible provider;

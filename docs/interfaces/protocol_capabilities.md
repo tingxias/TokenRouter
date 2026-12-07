@@ -5,7 +5,7 @@
 <a id="protocol_catalog"></a>
 ## 能力目录
 
-30 项能力目录只在后端 `routing/capability.ProtocolCatalog` 维护。管理员接口 `GET /api/v1/admin/protocol-capabilities` 返回 `protocols`、`providers`、`groups` 和 `auxiliary_operations`：
+31 项能力目录只在后端 `routing/capability.ProtocolCatalog` 维护。管理员接口 `GET /api/v1/admin/protocol-capabilities` 返回 `protocols`、`providers`、`groups` 和 `auxiliary_operations`：
 
 - `providers`：按平台、类型和认证方式列出原生协议选项。
 - `groups`：单元素数组，包含一个不带 `platform` 的通用 profile，列出所有分组可用入口、默认集合、转换目标和默认映射。`defaults` 只含 Messages、Responses、Chat 三个文本入口，`default_fallbacks` 为 `{}`。
@@ -18,7 +18,7 @@ Responses WebSocket 的客户端许可在分组协议控制中设置，提供商
 - 路由校验与稳定性：路由层只规范化别名前缀，各文本入口按原生错误格式和动作校验，Compact 在 Responses 子路径校验后检查。内部路由元数据不出现在管理员 API 响应中，协议 ID、JSON 字段和持久化格式保持稳定。
 - 前端加载状态：表单共用目录的加载、错误和重试状态。创建分组时，默认准入集合和转换映射在目录加载完成后一起初始化；编辑时回显值和管理员明确清空的集合在加载完成后保持原样。目录不可用时禁止提交分组，任一协议选择器重试成功后共享状态恢复。目录测试在普通运行中核对前端 JSON 夹具与 `ProtocolID` 联合类型；表单测试按需准备目录，不依赖全局预热。
 
-### 客户端协议控制项（27 项）
+### 客户端协议控制项（28 项）
 
 | ID | 界面名称 | 主要入口 | 候选提供商的适配器范围 |
 | --- | --- | --- | --- |
@@ -34,6 +34,7 @@ Responses WebSocket 的客户端许可在分组协议控制中设置，提供商
 | `grok_videos_generations` | 视频生成 | `POST /v1/videos/generations` | Grok |
 | `grok_videos_edits` | 视频编辑 | `POST /v1/videos/edits` | Grok |
 | `grok_videos_extensions` | 视频扩展 | `POST /v1/videos/extensions` | Grok |
+| `seedance_tasks` | Seedance 视频任务 | `POST /api/v3/contents/generations/tasks`、`GET/DELETE /api/v3/contents/generations/tasks/{task_id}` | 启用该原生协议且配置 Base URL 的 OpenAI API Key |
 | `grok_tts` | 语音合成 TTS | `POST /v1/tts` | Grok |
 | `grok_stt` | 语音识别 STT | `POST /v1/stt` | Grok |
 | `grok_custom_voices` | 自定义声音 | `/v1/custom-voices` 和它的子资源 | Grok |
@@ -56,7 +57,7 @@ Responses WebSocket 的客户端许可在分组协议控制中设置，提供商
 
 ### 上游专用协议（3 项）
 
-以下三项仅出现在提供商原生支持集合中，无公共客户端 URL，与上述 27 项合计组成 30 项能力目录：
+以下三项仅出现在提供商原生支持集合中，无公共客户端 URL，与上述 28 项合计组成 31 项能力目录：
 
 | ID | 界面名称 | 实际的上游接口 | 适用的提供商 |
 | --- | --- | --- | --- |
@@ -78,6 +79,8 @@ Responses WebSocket 的客户端许可在分组协议控制中设置，提供商
 - 纯计算约束：候选解析不读取凭据、配置或请求 Context，每次判断重新计算，显式空集合不被默认值补齐。Key 和分组映射先于此步骤，权限、资金检查和重试按既定顺序执行。
 - 模型与协议解析：`RoutePlan` 同时解析提供商一跳模型映射和协议并保存于本次 attempt。按模型声明协议的提供商（目前是 OpenCode）在快照中携带按模型协议表，先按最终模型收窄可用协议再应用转换规则；其他提供商所有模型共用已启用协议。
 - `credentials.upstream_protocols` 校验：原生协议 ID 数组，空数组表示不再承接新调用。创建、编辑、复制、导入和批量编辑共用校验，拒绝重复、未知或认证方式不支持的项，失败返回 HTTP 400 / `UPSTREAM_PROTOCOLS_INVALID`。
+- Seedance 为 OpenAI API Key 的显式原生协议选项。旧版未显式保存原生协议集合的 OpenAI API Key 不会自动启用 Seedance，且需要配置指向 Ark 的 Base URL。
+- Seedance 使用 Ark API-v3 创建、查询和删除异步任务接口。任务按创建时的用户、Key、分组和提供商固定归属，只有状态为 `succeeded` 且上游提供正数 `usage.completion_tokens` 时按输出 Token 结算。
 - 批量原子更新与连接方式：批量更新先验证全部提供商，再经单条 SQL 原子写补丁。显式协议集合在旧 WS 桥接配置转换前完成类型、重复项和选项校验；连接方式的完整保存、批量更新和 Extra 按键更新共用枚举校验，非法值写入前报错。
 - 自定义 `api_base_urls`：按协议分键 `chat_completions`、`anthropic`、`responses`，OpenCode 另有 `gemini`、`systemone`。Kimi、Zhipu、DeepSeek 旧配置中的固定协议 `base_url` 迁至对应地址槽，原 `base_url` 继续用于模型同步和用量查询；新表单直接编辑地址和原生集合，互不依赖。
 
@@ -94,7 +97,7 @@ OpenAI API Key 图片流模式：
 | --- | --- |
 | OpenCode API Key | 按模型声明的 Messages、Responses、Chat、GenerateContent 或 SystemOne（见 [OpenCode 上游](opencode_upstream.md#opencode_routing)） |
 | Jev API Key | SystemOne（同步文本、图片决策及 Box 定位；图片和 Box 需显式实验启用头） |
-| OpenAI API Key | Responses、Chat、Embeddings、Images 生成与编辑、Responses WebSocket、Compact、Alpha Search（无 Messages 原生项） |
+| OpenAI API Key | Responses、Chat、Embeddings、Images 生成与编辑、Seedance、Responses WebSocket、Compact、Alpha Search（无 Messages 原生项） |
 | OpenAI OAuth | Responses、WebSocket、Compact、Alpha Search、Live（PAT 无 Alpha Search 和 Live；Agent Identity 无 Live；无 Messages 原生项） |
 | Grok | HTTP Responses、Chat、Images、视频和 Voice（WebSocket、搜索和 Compact 为转换入口） |
 | Kimi、Zhipu、DeepSeek API Key | Messages 和 Chat；Kimi 与 DeepSeek 另有 Responses；DeepSeek 另有 Alpha Search 与 Search / Fetch / OCR / TTS / ASR 五个独立工具端点 |

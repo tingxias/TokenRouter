@@ -773,6 +773,7 @@ func outOfScopeClientProtocols() []protocol.ProtocolID {
 		capability.ProtocolVideosGenerations,
 		capability.ProtocolVideosEdits,
 		capability.ProtocolVideosExtensions,
+		capability.ProtocolSeedanceTasks,
 		capability.ProtocolTTS,
 		capability.ProtocolSTT,
 		capability.ProtocolCustomVoices,

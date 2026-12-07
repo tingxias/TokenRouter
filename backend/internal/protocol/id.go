@@ -28,6 +28,7 @@ const (
 	ProtocolVideosGenerations     ProtocolID = "grok_videos_generations"       // new video generation
 	ProtocolVideosEdits           ProtocolID = "grok_videos_edits"             // existing video editing
 	ProtocolVideosExtensions      ProtocolID = "grok_videos_extensions"        // existing video extension
+	ProtocolSeedanceTasks         ProtocolID = "seedance_tasks"                // Ark Seedance asynchronous video tasks
 	ProtocolTTS                   ProtocolID = "grok_tts"                      // text-to-speech voice generation
 	ProtocolSTT                   ProtocolID = "grok_stt"                      // speech-to-text audio transcription
 	ProtocolCustomVoices          ProtocolID = "grok_custom_voices"            // custom voice resources

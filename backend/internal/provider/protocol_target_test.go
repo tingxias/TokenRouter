@@ -5,6 +5,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/TokenFlux/TokenRouter/internal/protocol"
 	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 )
 
@@ -116,6 +117,29 @@ func TestAdaptiveProtocolBaseURLOverrides(t *testing.T) {
 	require.Equal(t, "https://chat.example.com", provider.GetTextAPIKeyProtocolBaseURL(APIProtocolChatCompletions))
 	require.Equal(t, "https://anthropic.example.com", provider.GetAnthropicProtocolBaseURL())
 	require.Equal(t, "https://responses.example.com", provider.GetTextAPIKeyProtocolBaseURL(APIProtocolResponses))
+}
+
+// TestSeedanceProtocolBaseURLUsesProviderBaseURL supplies separate Ark and text
+// endpoints. It checks that Seedance ignores OpenAI protocol slots.
+func TestSeedanceProtocolBaseURLUsesProviderBaseURL(t *testing.T) {
+	t.Parallel()
+
+	provider := ProtocolTarget{
+		Record: &Record{
+			Platform: capability.PlatformOpenAI,
+			Type:     capability.ProviderTypeAPIKey,
+			Credentials: map[string]any{
+				"base_url": "https://ark.example/api/v3",
+				"api_base_urls": map[string]any{
+					APIProtocolChatCompletions: "https://chat.example/v1",
+					APIProtocolResponses:       "https://responses.example/v1",
+				},
+			},
+		},
+		Protocol: protocol.ProtocolSeedanceTasks,
+	}
+
+	require.Equal(t, "https://ark.example/api/v3", provider.BaseURL())
 }
 
 // TestAnthropicProtocolBaseURL supplies fixed legacy Messages records with

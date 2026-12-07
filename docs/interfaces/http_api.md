@@ -62,6 +62,7 @@ RequestLogger
 | `/api/v1/payment/public/*` | 签名 resume token 或旧订单验证约束 | `payment`：恢复已知订单的支付结果，禁止匿名列举订单 |
 | `/api/v1/payment/webhook/*` | 提供商验签（按原始 body、query 和 Header） | `payment`：EasyPay、Alipay、WeChat Pay、Stripe、Airwallex、EPUSDT、Infini 异步回调 |
 | `/v1/*` 及兼容裸路径别名 | TokenRouter API Key | `gateway`：Anthropic、OpenAI 兼容的消息、Responses、Chat、图片、视频、模型、用量、批任务及 `/v1/systemone` |
+| `/api/v3/contents/generations/tasks*`、`/v3/contents/generations/tasks*`、`/v1/contents/generations/tasks*` | TokenRouter API Key | `gateway`：显式启用 Seedance 的 OpenAI API Key 可创建 Ark 任务，并按创建时归属查询或删除任务 |
 | `/v1beta/*` | TokenRouter API Key | `gateway`：Gemini 原生模型 URL、生成、流式生成和 token 统计 |
 | `/antigravity/*` | TokenRouter API Key（强制平台） | `gateway`：Antigravity 专用 Claude 和 Gemini 入口及管理自省接口 |
 | `/backend-api/codex/*` | TokenRouter API Key | `gateway`：Codex Responses、Realtime 和 sideband 兼容入口 |

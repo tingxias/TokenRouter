@@ -33,9 +33,9 @@ import (
 // request group from a client model prefix, while upstream requests use the
 // remaining model ID. JSON, multipart, and Gemini URL parameters carry that
 // identity differently, so extraction and rewriting follow the endpoint's
-// representation. Model-less reads retain the composite credential and mark
-// group assignment as unnecessary; connection endpoints that can change models
-// are rejected before group selection.
+// representation. Model-less resource operations retain the composite
+// credential and mark group assignment as unnecessary; connection endpoints
+// that can change models are rejected before group selection.
 //
 // The original prefixed name remains in request context and response output.
 // Additional tool models can select the same binding, while a known prefix for
@@ -56,8 +56,8 @@ type CompositeModelResponseWriter struct {
 }
 
 // ResolveCompositeAPIKeyRequest selects the group from the model prefix and strips that prefix for forwarding.
-// Ordinary or nil keys pass through. Composite model-less reads retain the key
-// and mark the request for group-assignment middleware, while unsupported
+// Ordinary or nil keys pass through. Composite model-less endpoints retain the
+// key and mark the request for group-assignment middleware, while unsupported
 // connection endpoints return a local composite-key error.
 //
 // Model-bearing requests are rewritten before the service creates and authorizes
@@ -182,12 +182,13 @@ func GetCompositeModelFromContext(c *gin.Context) (clientModel, actualModel stri
 	return clientModel, actualModel, clientModel != "" && actualModel != ""
 }
 
-// IsCompositeKeyNoModelEndpoint reports whether an endpoint uses key identity or aggregates all group mappings.
+// IsCompositeKeyNoModelEndpoint reports whether an endpoint uses key identity,
+// task ownership, or an aggregate of all group mappings without a request model.
 func IsCompositeKeyNoModelEndpoint(method, path string) bool {
 	if IsCompositeKeyModelListEndpoint(method, path) || IsAPIKeyUsageRequest(method, path) {
 		return true
 	}
-	return IsBatchImageBillingBypassRequest(method, path) || IsGrokVideoTaskRead(method, path)
+	return IsBatchImageBillingBypassRequest(method, path) || IsVideoTaskOwnerOperation(method, path)
 }
 
 // IsCompositeKeyModelListEndpoint identifies model lists that aggregate composite key mappings.
@@ -205,14 +206,36 @@ func IsCompositeKeyModelListEndpoint(method, path string) bool {
 	}
 }
 
-// IsCompositeKeyBillingBypassEndpoint identifies reads of existing data that bypass consumption checks.
-// Usage, batch management, and video task reads can operate after consumption
-// eligibility ends. Model lists still require key quota, balance, and subscription checks.
+// IsCompositeKeyBillingBypassEndpoint identifies existing-resource operations that bypass consumption checks.
+// Usage, batch management, and video task operations can proceed after
+// consumption eligibility ends. Model lists still require quota and funding checks.
 func IsCompositeKeyBillingBypassEndpoint(method, path string) bool {
 	if IsAPIKeyUsageRequest(method, path) {
 		return true
 	}
-	return IsBatchImageBillingBypassRequest(method, path) || IsGrokVideoTaskRead(method, path)
+	return IsBatchImageBillingBypassRequest(method, path) || IsVideoTaskOwnerOperation(method, path)
+}
+
+// IsVideoTaskOwnerOperation reports whether a request addresses a saved Grok or
+// Seedance task. It accepts Grok status/content GETs and Seedance status GET or
+// delete paths with one task ID segment under supported API-v3 aliases.
+func IsVideoTaskOwnerOperation(method, path string) bool {
+	if IsGrokVideoTaskRead(method, path) {
+		return true
+	}
+	if method != http.MethodGet && method != http.MethodDelete {
+		return false
+	}
+	cleanPath := strings.TrimRight(path, "/")
+	const taskPath = "/contents/generations/tasks/"
+	for _, prefix := range []string{"/api/v3" + taskPath, "/v3" + taskPath, "/v1" + taskPath} {
+		if !strings.HasPrefix(cleanPath, prefix) {
+			continue
+		}
+		taskID := strings.TrimPrefix(cleanPath, prefix)
+		return strings.TrimSpace(taskID) != "" && !strings.Contains(taskID, "/")
+	}
+	return false
 }
 
 // IsGrokVideoTaskRead identifies video queries authorized by task ownership rather than a request model.

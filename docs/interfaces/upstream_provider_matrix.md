@@ -60,7 +60,7 @@ API Key 上游用量查询摘要（详情见 [API Key 上游用量查询](upstre
 <a id="public_gateway_protocols"></a>
 ## 公开网关协议
 
-27 个客户端入口由分组 `allowed_protocols` 控制，另 3 个上游专用项仅配置在提供商侧，完整目录见[统一协议能力](protocol_capabilities.md#protocol_catalog)。原生协议优先，其次按分组自动模式或有序 `protocol_fallbacks` 做单步转换（空数组仅走原生）。HTTP 与 SSE 共用一项，Responses WebSocket 独立。
+28 个客户端入口由分组 `allowed_protocols` 控制，另 3 个上游专用项仅配置在提供商侧，完整目录见[统一协议能力](protocol_capabilities.md#protocol_catalog)。原生协议优先，其次按分组自动模式或有序 `protocol_fallbacks` 做单步转换（空数组仅走原生）。HTTP 与 SSE 共用一项，Responses WebSocket 独立。
 
 | 协议族或入口 | 支持情况 | 参考文档 |
 | --- | --- | --- |
@@ -75,7 +75,7 @@ API Key 上游用量查询摘要（详情见 [API Key 上游用量查询](upstre
 | DeepSeek 独立工具（`/v1/tools/{search,fetch,ocr,tts,asr}`） | 仅 DeepSeek API Key；无 `model` 参数，复合 Key 直接拒绝；Search/Fetch 按有效调用次数、OCR 按千页、TTS 按万字符、ASR 按小时计费 | [路由与结算](../domains/routing_and_billing.md#deepseek_tools_pricing) |
 | 同步图片生成与编辑 | 仅 OpenAI 与 Grok | [OpenAI 上游](openai_upstream.md)、[Grok 上游](grok_upstream.md) |
 | 批量图片作业 | 仅 Gemini API 与 Vertex | [批量图片作业](../domains/batch_image_jobs.md) |
-| 视频生成/编辑/扩展/下载 | 新任务仅 Grok；复合 Key 可凭任务绑定查已有任务 | [Grok 上游](grok_upstream.md) |
+| 视频生成/编辑/扩展/下载 | Grok 提供视频生成、编辑、扩展和内容读取；OpenAI API Key 显式启用 Seedance 后提供 Ark 异步任务创建、查询和删除 | [Grok 上游](grok_upstream.md)、[OpenAI 上游](openai_upstream.md#seedance_tasks) |
 | Gemini v1beta（`/v1beta/models/*`） | Gemini、Antigravity 与 OpenCode 支持；模型列表 GET 不受开关限制 | [Gemini 上游](gemini_upstream.md)、[Antigravity 上游](antigravity_upstream.md) |
 | Antigravity 专用（`/antigravity/*`） | 在当前分组内额外限定 Antigravity 提供商 | [Antigravity 上游](antigravity_upstream.md) |
 

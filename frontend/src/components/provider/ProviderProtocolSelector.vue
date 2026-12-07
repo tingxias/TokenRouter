@@ -89,6 +89,7 @@ import {
 
 import SettingsSection from '@/components/common/settings/SettingsSection.vue'
 import {
+  defaultNativeProtocolOptions,
   loadProtocolCatalog,
   nativeProtocolOptions,
   protocolCatalog,
@@ -197,7 +198,12 @@ watch(
       (previous[0] !== props.platform ||
         previous[1] !== props.type ||
         previous[2] !== props.authMode)
-    if (props.modelValue === undefined || changed) emit('update:modelValue', [...options.value])
+    if (props.modelValue === undefined || changed) {
+      emit(
+        'update:modelValue',
+        defaultNativeProtocolOptions(props.platform, props.type, props.authMode),
+      )
+    }
   },
   { immediate: true },
 )

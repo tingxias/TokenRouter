@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"errors"
+	"mime"
 	"net/http"
 	"runtime/debug"
 	"strconv"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/tidwall/gjson"
 	"go.uber.org/zap"
 
 	"github.com/TokenFlux/TokenRouter/internal/billing/pricing"
@@ -27,12 +29,13 @@ import (
 // facts and owns subsequent provider attempts.
 //
 // Grok video lookup starts from a saved task identifier, so it reads no
-// generation body and restores the task's provider ownership before
-// forwarding. An unresolved composite Key can regain its saved group through
-// that lookup, while generation requests use current image permission and
-// moderation. Rewritten forwarding bytes remain separate from the original
-// body retained for completion, and video creation carries one creation start
-// timestamp across its attempts.
+// generation body and restores the task's provider ownership before forwarding.
+// Seedance follows the same ownership rule for Ark task status and deletion,
+// while task creation requires an explicitly enabled provider protocol and
+// preserves the native request envelope. An unresolved composite Key can regain
+// its saved group through lookup, while creation uses current image permission
+// and moderation. Rewritten forwarding bytes remain separate from original
+// request data retained for completion billing.
 
 // MediaAccess supplies authenticated Key and group facts used by media HTTP
 // entry.
@@ -78,8 +81,9 @@ type MediaHTTPFailure struct {
 // GenerationHTTPInput retains entry facts used to construct request-local
 // media attempt adapters.
 type GenerationHTTPInput struct {
-	Grok    bool         // explicit Grok entry flag
-	Subject MediaSubject // authenticated user admission facts
+	Grok     bool         // explicit Grok entry flag
+	Seedance bool         // explicit Ark Seedance task entry flag
+	Subject  MediaSubject // authenticated user admission facts
 	// Parsed and Body retain the parsed image input and original request
 	// bytes. The request adapter shares that storage across serial attempts
 	// and captures completion before request exit; callers keep it stable
@@ -105,6 +109,7 @@ type GenerationHTTPInput struct {
 	// ContentType: forwarding media content type.
 	// VideoCreated: video creation start time.
 	Endpoint, RequestID, ContentType, VideoCreated string
+	SeedanceOperation                              string
 	// BoundProviderID pins video lookup to its saved provider when
 	// positive. Ordinary generation leaves it zero and selects from current
 	// eligible providers.
@@ -226,6 +231,9 @@ type MediaHTTPPorts interface {
 	// content encoding. It returns forwarding bytes and their content type,
 	// so callers pass both together to the current platform attempt.
 	RewriteGrok([]byte, string, string) ([]byte, string, error)
+	// RewriteSeedance replaces the top-level model while preserving the Ark
+	// content payload and its JSON representation.
+	RewriteSeedance([]byte, string, string) ([]byte, string, error)
 }
 
 // MediaHandler orders media HTTP admission before delegating provider
@@ -380,6 +388,192 @@ func (h *MediaHandler) GrokVideoStatus(c *gin.Context) {
 // request_id.
 func (h *MediaHandler) GrokVideoContent(c *gin.Context) {
 	h.GrokMedia(c, "video_content", c.Param("request_id"))
+}
+
+// SeedanceTaskCreate dispatches native Ark asynchronous task creation.
+func (h *MediaHandler) SeedanceTaskCreate(c *gin.Context) {
+	h.SeedanceTask(c, "create", "")
+}
+
+// SeedanceTaskStatus dispatches status polling for a saved Ark task.
+func (h *MediaHandler) SeedanceTaskStatus(c *gin.Context) {
+	h.SeedanceTask(c, "status", c.Param("task_id"))
+}
+
+// SeedanceTaskDelete dispatches cancellation for a saved Ark task.
+func (h *MediaHandler) SeedanceTaskDelete(c *gin.Context) {
+	h.SeedanceTask(c, "delete", c.Param("task_id"))
+}
+
+// SeedanceTask admits Ark task creation, status, and delete requests before
+// delegating one provider attempt. Creation validates the native JSON envelope,
+// applies current image permission and moderation, then selects an explicitly
+// enabled Seedance provider while preserving its content array. Status and
+// delete restore the user, Key, group, and provider bound to the task at
+// creation, including unresolved composite-Key ownership. Every operation
+// disables provider retries because an accepted asynchronous mutation may have
+// succeeded even when its response is ambiguous.
+func (h *MediaHandler) SeedanceTask(c *gin.Context, operation, taskID string) {
+	done, accepted := h.BeginRequest(c, "openai")
+	if !accepted {
+		return
+	}
+	defer done()
+
+	streamStarted := false
+	defer h.recoverMedia(c, &streamStarted)
+	started := time.Now()
+	access, ok := h.ports.Access(c)
+	if !ok {
+		h.ports.Error(c, 401, "authentication_error", "Invalid API key")
+		return
+	}
+	subject, ok := h.ports.Subject(c)
+	if !ok {
+		h.ports.Error(c, 500, "api_error", "User context not found")
+		return
+	}
+	log := h.ports.Logger(c, "handler.openai_gateway.seedance", zap.Int64("user_id", subject.UserID), zap.Int64("api_key_id", access.ID), zap.Any("group_id", access.GroupID), zap.String("operation", operation))
+	if !h.ports.Dependencies(c, log) {
+		return
+	}
+
+	create := operation == "create"
+	lookup := operation == "status" || operation == "delete"
+	var body []byte
+	requestModel := ""
+	contentType := c.GetHeader("Content-Type")
+	if create {
+		body, ok = h.readBody(c)
+		if !ok {
+			return
+		}
+		mediaType, _, mediaTypeErr := mime.ParseMediaType(contentType)
+		if mediaTypeErr != nil || !strings.EqualFold(mediaType, "application/json") || !gjson.ValidBytes(body) {
+			h.ports.Error(c, 400, "invalid_request_error", "Seedance task requests must use application/json")
+			return
+		}
+		requestJSON := gjson.ParseBytes(body)
+		if !requestJSON.IsObject() {
+			h.ports.Error(c, 400, "invalid_request_error", "Seedance task requests must be a JSON object")
+			return
+		}
+		model := requestJSON.Get("model")
+		if model.Type != gjson.String || strings.TrimSpace(model.String()) == "" {
+			h.ports.Error(c, 400, "invalid_request_error", "model is required")
+			return
+		}
+		content := requestJSON.Get("content")
+		if !content.IsArray() || len(content.Array()) == 0 {
+			h.ports.Error(c, 400, "invalid_request_error", "content must be a non-empty array")
+			return
+		}
+		requestModel = strings.TrimSpace(model.String())
+	} else if !lookup || strings.TrimSpace(taskID) == "" {
+		h.ports.Error(c, 400, "invalid_request_error", "task_id is required")
+		return
+	}
+	log = log.With(zap.String("model", requestModel), zap.String("task_id", taskID))
+	h.ports.ObserveRequest(c, requestModel, false, true)
+
+	boundProviderID := int64(0)
+	compositeLookup := lookup && access.Composite && access.GroupID == nil
+	cacheTaskID := media.SeedanceTaskCacheID(taskID)
+	if compositeLookup {
+		var err error
+		access, boundProviderID, err = h.ports.ResolveCompositeVideo(c, cacheTaskID, subject.UserID)
+		if err != nil || access == nil || boundProviderID <= 0 {
+			log.Info("seedance.task_lookup_owner_binding_missing", zap.Error(err))
+			h.ports.Error(c, 404, "not_found_error", "Seedance task not found")
+			return
+		}
+		log = log.With(zap.Any("resolved_group_id", access.GroupID))
+	}
+	if create {
+		if !access.ImagesAllowed {
+			h.ports.Error(c, 403, "permission_error", h.ports.ImagePermissionMessage())
+			return
+		}
+		if h.ports.Moderate(c, log, subject, requestModel, body) {
+			return
+		}
+		release, acquired := h.ports.AcquireImage(c, false)
+		if !acquired {
+			return
+		}
+		if release != nil {
+			defer release()
+		}
+	}
+	h.ports.BindErrors(c)
+	h.ports.AuthLatency(c, time.Since(started))
+	release, ok := h.ports.AcquireUser(c, subject, false, &streamStarted, log)
+	if !ok {
+		return
+	}
+	if release != nil {
+		defer release()
+	}
+	if !compositeLookup {
+		if failure := h.ports.Billing(c); failure != nil {
+			log.Info("seedance.billing_eligibility_check_failed", zap.Error(failure.Err))
+			if failure.RetryAfter > 0 {
+				c.Header("Retry-After", strconv.Itoa(failure.RetryAfter))
+			}
+			h.ports.Error(c, failure.Status, failure.Code, failure.Message)
+			return
+		}
+	}
+
+	seed := body
+	if len(seed) == 0 {
+		seed = []byte(cacheTaskID)
+	}
+	sessionHash := h.ports.ExplicitSession(c, seed)
+	if lookup {
+		sessionHash = media.SeedanceMediaVideoRequestSessionHash(taskID, subject.UserID, access.ID)
+		if boundProviderID <= 0 {
+			var err error
+			boundProviderID, err = h.ports.ResolveVideoProvider(c.Request.Context(), access.GroupID, cacheTaskID, subject.UserID, access.ID)
+			if err != nil || boundProviderID <= 0 {
+				log.Info("seedance.task_lookup_owner_binding_missing", zap.Error(err))
+				h.ports.Error(c, 404, "not_found_error", "Seedance task not found")
+				return
+			}
+		}
+	}
+	ctx, mapping := h.ports.Plan(c, requestModel, false)
+	routingModel := strings.TrimSpace(mapping.MappedModel)
+	if routingModel == "" {
+		routingModel = requestModel
+	}
+	forwardBody, forwardType, err := media.RewriteMappedMediaBody(body, contentType, mapping.Mapped, mapping.MappedModel, h.ports.RewriteSeedance)
+	if err != nil {
+		h.ports.Error(c, 400, "invalid_request_error", "Failed to rewrite request model")
+		return
+	}
+	input := GenerationHTTPInput{
+		Seedance:          true,
+		Subject:           subject,
+		Body:              body,
+		RequestModel:      requestModel,
+		RoutingModel:      routingModel,
+		SessionHash:       sessionHash,
+		Mapping:           mapping,
+		Endpoint:          operation,
+		RequestID:         taskID,
+		ContentType:       forwardType,
+		SeedanceOperation: operation,
+		BoundProviderID:   boundProviderID,
+	}
+	media.RunGrokMedia(ctx, media.GenerationRequest{
+		Body:            forwardBody,
+		MaxSwitches:     h.ports.MaxSwitches(),
+		RoutingStarted:  time.Now(),
+		Generation:      create,
+		NoRetry:         true,
+		BoundProviderID: boundProviderID,
+	}, h.ports.NewGenerationPorts(c, input, log, &streamStarted))
 }
 
 // GrokMedia admits generation or saved-video lookup before delegating

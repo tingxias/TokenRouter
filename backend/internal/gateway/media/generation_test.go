@@ -198,6 +198,24 @@ func TestGrokLoopBoundLookupDoesNotSwitchOrProbeEligibility(t *testing.T) {
 	require.Equal(t, "exhausted", p.terminal.Stage)
 }
 
+// TestGrokLoopNoRetryStopsAfterAmbiguousTaskMutation returns a classified
+// retryable failure from a create-like operation. It checks that NoRetry ends
+// handling after one provider attempt without repeating or switching it.
+func TestGrokLoopNoRetryStopsAfterAmbiguousTaskMutation(t *testing.T) {
+	p := &generationStub{outcomes: []GenerationOutcome{{
+		Err:           errors.New("upstream response lost"),
+		Failure:       &failover.FailureInfo{RetryableOnSameProvider: true, RetryNext: true, SameProviderRetryDelay: time.Millisecond},
+		ReportFailure: true,
+	}}}
+
+	RunGrokMedia(context.Background(), GenerationRequest{NoRetry: true, MaxSwitches: 3, RoutingStarted: time.Now()}, p)
+
+	require.Equal(t, 1, p.selected)
+	require.Equal(t, 1, p.released)
+	require.Zero(t, p.switched)
+	require.Equal(t, "exhausted", p.terminal.Stage)
+}
+
 // TestGrokLoopEligibilityAndCancellationBudgets repeatedly rejects
 // eligibility with one allowed transition, then reports client departure
 // before selection. It checks two candidate considerations without

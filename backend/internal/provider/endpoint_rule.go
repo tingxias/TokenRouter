@@ -2,6 +2,7 @@ package provider
 
 import (
 	"slices"
+	"strings"
 
 	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 )
@@ -48,6 +49,9 @@ const (
 	OpenAIEndpointCapabilityDeepSeekTTS OpenAIEndpointCapability = "deepseek_tts"
 	// OpenAIEndpointCapabilityDeepSeekASR identifies DeepSeek standalone speech recognition.
 	OpenAIEndpointCapabilityDeepSeekASR OpenAIEndpointCapability = "deepseek_asr"
+	// OpenAIEndpointCapabilitySeedance requires an explicitly enabled Ark task
+	// protocol on an OpenAI API Key with a configured base URL.
+	OpenAIEndpointCapabilitySeedance OpenAIEndpointCapability = "seedance"
 )
 
 // OpenAIEndpointCapability identifies an operation requested during compatible
@@ -73,6 +77,15 @@ func (r *Record) SupportsOpenAIEndpointCapability(requested OpenAIEndpointCapabi
 	}
 	if !r.IsOpenAICompatible() {
 		return false
+	}
+	if requested == OpenAIEndpointCapabilitySeedance {
+		if r.Platform != PlatformOpenAI ||
+			r.Type != ProviderTypeAPIKey ||
+			strings.TrimSpace(r.GetCredential("base_url")) == "" {
+			return false
+		}
+		_, unified := r.Credentials[UpstreamProtocolsKey]
+		return unified && slices.Contains(r.UpstreamProtocols(), capability.ProtocolSeedanceTasks)
 	}
 	// A saved native set remains authoritative even when empty. Workload flags
 	// cannot re-enable an operation excluded by that set before its type-specific
@@ -181,6 +194,8 @@ func (r *Record) SupportsOpenAIEndpointCapability(requested OpenAIEndpointCapabi
 		OpenAIEndpointCapabilityDeepSeekTTS,
 		OpenAIEndpointCapabilityDeepSeekASR:
 		return r.Platform == PlatformDeepseek && r.Type == ProviderTypeAPIKey
+	case OpenAIEndpointCapabilitySeedance:
+		return false
 	case OpenAIEndpointCapabilityEmbeddings:
 		if r.Type != ProviderTypeAPIKey {
 			return false

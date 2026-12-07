@@ -69,6 +69,20 @@ describe('ProviderProtocolSelector', () => {
       expect(wrapper.find(`[data-native-protocol="${id}"]`).exists()).toBe(false)
     expect(wrapper.emitted('update:modelValue')).toBeUndefined()
   })
+  // Seedance remains available as an explicit Ark capability without becoming
+  // active automatically on existing OpenAI API-key configurations.
+  it('提供 Seedance 显式开关但不默认启用', async () => {
+    const wrapper = mount(ProviderProtocolSelector, {
+      props: { platform: 'openai', type: 'apikey' },
+    })
+    await flushPromises()
+    expect(wrapper.find('[data-native-protocol="seedance_tasks"]').exists()).toBe(true)
+    const defaults = wrapper.emitted('update:modelValue')?.at(-1)?.[0] as string[]
+    expect(defaults).not.toContain('seedance_tasks')
+    await wrapper.setProps({ modelValue: defaults })
+    await wrapper.get('[data-native-protocol="seedance_tasks"]').trigger('click')
+    expect(wrapper.emitted('update:modelValue')?.at(-1)?.[0]).toContain('seedance_tasks')
+  })
   // An OpenAI OAuth provider changes authentication mode while Live is selected. The
   // emitted replacement must contain the personal access-token native set and remove
   // unsupported protocol choices.

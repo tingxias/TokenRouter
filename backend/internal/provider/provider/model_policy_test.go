@@ -21,6 +21,44 @@ import (
 // names. Endpoint eligibility must respect configured disablement while
 // applying the defined OAuth and API-key defaults.
 func TestProviderSupportsOpenAIEndpointCapability(t *testing.T) {
+	t.Run("Seedance 要求 OpenAI API Key 显式协议和 Base URL", func(t *testing.T) {
+		legacy := &acct.Record{
+			Platform: capability.PlatformOpenAI,
+			Type:     capability.ProviderTypeAPIKey,
+			Credentials: map[string]any{
+				"base_url": "https://ark.example.test/api/v3",
+			},
+		}
+		enabled := &acct.Record{
+			Platform: capability.PlatformOpenAI,
+			Type:     capability.ProviderTypeAPIKey,
+			Credentials: map[string]any{
+				"base_url":                "https://ark.example.test/api/v3",
+				acct.UpstreamProtocolsKey: []string{string(capability.ProtocolSeedanceTasks)},
+			},
+		}
+		missingBase := &acct.Record{
+			Platform: capability.PlatformOpenAI,
+			Type:     capability.ProviderTypeAPIKey,
+			Credentials: map[string]any{
+				acct.UpstreamProtocolsKey: []string{string(capability.ProtocolSeedanceTasks)},
+			},
+		}
+		oauth := &acct.Record{
+			Platform: capability.PlatformOpenAI,
+			Type:     capability.ProviderTypeOAuth,
+			Credentials: map[string]any{
+				"base_url":                "https://ark.example.test/api/v3",
+				acct.UpstreamProtocolsKey: []string{string(capability.ProtocolSeedanceTasks)},
+			},
+		}
+
+		require.False(t, SupportsOpenAIEndpoint(legacy, acct.OpenAIEndpointCapabilitySeedance))
+		require.True(t, SupportsOpenAIEndpoint(enabled, acct.OpenAIEndpointCapabilitySeedance))
+		require.False(t, SupportsOpenAIEndpoint(missingBase, acct.OpenAIEndpointCapabilitySeedance))
+		require.False(t, SupportsOpenAIEndpoint(oauth, acct.OpenAIEndpointCapabilitySeedance))
+	})
+
 	t.Run("OpenAI APIKey 默认兼容 chat、embeddings 和 alpha search", func(t *testing.T) {
 		provider := &acct.Record{
 			Platform: capability.PlatformOpenAI,

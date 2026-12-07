@@ -7,10 +7,10 @@ import (
 
 // endpoint_intent.go classifies endpoint paths and methods for funding bypass
 // and non-consuming request admission.
-// Existing batch resources and usage reads have different admission needs from
-// new inference. Path and method classifiers identify those operations before
-// consumption checks, while the batch-model catalog still requires funding eligibility
-// even though broader request-limit classification treats model lists as non-consuming.
+// Existing batch resources, video tasks, and usage reads have different
+// admission needs from new inference. Path and method classifiers identify
+// those operations before consumption checks, while model catalogs still
+// require funding eligibility even when request-limit policy exempts them.
 
 // IsBatchImageManagementRequest identifies batch reads, deletion, and cancellation.
 // It removes trailing slashes before checking method and path. GET accepts
@@ -39,8 +39,8 @@ func IsBatchImageBillingBypassRequest(method, path string) bool {
 
 // IsAPIKeyNonConsumingRequest identifies routes exempt from member and key request-limit checks.
 // Unknown paths retain those checks. Matching removes
-// trailing slashes; GET model suffixes and existing-resource operations qualify,
-// as do batch deletion or cancellation and POST Messages count-token suffixes.
+// trailing slashes; GET model suffixes and saved video-task operations qualify,
+// as do batch management and POST Messages count-token suffixes.
 // This classification is separate from the narrower billing-bypass selection.
 func IsAPIKeyNonConsumingRequest(method, path string) bool {
 	path = strings.TrimRight(path, "/")
@@ -48,11 +48,11 @@ func IsAPIKeyNonConsumingRequest(method, path string) bool {
 		return true
 	}
 	if method == http.MethodGet {
-		if strings.HasSuffix(path, "/models") || IsBatchImageManagementRequest(method, path) || IsGrokVideoTaskRead(method, path) {
+		if strings.HasSuffix(path, "/models") || IsBatchImageManagementRequest(method, path) {
 			return true
 		}
 	}
-	if IsBatchImageManagementRequest(method, path) {
+	if IsBatchImageManagementRequest(method, path) || IsVideoTaskOwnerOperation(method, path) {
 		return true
 	}
 	if method == http.MethodPost && strings.HasSuffix(path, "/messages/count_tokens") {

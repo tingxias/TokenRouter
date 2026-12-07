@@ -15,7 +15,7 @@ export interface MarketplaceProtocol {
   id: ProtocolID // client protocol identifier
   brand: Extract<
     ProviderBrandKey,
-    'anthropic' | 'openai' | 'google' | 'xai' | 'deepseek' | 'typesafe'
+    'anthropic' | 'openai' | 'google' | 'xai' | 'deepseek' | 'doubao' | 'typesafe'
   > // request format brand
   endpoint: string // displayed HTTP endpoint
 }
@@ -41,6 +41,12 @@ export const MARKETPLACE_PROTOCOLS: readonly MarketplaceProtocol[] = [
   { id: 'grok_videos_generations', brand: 'xai', endpoint: 'POST /v1/videos/generations' },
   { id: 'grok_videos_edits', brand: 'xai', endpoint: 'POST /v1/videos/edits' },
   { id: 'grok_videos_extensions', brand: 'xai', endpoint: 'POST /v1/videos/extensions' },
+  {
+    id: 'seedance_tasks',
+    brand: 'doubao',
+    endpoint:
+      'POST /api/v3/contents/generations/tasks, GET/DELETE /api/v3/contents/generations/tasks/{task_id}',
+  },
   { id: 'grok_tts', brand: 'xai', endpoint: 'POST /v1/tts' },
   { id: 'grok_stt', brand: 'xai', endpoint: 'POST /v1/stt' },
   { id: 'grok_custom_voices', brand: 'xai', endpoint: '/v1/custom-voices' },

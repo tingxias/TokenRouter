@@ -30,6 +30,7 @@ const (
 	ProtocolVideosGenerations     = protocol.ProtocolVideosGenerations     // video generation request protocol
 	ProtocolVideosEdits           = protocol.ProtocolVideosEdits           // video editing request protocol
 	ProtocolVideosExtensions      = protocol.ProtocolVideosExtensions      // video extension request protocol
+	ProtocolSeedanceTasks         = protocol.ProtocolSeedanceTasks         // Seedance asynchronous task protocol
 	ProtocolTTS                   = protocol.ProtocolTTS                   // speech synthesis request protocol
 	ProtocolSTT                   = protocol.ProtocolSTT                   // speech transcription request protocol
 	ProtocolCustomVoices          = protocol.ProtocolCustomVoices          // custom voice resource protocol
@@ -65,6 +66,9 @@ var protocolEndpoints = []ProtocolEndpoint{
 	httpProtocol(ProtocolVideosGenerations, ProtocolRoute{Method: http.MethodPost, Path: "/videos/generations"}, ProtocolRoute{Method: http.MethodPost, Path: "/videos"}),
 	httpProtocol(ProtocolVideosEdits, ProtocolRoute{Method: http.MethodPost, Path: "/videos/edits"}),
 	httpProtocol(ProtocolVideosExtensions, ProtocolRoute{Method: http.MethodPost, Path: "/videos/extensions"}),
+	{ID: ProtocolSeedanceTasks, Endpoint: "POST /api/v3/contents/generations/tasks, GET/DELETE /api/v3/contents/generations/tasks/{task_id}", Routes: []ProtocolRoute{
+		{Method: http.MethodPost, Path: "/contents/generations/tasks"},
+	}},
 	httpProtocol(ProtocolTTS, ProtocolRoute{Method: http.MethodPost, Path: "/tts"}),
 	httpProtocol(ProtocolSTT, ProtocolRoute{Method: http.MethodPost, Path: "/stt"}),
 	httpProtocol(ProtocolCustomVoices, ProtocolRoute{Path: "/custom-voices", Prefix: true}),

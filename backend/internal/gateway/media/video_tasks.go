@@ -175,6 +175,171 @@ func GrokMediaVideoRequestSessionHash(requestID string, userID, apiKeyID int64) 
 	return "grok-video:" + videoSessionHash(ownerSeed)
 }
 
+// SeedanceTaskCacheID prefixes an Ark task ID before it is stored in the
+// shared video-owner and billing caches, keeping its state separate from Grok.
+func SeedanceTaskCacheID(taskID string) string {
+	taskID = strings.TrimSpace(taskID)
+	if taskID == "" {
+		return ""
+	}
+	return "seedance:" + taskID
+}
+
+// SeedanceMediaVideoRequestSessionHash derives task ownership identity from
+// the isolated task ID, authenticated user, and API key. It uses the shared
+// OpenAI affinity hash format so the saved provider binding is also visible to
+// compatible provider selection during later task operations.
+func SeedanceMediaVideoRequestSessionHash(taskID string, userID, apiKeyID int64) string {
+	taskID = SeedanceTaskCacheID(taskID)
+	return GrokMediaVideoRequestSessionHash(taskID, userID, apiKeyID)
+}
+
+// StableSeedanceVideoBillingRequestID prefixes an Ark task ID with a stable
+// settlement namespace so repeated status polls share one financial identity.
+func StableSeedanceVideoBillingRequestID(taskID string) string {
+	taskID = strings.TrimSpace(taskID)
+	if taskID == "" {
+		return ""
+	}
+	return "seedance-video:" + taskID
+}
+
+// BindSeedanceVideoRequestProvider stores task ownership using the isolated
+// cache identity while retaining the upstream task ID at the call site.
+func (s *VideoTasks) BindSeedanceVideoRequestProvider(
+	ctx context.Context,
+	groupID *int64,
+	taskID string,
+	userID, apiKeyID, providerID int64,
+) error {
+	cacheID := SeedanceTaskCacheID(taskID)
+	if cacheID == "" {
+		return fmt.Errorf("seedance task binding identity is invalid")
+	}
+	return s.BindGrokMediaVideoRequestProvider(ctx, groupID, cacheID, userID, apiKeyID, providerID)
+}
+
+// ResolveSeedanceVideoRequestProvider looks up the provider that created the
+// supplied task through its isolated cache identity.
+func (s *VideoTasks) ResolveSeedanceVideoRequestProvider(
+	ctx context.Context,
+	groupID *int64,
+	taskID string,
+	userID, apiKeyID int64,
+) (int64, error) {
+	cacheID := SeedanceTaskCacheID(taskID)
+	if cacheID == "" {
+		return 0, fmt.Errorf("seedance task binding identity is invalid")
+	}
+	return s.ResolveGrokMediaVideoRequestProvider(ctx, groupID, cacheID, userID, apiKeyID)
+}
+
+// ResolveCompositeSeedanceVideo resolves retained Ark task ownership from
+// saved state before scanning the current composite-key group bindings.
+func (s *VideoTasks) ResolveCompositeSeedanceVideo(
+	ctx context.Context,
+	taskID string,
+	userID, apiKeyID int64,
+	bindings []VideoBinding,
+) (VideoOwner, error) {
+	cacheID := SeedanceTaskCacheID(taskID)
+	if cacheID == "" {
+		return VideoOwner{}, fmt.Errorf("seedance task binding identity is invalid")
+	}
+	return s.ResolveCompositeVideo(ctx, cacheID, userID, apiKeyID, bindings)
+}
+
+// StoreSeedanceVideoPendingBilling stores model identity for completion polls
+// under an Ark-specific cache key. Video dimensions remain empty because
+// Seedance settles from its reported token usage rather than per-second units.
+func (s *VideoTasks) StoreSeedanceVideoPendingBilling(
+	ctx context.Context,
+	taskID string,
+	userID, apiKeyID int64,
+	pending GrokVideoPendingBilling,
+) error {
+	cacheID := SeedanceTaskCacheID(taskID)
+	if cacheID == "" {
+		return fmt.Errorf("seedance task billing identity is invalid")
+	}
+	return s.StoreGrokVideoPendingBilling(ctx, cacheID, userID, apiKeyID, pending)
+}
+
+// LoadSeedanceVideoPendingBilling reads model identity retained when an Ark
+// task was created.
+func (s *VideoTasks) LoadSeedanceVideoPendingBilling(
+	ctx context.Context,
+	taskID string,
+	userID, apiKeyID int64,
+) (*GrokVideoPendingBilling, error) {
+	cacheID := SeedanceTaskCacheID(taskID)
+	if cacheID == "" {
+		return nil, fmt.Errorf("seedance task billing identity is invalid")
+	}
+	return s.LoadGrokVideoPendingBilling(ctx, cacheID, userID, apiKeyID)
+}
+
+// ClaimSeedanceVideoBilling claims one completed Ark task for settlement.
+func (s *VideoTasks) ClaimSeedanceVideoBilling(
+	ctx context.Context,
+	taskID string,
+	userID, apiKeyID int64,
+) (bool, error) {
+	cacheID := SeedanceTaskCacheID(taskID)
+	if cacheID == "" {
+		return false, fmt.Errorf("seedance task billing identity is invalid")
+	}
+	return s.ClaimGrokVideoBilling(ctx, cacheID, userID, apiKeyID)
+}
+
+// ReleaseSeedanceVideoBilling releases an Ark task claim after recording
+// failure so a later successful status poll can retry settlement.
+func (s *VideoTasks) ReleaseSeedanceVideoBilling(
+	ctx context.Context,
+	taskID string,
+	userID, apiKeyID int64,
+) error {
+	cacheID := SeedanceTaskCacheID(taskID)
+	if cacheID == "" {
+		return fmt.Errorf("seedance task billing identity is invalid")
+	}
+	return s.ReleaseGrokVideoBilling(ctx, cacheID, userID, apiKeyID)
+}
+
+// TrackSeedanceCreated records creation aliases, binds the selected provider,
+// and retries one failed model snapshot write for later status billing.
+func (s *VideoTasks) TrackSeedanceCreated(
+	ctx context.Context,
+	groupID *int64,
+	taskID string,
+	userID, keyID, providerID int64,
+	pending GrokVideoPendingBilling,
+	observer VideoObserver,
+) {
+	taskID = strings.TrimSpace(taskID)
+	billingKey := StableSeedanceVideoBillingRequestID(taskID)
+	createdAt, _ := time.Parse(time.RFC3339Nano, pending.CreatedAt)
+	telemetry.RecordRelatedRequest(ctx, telemetry.RequestRecord{
+		RequestID:  telemetry.StableRequestID(fmt.Sprintf("%d/%s", keyID, billingKey)),
+		StartedAt:  createdAt,
+		State:      "running",
+		UserID:     userID,
+		APIKeyID:   keyID,
+		ProviderID: providerID,
+		Model:      pending.Model,
+		Aliases:    []telemetry.RequestAlias{{Kind: "task", Value: taskID}, {Kind: "billing", Value: billingKey}},
+	})
+	if err := s.BindSeedanceVideoRequestProvider(ctx, groupID, taskID, userID, keyID, providerID); err != nil {
+		videoNotice(observer, VideoNotice{Kind: "bind_failed", TaskID: taskID, ProviderID: providerID, Err: err})
+	}
+	if err := s.StoreSeedanceVideoPendingBilling(ctx, taskID, userID, keyID, pending); err != nil {
+		videoNotice(observer, VideoNotice{Kind: "store_retry", TaskID: taskID, ProviderID: providerID, Err: err})
+		if retryErr := s.StoreSeedanceVideoPendingBilling(ctx, taskID, userID, keyID, pending); retryErr != nil {
+			videoNotice(observer, VideoNotice{Kind: "store_failed", TaskID: taskID, ProviderID: providerID, Err: retryErr})
+		}
+	}
+}
+
 // BindGrokMediaVideoRequestProvider requests provider and owner-group
 // binding for valid task/user/key and positive provider identity. Nil
 // receiver/owner cache returns unavailable; retention uses the longer of

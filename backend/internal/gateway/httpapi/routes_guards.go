@@ -283,7 +283,7 @@ func ExtendedRouteProtocol(method, path string) wireprotocol.ProtocolID {
 // spelling otherwise stays as supplied; dedicated protocol handlers handle
 // routes without extended metadata.
 func RouteProtocol(method, path string) wireprotocol.ProtocolID {
-	for _, prefix := range []string{"/backend-api/codex", "/v1"} {
+	for _, prefix := range []string{"/backend-api/codex", "/api/v3", "/v3", "/v1"} {
 		if strings.HasPrefix(path, prefix+"/") {
 			path = strings.TrimPrefix(path, prefix)
 		}

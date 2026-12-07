@@ -1040,8 +1040,8 @@ import OpenCodeFields from '@/components/provider/form/OpenCodeFields.vue'
 import { openCodeDraft, openCodeCredentials } from '@/components/provider/form/openCodeDraft'
 import ProviderProtocolSelector from '../../../../components/provider/ProviderProtocolSelector.vue'
 import {
+  defaultNativeProtocolOptions,
   loadProtocolCatalog,
-  nativeProtocolOptions,
   protocolName,
 } from '@/api/admin/protocolCapabilities'
 import OpenAICompactionToggle from '../../../../components/provider/OpenAICompactionToggle.vue'
@@ -2026,7 +2026,7 @@ const submitUpdateProvider = async (providerID: number, updatePayload: ProviderE
         props.provider,
         updatePayload,
         upstreamProtocols.value,
-        nativeProtocolOptions(
+        defaultNativeProtocolOptions(
           props.provider.platform,
           props.provider.type,
           String(

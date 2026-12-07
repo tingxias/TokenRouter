@@ -44,6 +44,7 @@ import (
 const (
 	openAIProviderScheduleLayerLoadBalance    = "load_balance"    // ordinary ranked choice
 	openAIProviderScheduleLayerGuardianParent = "guardian_parent" // guardian parent affinity
+	openAIProviderScheduleLayerSessionSticky  = "session_sticky"  // saved task owner affinity
 )
 
 // openAIProviderSchedulerMetrics embeds the shared counter set used by
@@ -401,6 +402,59 @@ func (s *Compatible) SelectProviderWithSchedulerForCapability(
 		platform = platformOverride[0]
 	}
 	return s.selectProviderWithScheduler(ctx, groupID, previousResponseID, sessionHash, requestedModel, excludedIDs, requiredTransport, requiredCapability, "", requireCompact, platform, previousResponseCanMove)
+}
+
+// SelectBoundProviderForCapability selects one saved owner through hard
+// session affinity. It never falls through to another provider when the saved
+// owner is no longer eligible, and preserves the task binding while selecting
+// or waiting for that provider's capacity.
+func (s *Compatible) SelectBoundProviderForCapability(
+	ctx context.Context,
+	groupID *int64,
+	sessionHash string,
+	providerID int64,
+	requestedModel string,
+	requiredTransport egress.OpenAIUpstreamTransport,
+	requiredCapability providercore.OpenAIEndpointCapability,
+	platform string,
+) (*gatewayprovider.SelectionResult, schedulercore.PlatformDecision, error) {
+	decision := schedulercore.PlatformDecision{Layer: openAIProviderScheduleLayerSessionSticky}
+	if s == nil || providerID <= 0 || strings.TrimSpace(sessionHash) == "" {
+		return nil, decision, schedulercore.ErrNoAvailableProviders
+	}
+
+	ctx = s.withOpenAIQuotaAutoPauseContext(ctx)
+	resolvedCtx, resolvedGroupID, err := s.resolveOpenAISchedulerGroup(ctx, groupID)
+	if err != nil {
+		return nil, decision, err
+	}
+	ctx = s.withCandidatePolicy(resolvedCtx, resolvedGroupID, sessionHash)
+	ctx = s.withOpenAIGroupPrivacyRequirement(ctx, resolvedGroupID)
+	routingModel := s.resolveGroupRoutingModel(ctx, resolvedGroupID, requestedModel)
+	picker := &compatiblePicker{service: s, stats: schedulercore.NewRuntimeStats(time.Now)}
+	selection, _, err := picker.selectBySessionHash(ctx, schedulercore.PlatformSelectionInput{
+		GroupID:               resolvedGroupID,
+		Platform:              strings.TrimSpace(platform),
+		SessionHash:           sessionHash,
+		StickyProviderID:      providerID,
+		PreserveStickyBinding: true,
+		RequestedModel:        requestedModel,
+		RoutingModel:          routingModel,
+		RequiredTransport:     string(requiredTransport),
+		RequiredCapability:    requiredCapability,
+		RequirePrivacySet:     s.openAIGroupRequiresPrivacySet(ctx, resolvedGroupID),
+	})
+	if err != nil {
+		return nil, decision, err
+	}
+	if selection == nil || selection.Provider == nil {
+		return nil, decision, schedulercore.ErrNoAvailableProviders
+	}
+
+	decision.StickySessionHit = true
+	decision.SelectedProviderID = selection.Provider.Record.ID
+	decision.SelectedProviderType = selection.Provider.Record.Type
+	return selection, decision, nil
 }
 
 // SelectProviderWithSchedulerForCapabilityAndRoutingModel retains the client

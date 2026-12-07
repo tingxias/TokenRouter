@@ -66,6 +66,8 @@ func TestKeyRequestAdmissionHTTP(t *testing.T) {
 			{"usage", "GET", "/v1/usage", apikey.ErrKeyRPMExceeded, 200, 0, 0},
 			{"models", "GET", "/v1/models", apikey.ErrKeyRPMExceeded, 200, 0, 0},
 			{"cancel", "POST", "/v1/images/batches/1/cancel", apikey.ErrKeyRPMExceeded, 200, 0, 0},
+			{"Seedance status", "GET", "/api/v3/contents/generations/tasks/task-1", apikey.ErrKeyRPMExceeded, 200, 0, 0},
+			{"Seedance delete", "DELETE", "/v3/contents/generations/tasks/task-1", apikey.ErrKeyRPMExceeded, 200, 0, 0},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				cache := &gatewayLimitCache{err: tc.err}

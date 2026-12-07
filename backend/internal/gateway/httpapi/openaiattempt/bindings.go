@@ -102,6 +102,18 @@ type SelectionPorts struct {
 		previousResponseCanMove bool,
 		platformOverride ...string,
 	) (*gatewaycapture.SelectionResult, scheduler.PlatformDecision, error)
+	// SelectBoundProviderForCapability selects only the supplied saved owner
+	// under capability and transport constraints, without provider fallback.
+	SelectBoundProviderForCapability func(
+		ctx context.Context,
+		groupID *int64,
+		sessionHash string,
+		providerID int64,
+		requestedModel string,
+		requiredTransport egress.OpenAIUpstreamTransport,
+		requiredCapability providercore.OpenAIEndpointCapability,
+		platform string,
+	) (*gatewaycapture.SelectionResult, scheduler.PlatformDecision, error)
 	// SelectProviderWithSchedulerForCapabilityAndRoutingModel separates
 	// client and routed models for Messages selection. Its returned target
 	// and resource metadata belong to the current serial attempt.

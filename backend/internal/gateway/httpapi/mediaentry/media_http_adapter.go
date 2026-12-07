@@ -18,6 +18,7 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/gateway/session"
 	"github.com/TokenFlux/TokenRouter/internal/identity/httpapi/authctx"
 	"github.com/TokenFlux/TokenRouter/internal/moderation"
+	openaiwire "github.com/TokenFlux/TokenRouter/internal/protocol/openai"
 	"github.com/TokenFlux/TokenRouter/internal/routing"
 	"github.com/TokenFlux/TokenRouter/internal/upstream/grok"
 	"github.com/TokenFlux/TokenRouter/internal/usage"
@@ -261,7 +262,7 @@ func (p mediaHTTPAdapter) NewGenerationPorts(c *gin.Context, in gatewayhttp.Gene
 	key, _ := keyhttp.GetAPIKeyFromContext(c)
 	subject, _ := authctx.GetAuthSubjectFromContext(c)
 	subscription, _ := gatewayhttp.SubscriptionFromContext(c)
-	return &generationRequestAdapter{grok: in.Grok, h: p.h, c: c, apiKey: key, subject: subject, subscription: subscription, reqLog: log, streamStarted: stream, parsed: in.Parsed, body: in.Body, requestModel: in.RequestModel, routingModel: in.RoutingModel, sessionHash: in.SessionHash, groupMapping: in.Mapping, endpoint: grok.GrokMediaEndpoint(in.Endpoint), requestID: in.RequestID, contentType: in.ContentType, boundProviderID: in.BoundProviderID, videoCreated: in.VideoCreated}
+	return &generationRequestAdapter{grok: in.Grok, seedance: in.Seedance, seedanceOperation: in.SeedanceOperation, h: p.h, c: c, apiKey: key, subject: subject, subscription: subscription, reqLog: log, streamStarted: stream, parsed: in.Parsed, body: in.Body, requestModel: in.RequestModel, routingModel: in.RoutingModel, sessionHash: in.SessionHash, groupMapping: in.Mapping, endpoint: grok.GrokMediaEndpoint(in.Endpoint), requestID: in.RequestID, contentType: in.ContentType, boundProviderID: in.BoundProviderID, videoCreated: in.VideoCreated}
 }
 
 // MaxSwitches returns this Runtime's configured media provider transition
@@ -315,6 +316,12 @@ func (p mediaHTTPAdapter) ResolveVideoProvider(ctx context.Context, groupID *int
 // attempt.
 func (p mediaHTTPAdapter) RewriteGrok(body []byte, contentType, model string) ([]byte, string, error) {
 	return gatewayadapter.GrokMediaCodec().RewriteGrokMediaRequestModel(body, contentType, model)
+}
+
+// RewriteSeedance changes only the top-level model in a valid native JSON
+// request. Ark's content array and all other request fields remain untouched.
+func (p mediaHTTPAdapter) RewriteSeedance(body []byte, contentType, model string) ([]byte, string, error) {
+	return openaiwire.ReplaceModelInBody(body, model), contentType, nil
 }
 
 // AuxiliaryHTTPHandler constructs auxiliary media routes using this Runtime's

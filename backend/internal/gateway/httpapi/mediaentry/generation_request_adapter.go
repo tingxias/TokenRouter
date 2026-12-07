@@ -21,6 +21,7 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/identity/httpapi/authctx"
 	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry"
 	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry/logging"
+	providercore "github.com/TokenFlux/TokenRouter/internal/provider"
 	routingerrors "github.com/TokenFlux/TokenRouter/internal/routing"
 	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 	"github.com/TokenFlux/TokenRouter/internal/scheduler"
@@ -52,8 +53,11 @@ import (
 type generationRequestAdapter struct {
 	// grok restricts explicit Grok entry selection. Ordinary Images instead use
 	// SelectImages, and usesGrok reads each current target to select execution.
-	grok bool
-	h    *Runtime // shared application media bindings
+	grok     bool
+	seedance bool
+	h        *Runtime // shared application media bindings
+	// seedanceOperation selects create, status, or delete for Ark task requests.
+	seedanceOperation string
 	// c, apiKey, subject and subscription retain authenticated request state.
 	// Completion captures their recording values before enqueueing, so asynchronous
 	// work does not read the Gin context or these request-local pointers.
@@ -110,7 +114,19 @@ func (p *generationRequestAdapter) SelectGeneration(ctx context.Context, exclude
 	if p.parsed != nil {
 		ctx = gatewaymedia.WithImageGIFRequirement(ctx, strings.EqualFold(p.parsed.OutputFormat, "gif"))
 	}
-	if p.grok && (p.endpoint == upstreamgrok.GrokMediaEndpointImagesGenerations || p.endpoint == upstreamgrok.GrokMediaEndpointImagesEdits) {
+	if p.seedance {
+		ctx = apikey.WithForcePlatform(ctx, capability.PlatformOpenAI)
+		if p.boundProviderID > 0 {
+			selectBound := p.h.bindings.Common.Selection.SelectBoundProviderForCapability
+			if selectBound == nil {
+				err = scheduler.ErrNoAvailableProviders
+			} else {
+				p.selection, p.decision, err = selectBound(ctx, p.apiKey.GroupID, p.sessionHash, p.boundProviderID, p.routingModel, egress.OpenAIUpstreamTransportHTTPSSE, providercore.OpenAIEndpointCapabilitySeedance, capability.PlatformOpenAI)
+			}
+		} else {
+			p.selection, p.decision, err = p.h.bindings.Common.Selection.SelectProviderWithSchedulerForCapability(ctx, p.apiKey.GroupID, "", p.sessionHash, p.routingModel, excluded, egress.OpenAIUpstreamTransportHTTPSSE, providercore.OpenAIEndpointCapabilitySeedance, false, false, capability.PlatformOpenAI)
+		}
+	} else if p.grok && (p.endpoint == upstreamgrok.GrokMediaEndpointImagesGenerations || p.endpoint == upstreamgrok.GrokMediaEndpointImagesEdits) {
 		ctx = apikey.WithForcePlatform(ctx, capability.PlatformGrok)
 		p.selection, p.decision, err = p.h.bindings.Platform.SelectImages(ctx, p.apiKey.GroupID, p.sessionHash, p.requestModel, excluded, gatewaymedia.ImageCapabilityNative)
 	} else if p.grok {
@@ -130,7 +146,7 @@ func (p *generationRequestAdapter) SelectGeneration(ctx context.Context, exclude
 // session hash before Ops records the target.
 func (p *generationRequestAdapter) ActivateGeneration(_ gatewaymedia.GenerationSelection) {
 	provider := p.selection.Provider
-	if !p.grok && p.usesGrok() {
+	if !p.seedance && !p.grok && p.usesGrok() {
 		p.endpoint = upstreamgrok.GrokMediaEndpointImagesGenerations
 		if p.parsed != nil && p.parsed.IsEdits() {
 			p.endpoint = upstreamgrok.GrokMediaEndpointImagesEdits
@@ -140,7 +156,9 @@ func (p *generationRequestAdapter) ActivateGeneration(_ gatewaymedia.GenerationS
 		p.logSchedule()
 	}
 	p.sessionHash = openaiattempt.EnsureOpenAIPoolModeSessionHash(p.sessionHash, provider)
-	if !p.usesGrok() {
+	if p.seedance {
+		p.reqLog.Debug("seedance.provider_selected", zap.Int64("provider_id", provider.Record.ID), zap.String("provider_name", provider.Record.Name))
+	} else if !p.usesGrok() {
 		p.reqLog.Debug("openai.images.provider_selected", zap.Int64("provider_id", provider.Record.ID), zap.String("provider_name", provider.Record.Name))
 	}
 	gatewayhttp.SetOpsSelectedProvider(p.c, provider.Record.RoutingSnapshot())
@@ -151,6 +169,9 @@ func (p *generationRequestAdapter) ActivateGeneration(_ gatewaymedia.GenerationS
 // observations can require the optional runtime probe, and the media loop
 // handles rejection before acquisition.
 func (p *generationRequestAdapter) GenerationEligible(ctx context.Context, _ gatewaymedia.GenerationSelection) (bool, string, error) {
+	if p.seedance {
+		return true, "", nil
+	}
 	return p.h.ensureGrokMediaProviderEligibility(ctx, p.selection.Provider)
 }
 
@@ -196,6 +217,12 @@ func (p *generationRequestAdapter) ForwardGeneration(ctx context.Context, _ gate
 	p.writerBefore = gatewayhttp.HeartbeatAdjustedWrittenSize(p.c)
 	if p.usesGrok() {
 		result, err = p.h.bindings.Platform.GrokMedia(ctx, p.c, provider, p.endpoint, p.requestID, body, p.contentType)
+	} else if p.seedance {
+		match := p.h.bindings.Common.Forward.MatchOpenAITLSFingerprintRouterForRequest(p.c, provider)
+		err = p.h.bindings.Common.Forward.EnforceOpenAIClientPolicyForRequest(ctx, p.c, provider, body, match)
+		if err == nil {
+			result, err = p.h.bindings.Platform.Seedance(ctx, p.c, provider, p.seedanceOperation, p.requestID, body, p.contentType)
+		}
 	} else {
 		match := p.h.bindings.Common.Forward.MatchOpenAITLSFingerprintRouterForRequest(p.c, provider)
 		err = p.h.bindings.Common.Forward.EnforceOpenAIClientPolicyForRequest(ctx, p.c, provider, body, match)
@@ -270,6 +297,8 @@ func (p *generationRequestAdapter) logSchedule() {
 	name := "openai.images"
 	if p.usesGrok() {
 		name = "grok_media"
+	} else if p.seedance {
+		name = "seedance"
 	}
 	d := p.decision
 	p.reqLog.Debug(name+".provider_schedule_decision", zap.String("layer", d.Layer), zap.Bool("sticky_session_hit", d.StickySessionHit), zap.Int("candidate_count", d.CandidateCount), zap.Int("top_k", d.TopK), zap.Int64("latency_ms", d.LatencyMs), zap.Float64("load_skew", d.LoadSkew))
@@ -290,6 +319,8 @@ func (p *generationRequestAdapter) ObserveGeneration(e gatewaymedia.GenerationEv
 	name := "openai.images"
 	if p.usesGrok() {
 		name = "grok_media"
+	} else if p.seedance {
+		name = "seedance"
 	}
 	status := 0
 	if e.Outcome.Failure != nil {
@@ -366,7 +397,7 @@ func (p *generationRequestAdapter) EndGeneration(f gatewaymedia.GenerationFailur
 	if p.selection != nil && p.selection.Provider != nil {
 		id = p.selection.Provider.Record.ID
 	}
-	gatewayhttp.WriteGenerationFailure(f, gatewayhttp.MediaFailureContext{Grok: p.usesGrok(), Generation: p.endpoint.IsGenerationRequest(), StreamStarted: *p.streamStarted, BoundProviderID: p.boundProviderID, ProviderID: id, WriterBefore: p.writerBefore, Context: p.c, Log: p.reqLog}, p)
+	gatewayhttp.WriteGenerationFailure(f, gatewayhttp.MediaFailureContext{Grok: p.usesGrok(), Generation: p.seedance && p.seedanceOperation == "create" || p.endpoint.IsGenerationRequest(), StreamStarted: *p.streamStarted, BoundProviderID: p.boundProviderID, ProviderID: id, WriterBefore: p.writerBefore, Context: p.c, Log: p.reqLog}, p)
 }
 
 // CompleteGeneration records successful or retained partial media
@@ -374,7 +405,9 @@ func (p *generationRequestAdapter) EndGeneration(f gatewaymedia.GenerationFailur
 // result; Images completion also requires retained parsed input, and both
 // capture request facts before asynchronous recording begins.
 func (p *generationRequestAdapter) CompleteGeneration(ctx context.Context, _ gatewaymedia.GenerationSelection, value *gatewaymedia.GenerationResult) {
-	if p.usesGrok() {
+	if p.seedance {
+		p.completeSeedance(ctx, value)
+	} else if p.usesGrok() {
 		p.completeGrok(ctx, value)
 	} else {
 		p.completeImages(value)
@@ -605,6 +638,9 @@ func (p *generationRequestAdapter) MediaClassify() gatewayhttp.MediaNoProvider {
 	routing := p.requestModel
 	if p.usesGrok() {
 		platform = capability.PlatformGrok
+		routing = p.routingModel
+	} else if p.seedance {
+		platform = capability.PlatformOpenAI
 		routing = p.routingModel
 	}
 	result := openaiattempt.ClassifyNoProviderErrorFromGin(p.c, p.h.bindings.Common.Diagnoser, p.apiKey, p.requestModel, routing, platform)

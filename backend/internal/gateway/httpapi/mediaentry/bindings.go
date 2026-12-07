@@ -61,6 +61,8 @@ type PlatformPorts struct {
 	Images func(context.Context, *gin.Context, *gatewayadapter.ExecutionProvider, []byte, *media.ImageRequest, string, ...egress.TLSFingerprintRouterMatchResult) (*forward.OpenAIResult, error)
 	// selected-provider Grok media execution
 	GrokMedia func(context.Context, *gin.Context, *gatewayadapter.ExecutionProvider, grok.GrokMediaEndpoint, string, []byte, string) (*forward.OpenAIResult, error)
+	// selected-provider Ark Seedance task execution
+	Seedance func(context.Context, *gin.Context, *gatewayadapter.ExecutionProvider, string, string, []byte, string) (*forward.OpenAIResult, error)
 	// selected-provider Embeddings request execution
 	Embeddings func(context.Context, *gin.Context, *gatewayadapter.ExecutionProvider, []byte, string) (*forward.OpenAIResult, error)
 	// selected-provider AlphaSearch request execution

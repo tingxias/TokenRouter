@@ -17,8 +17,9 @@ import (
 // Image generation can produce completed images before a tail error. A
 // Grok task lookup with positive BoundProviderID requires the provider
 // recorded for that task. The loops use those observations to decide
-// completion versus recovery, separating repeated-provider counts from provider-transition
-// allowance.
+// completion versus recovery, separating repeated-provider counts from provider
+// transition allowance. NoRetry closes recovery for asynchronous mutations
+// whose remote outcome may be ambiguous.
 //
 // Each acquired slot surrounds forwarding and ends before feedback or
 // completion. Nonstream image execution retains a keepalive stopper across
@@ -127,10 +128,11 @@ type GenerationRequest struct {
 	// both loops. Callers initialize it before selection; zero is passed
 	// directly to time.Since rather than receiving a local default.
 	RoutingStarted time.Time // caller-supplied routing timing origin
-	// Generation enables Grok eligibility checks before activation;
-	// VideoLookup forbids post-forward recovery. The flags act independently,
-	// so callers choose the combination appropriate to the request operation.
-	Generation, VideoLookup bool // requested eligibility probe and task-lookup recovery prohibition
+	// Generation enables Grok eligibility checks before activation.
+	// VideoLookup forbids recovery for saved-task reads. NoRetry also forbids
+	// recovery for mutations whose upstream result may be ambiguous.
+	// The flags act independently, so callers choose each behavior by operation.
+	Generation, VideoLookup, NoRetry bool // eligibility probe and operation-specific recovery controls
 	// BoundProviderID restricts RunGrokMedia when positive: the selected
 	// provider must match before activation or eligibility checks. RunImages
 	// does not use this task ownership hint.
@@ -375,8 +377,8 @@ func RunImages(ctx context.Context, request GenerationRequest, p GenerationPorts
 // rejection that spends allowance without slot acquisition.
 //
 // Forwarding releases its slot before feedback or completion. A classified
-// error must permit RetryNext, have unchanged output and have VideoLookup
-// false before any recovery, including same-provider retry. Retry waits
+// error must permit RetryNext, have unchanged output and have neither task
+// recovery flag set before any retry or provider switch. Retry waits
 // honor ctx cancellation; transitions exclude the current provider before
 // exhaustion and status-specific stopping. Client departure ends handling,
 // and terminal callbacks receive the available selection, ownership or
@@ -460,10 +462,9 @@ func RunGrokMedia(ctx context.Context, request GenerationRequest, p GenerationPo
 			if result.ReportFailure {
 				p.ReportGeneration(ctx, selected, nil, false, nil)
 			}
-			// Committed output, denied RetryNext or task lookup closes all recovery,
-			// keeping lookup on its creating provider and preventing repeated output
-			// through another attempt.
-			if result.OutputChanged || !result.Failure.RetryNext || request.VideoLookup {
+			// An asynchronous task operation may have succeeded upstream despite its
+			// ambiguous response, so another attempt could duplicate a mutation or use another owner.
+			if result.OutputChanged || !result.Failure.RetryNext || request.VideoLookup || request.NoRetry {
 				p.EndGeneration(GenerationFailure{Stage: "exhausted", Outcome: result})
 				return
 			}

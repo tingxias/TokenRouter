@@ -173,6 +173,19 @@ export function nativeProtocolOptions(platform: string, type: string, authMode =
 }
 
 /**
+ * defaultNativeProtocolOptions returns native selections suitable for a new
+ * provider or an unset legacy draft. Opt-in protocols remain selectable but
+ * do not become active merely because a provider profile is created or edited.
+ */
+export function defaultNativeProtocolOptions(
+  platform: string,
+  type: string,
+  authMode = '',
+): ProtocolID[] {
+  return nativeProtocolOptions(platform, type, authMode).filter((id) => id !== 'seedance_tasks')
+}
+
+/**
  * protocolName returns the catalog display name of a protocol ID. Before the
  * catalog loads, or for an ID it does not list, the ID itself is returned so
  * labels stay readable.

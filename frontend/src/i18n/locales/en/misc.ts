@@ -82,6 +82,7 @@ export default {
       grok_videos_generations: 'Video generation',
       grok_videos_edits: 'Video editing',
       grok_videos_extensions: 'Video extension',
+      seedance_tasks: 'Seedance video tasks',
       grok_tts: 'Text to speech',
       grok_stt: 'Speech to text',
       grok_custom_voices: 'Custom voices',

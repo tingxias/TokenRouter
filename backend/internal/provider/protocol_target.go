@@ -29,13 +29,14 @@ import (
 const HTTPResponsesContinuationUnsupportedMessage = "previous_response_id requires a native Responses API-key provider with HTTP continuation enabled"
 
 // ProtocolTarget combines borrowed provider configuration with one operation's
-// selected text protocol for endpoint and variant resolution.
+// selected protocol for endpoint and variant resolution.
 type ProtocolTarget struct {
 	// Record remains borrowed during endpoint lookup. Callers keep its credentials
 	// and platform stable while resolving an operation's URLs and variant.
 	*Record
-	// Protocol overrides the stored variant for recognized text identifiers with
-	// a nonnil record. Empty or other identifiers defer to ConfiguredAPIProtocol.
+	// Protocol overrides the stored variant for recognized text identifiers.
+	// Seedance resolves its native Ark base URL from the provider's base_url.
+	// Empty or other identifiers defer to ConfiguredAPIProtocol.
 	Protocol protocolcore.ProtocolID
 }
 
@@ -83,7 +84,8 @@ func (r *Record) ConfiguredAPIProtocol() string {
 // including the Kimi, Zhipu, and DeepSeek distinction between fixed legacy
 // bases and adaptive slots. Endpoint selection does not enable a protocol or
 // apply request-body storage policy; callers establish an admitted route
-// separately before dispatch.
+// separately before dispatch. Seedance uses the configured base_url directly
+// because its Ark endpoint does not use OpenAI text protocol slots.
 func (a ProtocolTarget) BaseURL() string {
 	if a.Record == nil {
 		return ""
@@ -96,6 +98,8 @@ func (a ProtocolTarget) BaseURL() string {
 		return a.OpenCodeBaseURL(selected)
 	}
 	switch selected {
+	case protocolcore.ProtocolSeedanceTasks:
+		return strings.TrimSpace(a.GetCredential("base_url"))
 	case protocolcore.ProtocolSystemOne:
 		return a.GetJevBaseURL()
 	case protocolcore.ProtocolGeminiGenerateContent:

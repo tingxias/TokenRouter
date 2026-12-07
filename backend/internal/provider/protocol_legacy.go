@@ -52,6 +52,11 @@ func (r *Record) LegacyUpstreamProtocols(legacyMode string) []capability.Protoco
 		}
 	}
 	if r.IsOpenAIApiKey() {
+		// Seedance is an explicit Ark task opt-in and must not appear when older
+		// OpenAI API Key records derive their protocol set from legacy fields.
+		options = slices.DeleteFunc(options, func(p capability.ProtocolID) bool {
+			return p == capability.ProtocolSeedanceTasks
+		})
 		workloads, found := r.OpenAIWorkloadCapabilitySet()
 		// Legacy text workload removal also removes WebSocket, Compact, and search
 		// options, while image protocols and independently controlled embeddings remain available.

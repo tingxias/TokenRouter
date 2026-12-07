@@ -68,6 +68,7 @@ Messages 转 OpenAI 的提示缓存摘要按提供商与 API Key 隔离命名空
 | Anthropic Messages | 转换为 OpenAI 请求，再将事件、工具、thinking 与 usage 转回 Anthropic 格式 |
 | Embeddings | 仅限启用了 `embeddings` 能力的 OpenAI 提供商 |
 | Images | 同步生成与编辑生命周期；批量图片归 Gemini/Vertex，见[批量图片作业](../domains/batch_image_jobs.md) |
+| Seedance | OpenAI API Key 显式启用原生协议后，透传 Ark 创建、查询和删除异步任务 |
 | Realtime、Live、sideband、Alpha Search | 仅限 OpenAI 提供商，受分组开关、提供商类型与传输能力约束（Live 计费为零） |
 
 路由与透传要点：
@@ -79,10 +80,25 @@ Messages 转 OpenAI 的提示缓存摘要按提供商与 API Key 隔离命名空
 <a id="openai_account_configuration"></a>
 ### 原生协议配置与工具约束
 
-- 提供商统一使用 `credentials.upstream_protocols` 声明原生能力，完整矩阵见[统一协议能力](protocol_capabilities.md#account_native_protocols)。API Key 可分别勾选 Responses、Chat、Embeddings、Images 生成/编辑、Responses WS、Compact 和 Alpha Search；OAuth 随 PAT/Agent Identity 收窄，不开放 Messages、Chat 和原生 Images。
+- 提供商统一使用 `credentials.upstream_protocols` 声明原生能力，完整矩阵见[统一协议能力](protocol_capabilities.md#account_native_protocols)。API Key 可分别勾选 Responses、Chat、Embeddings、Images 生成/编辑、Seedance、Responses WS、Compact 和 Alpha Search；OAuth 随 PAT/Agent Identity 收窄，不开放 Messages、Chat 和原生 Images。
 - 分组通过 `allowed_protocols` 控制客户端入口（新建分组默认开放 Messages、Responses、Chat），通过 `protocol_fallbacks` 指定单步转换目标；提供商具备原协议时直接转发。
 - `extra.openai_responses_continuation_supported` 与压缩开关独立管理，不计入文本协议集合，创建、更新、复制和批量编辑不会自动探测协议。OpenAI API Key 默认关闭该开关，仅显式设为 `true` 时允许原生 HTTP `/v1/responses`、`/v1/responses/compact` 与 `/v1/responses/input_tokens` 携带 `previous_response_id`（OpenCode 原生 `openai_responses` 仅在显式设为 `false` 时拒绝，OpenAI OAuth HTTP 固定不支持）；未开启或不支持的绑定提供商直接返回 HTTP `400 invalid_request_error`（`CONTINUATION_UNSUPPORTED`），不切往其他凭据。
 - Chat 函数工具限制：Chat 请求携带普通 `function` 或旧式 `functions` 工具时，模型映射后跳过 `gpt-6.2-astra` 和 `gpt-6.2-sol` 的原厂 Chat 路线（同名中转支持时仍可选中；纯文本或仅含 `custom` 工具仍可走原厂 Chat）。跳过原厂不会隐式触发对该候选的协议转换；因工具不兼容耗尽候选时返回 `400 invalid_request_error`，提示改用 `/v1/responses`。
+
+<a id="seedance_tasks"></a>
+### Seedance 原生 Ark 任务
+
+Seedance 仅适用于显式启用 `seedance_tasks` 且配置了 `base_url` 的 OpenAI API Key。该地址指向 Ark 的根地址、`/api/v3` 或 `/v3` 均可；路由保留已有版本后缀，并将原生 `/contents/generations/tasks` 路径附加其后。创建时只改写 JSON 顶层 `model`，其余 Ark 内容块和扩展字段保持原样。
+
+| 操作 | 客户端路径 | 上游路径 |
+| --- | --- | --- |
+| 创建 | `POST /api/v3/contents/generations/tasks` | `POST {base_url}/api/v3/contents/generations/tasks` |
+| 查询 | `GET /api/v3/contents/generations/tasks/{task_id}` | `GET {base_url}/api/v3/contents/generations/tasks/{task_id}` |
+| 删除 | `DELETE /api/v3/contents/generations/tasks/{task_id}` | `DELETE {base_url}/api/v3/contents/generations/tasks/{task_id}` |
+
+- 任务创建需要 JSON 对象、非空 `model`、非空 `content` 数组和分组图片生成权限。上游任务 ID 绑定到创建时的用户、API Key、分组和提供商；查询和删除只回到原提供商。
+- 异步创建、查询和删除都不自动重试，避免超时或断连后重复创建、重复取消或访问其他提供商。成功查询以 `status=succeeded` 且正数 `usage.completion_tokens` 为结算条件，使用创建时保存的模型映射和普通输出 Token 价格，不使用 Grok 的按秒视频价格。
+- Redis 保存任务归属与创建时的模型快照，沿用媒体任务的 24 小时保留期。只有后续查询成功结果时才结算；失败、排队、运行中和缺少正用量的响应不扣费。
 
 ### 报文、流生命周期与 usage 兼容
 

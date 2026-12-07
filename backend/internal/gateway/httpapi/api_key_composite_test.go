@@ -16,6 +16,35 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/apikey"
 )
 
+// TestVideoTaskOwnerOperationRecognizesSavedTaskPaths checks task-owned routes
+// across the supported Seedance aliases while preserving Grok reads. Invalid
+// methods, collection roots, empty IDs, and extra path segments must not bypass model selection.
+func TestVideoTaskOwnerOperationRecognizesSavedTaskPaths(t *testing.T) {
+	for _, tc := range []struct {
+		name, method, path string // request scenario, method, and path
+		want               bool   // whether task ownership determines admission
+	}{
+		{"Grok status", http.MethodGet, "/v1/videos/task-1", true},
+		{"Grok content", http.MethodGet, "/videos/task-1/content", true},
+		{"Seedance api-v3 status", http.MethodGet, "/api/v3/contents/generations/tasks/task-1", true},
+		{"Seedance v3 delete", http.MethodDelete, "/v3/contents/generations/tasks/task-1", true},
+		{"Seedance v1 alias", http.MethodGet, "/v1/contents/generations/tasks/task-1", true},
+		{"Seedance trailing slash", http.MethodDelete, "/api/v3/contents/generations/tasks/task-1/", true},
+		{"Seedance create", http.MethodPost, "/api/v3/contents/generations/tasks", false},
+		{"Seedance collection", http.MethodGet, "/api/v3/contents/generations/tasks", false},
+		{"Seedance empty task ID", http.MethodGet, "/api/v3/contents/generations/tasks/", false},
+		{"Seedance extra segment", http.MethodGet, "/api/v3/contents/generations/tasks/task-1/content", false},
+		{"unrelated prefix", http.MethodDelete, "/other/contents/generations/tasks/task-1", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.want, IsVideoTaskOwnerOperation(tc.method, tc.path))
+			require.Equal(t, tc.want, IsCompositeKeyNoModelEndpoint(tc.method, tc.path))
+			require.Equal(t, tc.want, IsCompositeKeyBillingBypassEndpoint(tc.method, tc.path))
+			require.Equal(t, tc.want, IsAPIKeyNonConsumingRequest(tc.method, tc.path))
+		})
+	}
+}
+
 // SystemOne composite-prefix failures use the decision endpoint's model error
 // envelope, including its machine-readable code. Endpoint matching accepts a
 // trailing slash while keeping unrelated SystemOne-like paths out of that response choice.

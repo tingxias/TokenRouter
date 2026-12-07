@@ -29,26 +29,27 @@ const (
 	// Protocol labels below distinguish generation, auxiliary counts, media operations,
 	// and model families while normalization applies each path family's matching rules.
 
-	EndpointMessages             = "/v1/messages"               // Messages inference endpoint
-	EndpointChatCompletions      = "/v1/chat/completions"       // Chat inference endpoint
-	EndpointSystemOne            = "/v1/systemone"              // SystemOne decision endpoint
-	EndpointEmbeddings           = "/v1/embeddings"             // vector embedding endpoint
-	EndpointAlphaSearch          = "/v1/alpha/search"           // Alpha search endpoint
-	EndpointDeepSeekSearch       = "/v1/tools/search"           // DeepSeek standalone search endpoint
-	EndpointDeepSeekFetch        = "/v1/tools/fetch"            // DeepSeek standalone fetch endpoint
-	EndpointDeepSeekOCR          = "/v1/tools/ocr"              // DeepSeek standalone OCR endpoint
-	EndpointDeepSeekTTS          = "/v1/tools/tts"              // DeepSeek standalone TTS endpoint
-	EndpointDeepSeekASR          = "/v1/tools/asr"              // DeepSeek standalone ASR endpoint
-	EndpointResponses            = "/v1/responses"              // Responses inference endpoint
-	EndpointResponsesInputTokens = "/v1/responses/input_tokens" // Responses token preflight
-	EndpointResponsesCompact     = "/v1/responses/compact"      // legacy compaction endpoint
-	EndpointImagesGenerations    = "/v1/images/generations"     // image generation endpoint
-	EndpointImagesEdits          = "/v1/images/edits"           // image editing endpoint
-	EndpointVideosGenerations    = "/v1/videos/generations"     // video generation endpoint
-	EndpointVideosEdits          = "/v1/videos/edits"           // video editing endpoint
-	EndpointVideosExtensions     = "/v1/videos/extensions"      // video extension endpoint
-	EndpointVideos               = "/v1/videos"                 // video resource operations
-	EndpointGeminiModels         = "/v1beta/models"             // Gemini model family
+	EndpointMessages             = "/v1/messages"                       // Messages inference endpoint
+	EndpointChatCompletions      = "/v1/chat/completions"               // Chat inference endpoint
+	EndpointSystemOne            = "/v1/systemone"                      // SystemOne decision endpoint
+	EndpointEmbeddings           = "/v1/embeddings"                     // vector embedding endpoint
+	EndpointAlphaSearch          = "/v1/alpha/search"                   // Alpha search endpoint
+	EndpointDeepSeekSearch       = "/v1/tools/search"                   // DeepSeek standalone search endpoint
+	EndpointDeepSeekFetch        = "/v1/tools/fetch"                    // DeepSeek standalone fetch endpoint
+	EndpointDeepSeekOCR          = "/v1/tools/ocr"                      // DeepSeek standalone OCR endpoint
+	EndpointDeepSeekTTS          = "/v1/tools/tts"                      // DeepSeek standalone TTS endpoint
+	EndpointDeepSeekASR          = "/v1/tools/asr"                      // DeepSeek standalone ASR endpoint
+	EndpointResponses            = "/v1/responses"                      // Responses inference endpoint
+	EndpointResponsesInputTokens = "/v1/responses/input_tokens"         // Responses token preflight
+	EndpointResponsesCompact     = "/v1/responses/compact"              // legacy compaction endpoint
+	EndpointImagesGenerations    = "/v1/images/generations"             // image generation endpoint
+	EndpointImagesEdits          = "/v1/images/edits"                   // image editing endpoint
+	EndpointVideosGenerations    = "/v1/videos/generations"             // video generation endpoint
+	EndpointVideosEdits          = "/v1/videos/edits"                   // video editing endpoint
+	EndpointVideosExtensions     = "/v1/videos/extensions"              // video extension endpoint
+	EndpointVideos               = "/v1/videos"                         // video resource operations
+	EndpointSeedanceTasks        = "/api/v3/contents/generations/tasks" // Ark asynchronous video task operations
+	EndpointGeminiModels         = "/v1beta/models"                     // Gemini model family
 
 	// EndpointAntigravityGenerateContent is Antigravity's native streaming generation endpoint.
 	EndpointAntigravityGenerateContent = "/v1internal:streamGenerateContent"
@@ -123,6 +124,8 @@ func NormalizeInboundEndpoint(path string) string {
 		return EndpointVideosEdits
 	case strings.Contains(path, EndpointVideosExtensions) || strings.Contains(path, "/videos/extensions"):
 		return EndpointVideosExtensions
+	case strings.Contains(path, "/contents/generations/tasks"):
+		return EndpointSeedanceTasks
 	case strings.Contains(path, EndpointVideos) || strings.Contains(path, "/videos/"):
 		return EndpointVideos
 	case strings.Contains(path, EndpointResponsesInputTokens) || isResponsesInputTokensAliasPath(path):
@@ -199,7 +202,7 @@ func DeriveUpstreamEndpoint(inbound, rawRequestPath, platform string) string {
 
 	switch platform {
 	case capability.PlatformOpenAI, capability.PlatformGrok:
-		if inbound == EndpointSystemOne || inbound == EndpointEmbeddings || inbound == EndpointAlphaSearch || inbound == EndpointDeepSeekSearch || inbound == EndpointDeepSeekFetch || inbound == EndpointDeepSeekOCR || inbound == EndpointDeepSeekTTS || inbound == EndpointDeepSeekASR || inbound == EndpointResponsesInputTokens || inbound == EndpointImagesGenerations || inbound == EndpointImagesEdits || inbound == EndpointVideosGenerations || inbound == EndpointVideosEdits || inbound == EndpointVideosExtensions || inbound == EndpointVideos {
+		if inbound == EndpointSystemOne || inbound == EndpointEmbeddings || inbound == EndpointAlphaSearch || inbound == EndpointDeepSeekSearch || inbound == EndpointDeepSeekFetch || inbound == EndpointDeepSeekOCR || inbound == EndpointDeepSeekTTS || inbound == EndpointDeepSeekASR || inbound == EndpointResponsesInputTokens || inbound == EndpointImagesGenerations || inbound == EndpointImagesEdits || inbound == EndpointVideosGenerations || inbound == EndpointVideosEdits || inbound == EndpointVideosExtensions || inbound == EndpointVideos || inbound == EndpointSeedanceTasks {
 			return inbound
 		}
 		// Other OpenAI and Grok requests default to the Responses observation.

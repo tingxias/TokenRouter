@@ -15,6 +15,7 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/TokenFlux/TokenRouter/internal/apikey"
+	"github.com/TokenFlux/TokenRouter/internal/egress"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/forward"
 	gatewayhttp "github.com/TokenFlux/TokenRouter/internal/gateway/httpapi"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/httpapi/openaiattempt"
@@ -112,6 +113,77 @@ func TestImagesRetryKeepsMixedCandidatePool(t *testing.T) {
 	require.True(t, ok)
 	require.False(t, adapter.usesGrok())
 	require.Equal(t, 2, calls)
+}
+
+// TestSeedanceStatusSelectsSavedOwner routes existing task operations through
+// the hard-bound provider callback and keeps ordinary creation selection
+// separate.
+func TestSeedanceStatusSelectsSavedOwner(t *testing.T) {
+	groupID := int64(12)
+	const (
+		ownerID = int64(17)
+	)
+	boundCalls := 0
+	ordinaryCalls := 0
+	runtime := New(Bindings{Common: openaiattempt.Bindings{
+		Selection: openaiattempt.SelectionPorts{
+			SelectProviderWithSchedulerForCapability: func(
+				context.Context,
+				*int64,
+				string,
+				string,
+				string,
+				map[int64]struct{},
+				egress.OpenAIUpstreamTransport,
+				provider.OpenAIEndpointCapability,
+				bool,
+				bool,
+				...string,
+			) (*gatewayadapter.SelectionResult, scheduler.PlatformDecision, error) {
+				ordinaryCalls++
+				return nil, scheduler.PlatformDecision{}, scheduler.ErrNoAvailableProviders
+			},
+			SelectBoundProviderForCapability: func(
+				_ context.Context,
+				group *int64,
+				sessionHash string,
+				providerID int64,
+				model string,
+				transport egress.OpenAIUpstreamTransport,
+				required provider.OpenAIEndpointCapability,
+				platform string,
+			) (*gatewayadapter.SelectionResult, scheduler.PlatformDecision, error) {
+				boundCalls++
+				require.Equal(t, groupID, *group)
+				require.Equal(t, "seedance-task-hash", sessionHash)
+				require.Equal(t, ownerID, providerID)
+				require.Equal(t, "seedance-1-0-pro-250528", model)
+				require.Equal(t, egress.OpenAIUpstreamTransportHTTPSSE, transport)
+				require.Equal(t, provider.OpenAIEndpointCapabilitySeedance, required)
+				require.Equal(t, provider.PlatformOpenAI, platform)
+				return &gatewayadapter.SelectionResult{
+					Provider: gatewayadapter.NewExecutionProvider(&provider.Record{ID: ownerID, Platform: provider.PlatformOpenAI}),
+					Acquired: true,
+				}, scheduler.PlatformDecision{}, nil
+			},
+		},
+	}})
+	adapter := &generationRequestAdapter{
+		h:                 runtime,
+		apiKey:            &apikey.APIKey{GroupID: &groupID},
+		seedance:          true,
+		seedanceOperation: "status",
+		sessionHash:       "seedance-task-hash",
+		routingModel:      "seedance-1-0-pro-250528",
+		boundProviderID:   ownerID,
+	}
+
+	selected, ok, err := adapter.SelectGeneration(context.Background(), nil)
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.Equal(t, ownerID, selected.Provider.ID)
+	require.Equal(t, 1, boundCalls)
+	require.Zero(t, ordinaryCalls)
 }
 
 // TestCompleteGrokRecordsVideoTerminalState completes running, successful,

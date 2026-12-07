@@ -115,6 +115,7 @@ func mediaBindings(
 		b.Platform.SelectImages = common.Selection.SelectImages
 		b.Platform.Images = images.ForwardImages
 		b.Platform.GrokMedia = grok.ForwardGrokMedia
+		b.Platform.Seedance = auxiliary.ForwardSeedanceTask
 		b.Platform.Embeddings = auxiliary.ForwardEmbeddings
 		b.Platform.SystemOne = systemOne.Forward
 		b.Platform.DeepSeekTools = deepSeekTools.Forward

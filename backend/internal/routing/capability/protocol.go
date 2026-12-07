@@ -48,6 +48,8 @@ const (
 	ProtocolVideosEdits = protocol.ProtocolVideosEdits
 	// video extension entry identity.
 	ProtocolVideosExtensions = protocol.ProtocolVideosExtensions
+	// Seedance Ark asynchronous video task entry identity.
+	ProtocolSeedanceTasks = protocol.ProtocolSeedanceTasks
 	// text-to-speech entry identity.
 	ProtocolTTS = protocol.ProtocolTTS
 	// speech-to-text entry identity.
@@ -125,6 +127,7 @@ func buildProtocolCatalog() []Protocol {
 		{ID: ProtocolVideosGenerations, Name: "Video Generations", Platforms: grok},
 		{ID: ProtocolVideosEdits, Name: "Video Edits", Platforms: grok},
 		{ID: ProtocolVideosExtensions, Name: "Video Extensions", Platforms: grok},
+		{ID: ProtocolSeedanceTasks, Name: "Seedance (Ark)", Platforms: openai},
 		{ID: ProtocolTTS, Name: "TTS", Platforms: grok},
 		{ID: ProtocolSTT, Name: "STT", Platforms: grok},
 		{ID: ProtocolCustomVoices, Name: "Custom Voices", Platforms: grok},
@@ -168,7 +171,7 @@ func NativeProtocolOptions(platform, providerType, authMode string) []ProtocolID
 	case PlatformOpenAI:
 		switch providerType {
 		case ProviderTypeAPIKey:
-			selected = []ProtocolID{ProtocolOpenAIResponses, ProtocolOpenAIChatCompletions, ProtocolEmbeddings, ProtocolImagesGenerations, ProtocolImagesEdits, ProtocolResponsesWebSocket, ProtocolResponsesCompact, ProtocolAlphaSearch}
+			selected = []ProtocolID{ProtocolOpenAIResponses, ProtocolOpenAIChatCompletions, ProtocolEmbeddings, ProtocolImagesGenerations, ProtocolImagesEdits, ProtocolSeedanceTasks, ProtocolResponsesWebSocket, ProtocolResponsesCompact, ProtocolAlphaSearch}
 		case ProviderTypeOAuth:
 			selected = []ProtocolID{ProtocolOpenAIResponses, ProtocolResponsesWebSocket, ProtocolResponsesCompact}
 			if authMode != "personalAccessToken" {

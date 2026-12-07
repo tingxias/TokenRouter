@@ -108,6 +108,9 @@ func RegisterGatewayRoutes(engine *gin.Engine, endpoints RouteEndpoints, options
 	videoContentHandler := func(c *gin.Context) { mediaHTTP.GrokVideoContent(c) }
 	videoEditHandler := func(c *gin.Context) { mediaHTTP.GrokVideoEdit(c) }
 	videoExtensionHandler := func(c *gin.Context) { mediaHTTP.GrokVideoExtension(c) }
+	seedanceCreateHandler := func(c *gin.Context) { mediaHTTP.SeedanceTaskCreate(c) }
+	seedanceStatusHandler := func(c *gin.Context) { mediaHTTP.SeedanceTaskStatus(c) }
+	seedanceDeleteHandler := func(c *gin.Context) { mediaHTTP.SeedanceTaskDelete(c) }
 
 	responsesWebSocketHandler := func(c *gin.Context) { responsesWSHTTP(c) }
 	// The dynamic call-ID route also matches models. Reject that removed
@@ -200,6 +203,10 @@ func RegisterGatewayRoutes(engine *gin.Engine, endpoints RouteEndpoints, options
 		gateway.GET("/videos/extensions/:request_id", videoStatusHandler)
 		gateway.GET("/videos/:request_id", videoStatusHandler)
 		gateway.GET("/videos/:request_id/content", videoContentHandler)
+
+		gateway.POST("/contents/generations/tasks", seedanceCreateHandler)
+		gateway.GET("/contents/generations/tasks/:task_id", seedanceStatusHandler)
+		gateway.DELETE("/contents/generations/tasks/:task_id", seedanceDeleteHandler)
 
 		// xAI Voice requests use the Grok platform for HTTP TTS/STT and realtime WebSocket.
 		voiceHandler := func(endpoint string) gin.HandlerFunc {
@@ -304,6 +311,14 @@ func RegisterGatewayRoutes(engine *gin.Engine, endpoints RouteEndpoints, options
 	r.GET("/videos/extensions/:request_id", bodyLimit, clientRequestID, opsErrorLogger, endpointNorm, options.APIKeyAuth, requireGroupAnthropic, requireExtendedProtocol, videoStatusHandler)
 	r.GET("/videos/:request_id", bodyLimit, clientRequestID, opsErrorLogger, endpointNorm, options.APIKeyAuth, requireGroupAnthropic, requireExtendedProtocol, videoStatusHandler)
 	r.GET("/videos/:request_id/content", bodyLimit, clientRequestID, opsErrorLogger, endpointNorm, options.APIKeyAuth, requireGroupAnthropic, requireExtendedProtocol, videoContentHandler)
+
+	for _, prefix := range []string{"/api/v3", "/v3"} {
+		seedance := r.Group(prefix)
+		seedance.Use(bodyLimit, clientRequestID, opsErrorLogger, endpointNorm, options.APIKeyAuth, requireGroupAnthropic, requireExtendedProtocol)
+		seedance.POST("/contents/generations/tasks", seedanceCreateHandler)
+		seedance.GET("/contents/generations/tasks/:task_id", seedanceStatusHandler)
+		seedance.DELETE("/contents/generations/tasks/:task_id", seedanceDeleteHandler)
+	}
 
 	rootVoiceHandler := func(endpoint string) gin.HandlerFunc {
 		return func(c *gin.Context) {

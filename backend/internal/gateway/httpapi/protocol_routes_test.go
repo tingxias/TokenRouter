@@ -28,6 +28,10 @@ func TestProtocolRouteMethodAndResourceBoundaries(t *testing.T) {
 		{http.MethodPost, "/images/batches", ProtocolImageBatches},
 		{http.MethodPost, "/images/batches/id/cancel", ""},
 		{http.MethodDelete, "/images/batches/id", ""},
+		{http.MethodPost, "/contents/generations/tasks", ProtocolSeedanceTasks},
+		{http.MethodGet, "/contents/generations/tasks/task-1", ""},
+		{http.MethodDelete, "/contents/generations/tasks/task-1", ""},
+		{http.MethodPost, "/contents/generations/tasks/task-1", ""},
 		{http.MethodPost, "/live", ProtocolLive},
 		{http.MethodGet, "/live/id", ""},
 		{http.MethodGet, "/custom-voices", ProtocolCustomVoices},
@@ -60,4 +64,20 @@ func TestProtocolCatalogRoutesAreIndependent(t *testing.T) {
 	require.False(t, ok)
 	require.Contains(t, capability.SupportedGroupClientProtocols(capability.PlatformOpenAI), ProtocolEmbeddings)
 	require.Contains(t, capability.SupportedGroupClientProtocols(capability.PlatformGrok), ProtocolEmbeddings)
+}
+
+// TestRouteProtocolMapsSeedanceAliases checks creation aliases resolve to the
+// Seedance admission protocol while task operations remain available for owner
+// validation after a group disables new task creation.
+func TestRouteProtocolMapsSeedanceAliases(t *testing.T) {
+	for _, path := range []string{
+		"/api/v3/contents/generations/tasks",
+		"/v3/contents/generations/tasks",
+		"/v1/contents/generations/tasks",
+	} {
+		require.Equal(t, ProtocolSeedanceTasks, RouteProtocol(http.MethodPost, path), path)
+	}
+	for _, method := range []string{http.MethodGet, http.MethodDelete} {
+		require.Empty(t, RouteProtocol(method, "/api/v3/contents/generations/tasks/task-1"))
+	}
 }

@@ -1958,6 +1958,7 @@ import OpenCodeFields from '@/components/provider/form/OpenCodeFields.vue'
 import { openCodeDraft, openCodeCredentials } from '@/components/provider/form/openCodeDraft'
 import ProviderProtocolSelector from '../../../../components/provider/ProviderProtocolSelector.vue'
 import {
+  defaultNativeProtocolOptions,
   loadProtocolCatalog,
   nativeProtocolOptions,
   protocolName,
@@ -3426,9 +3427,14 @@ async function prepareProtocolProvider(payload: CreateProviderRequest) {
     payload.type,
     String(payload.credentials?.auth_mode ?? ''),
   )
+  const defaults = defaultNativeProtocolOptions(
+    payload.platform,
+    payload.type,
+    String(payload.credentials?.auth_mode ?? ''),
+  )
   payload.credentials = {
     ...payload.credentials,
-    upstream_protocols: (upstreamProtocols.value ?? options).filter((id) => options.includes(id)),
+    upstream_protocols: (upstreamProtocols.value ?? defaults).filter((id) => options.includes(id)),
   }
   if (payload.platform === 'openai' && payload.type === 'apikey') {
     Object.assign(payload.credentials, imageModes.value)

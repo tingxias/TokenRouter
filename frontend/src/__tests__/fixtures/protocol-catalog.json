@@ -118,6 +118,13 @@
       "platforms": ["grok"]
     },
     {
+      "id": "seedance_tasks",
+      "name": "Seedance (Ark)",
+      "endpoint": "POST /api/v3/contents/generations/tasks, GET/DELETE /api/v3/contents/generations/tasks/{task_id}",
+      "upstream_only": false,
+      "platforms": ["openai"]
+    },
+    {
       "id": "grok_tts",
       "name": "TTS",
       "endpoint": "POST /v1/tts",
@@ -332,6 +339,7 @@
         "openai_embeddings",
         "openai_images_generations",
         "openai_images_edits",
+        "seedance_tasks",
         "openai_responses_websocket",
         "openai_responses_compact",
         "openai_alpha_search"
@@ -767,6 +775,7 @@
         "grok_videos_generations",
         "grok_videos_edits",
         "grok_videos_extensions",
+        "seedance_tasks",
         "grok_tts",
         "grok_stt",
         "grok_custom_voices",
@@ -826,6 +835,7 @@
         ],
         "openai_responses_compact": ["openai_responses"],
         "openai_responses_websocket": ["openai_responses"],
+        "seedance_tasks": [],
         "systemone": []
       },
       "default_fallbacks": {}
