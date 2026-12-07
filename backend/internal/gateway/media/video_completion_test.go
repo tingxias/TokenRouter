@@ -7,9 +7,9 @@ import (
 )
 
 // TestGrokVideoRequestStateSeparatesStatusFromBilling supplies active,
-// terminal, unknown and malformed status bodies. It checks summary state
-// independently of billability, including done with a URL versus done
-// without output evidence.
+// successful, failed, unknown and malformed status bodies. It checks summary
+// state independently of billability, including completed with and without
+// output URL evidence.
 func TestGrokVideoRequestStateSeparatesStatusFromBilling(t *testing.T) {
 	for _, test := range []struct {
 		body     string // supplied task status JSON
@@ -18,7 +18,9 @@ func TestGrokVideoRequestStateSeparatesStatusFromBilling(t *testing.T) {
 	}{
 		{`{"status":"pending"}`, "running", false},
 		{`{"status":"done","video":{"url":"https://example.test/video.mp4"}}`, "completed", true},
+		{`{"status":" Completed ","video":{"url":"https://example.test/video.mp4"}}`, "completed", true},
 		{`{"status":"done"}`, "completed", false},
+		{`{"status":"completed"}`, "completed", false},
 		{`{"status":"failed"}`, "failed", false},
 		{`{"status":"expired"}`, "failed", false},
 		{`{"status":"cancelled"}`, "canceled", false},

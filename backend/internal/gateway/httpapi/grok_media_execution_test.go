@@ -581,11 +581,11 @@ func TestGrokVideoPendingCreatedAtStampOnStoreShape(t *testing.T) {
 }
 
 // TestGrokMediaUsageCarriesTerminalState parses failed, expired, cancelled,
-// done and pending status-only responses. It checks task state reaches
-// metadata while every fixture retains zero billable video count without URL
-// evidence.
+// done, completed and pending status-only responses. It checks task state
+// reaches metadata while every fixture retains zero billable video count
+// without URL evidence.
 func TestGrokMediaUsageCarriesTerminalState(t *testing.T) {
-	for _, state := range []string{"failed", "expired", "cancelled", "done", "pending"} {
+	for _, state := range []string{"failed", "expired", "cancelled", "done", "completed", "pending"} {
 		body, err := json.Marshal(map[string]string{"status": state})
 		require.NoError(t, err)
 		meta := grokMediaUsageFromResponse(grok.GrokMediaEndpointVideoStatus, grok.GrokMediaRequestInfo{}, body)
@@ -595,14 +595,19 @@ func TestGrokMediaUsageCarriesTerminalState(t *testing.T) {
 	}
 }
 
-// TestIsGrokVideoStatusBillable compares done/video.url evidence with
-// incomplete or missing state and URL fixtures. It checks the accepted shape
-// and verifies completed is distinct from the billing helper's done status.
+// TestIsGrokVideoStatusBillable accepts done or completed status with video.url
+// evidence. It rejects incomplete states and terminal responses without that
+// URL, which cannot establish billable video output.
 func TestIsGrokVideoStatusBillable(t *testing.T) {
 	t.Parallel()
-	// Billing requires status=done and a nonempty video.url.
+	// Billing requires a supported success status and a nonempty video.url.
 	require.True(t, media.IsGrokVideoStatusBillable([]byte(`{
 		"status":"done",
+		"model":"grok-imagine-video-1.5",
+		"video":{"url":"https://vidgen.x.ai/x.mp4","duration":8,"respect_moderation":true}
+	}`)))
+	require.True(t, media.IsGrokVideoStatusBillable([]byte(`{
+		"status":" Completed ",
 		"model":"grok-imagine-video-1.5",
 		"video":{"url":"https://vidgen.x.ai/x.mp4","duration":8,"respect_moderation":true}
 	}`)))
@@ -612,13 +617,12 @@ func TestIsGrokVideoStatusBillable(t *testing.T) {
 	require.False(t, media.IsGrokVideoStatusBillable([]byte(`{"status":"pending"}`)))
 	require.False(t, media.IsGrokVideoStatusBillable([]byte(`{"status":"expired"}`)))
 	require.False(t, media.IsGrokVideoStatusBillable([]byte(`{"status":"failed"}`)))
-	// done without video.url is not billable.
+	// A success status without video.url is not billable.
 	require.False(t, media.IsGrokVideoStatusBillable([]byte(`{"status":"done"}`)))
+	require.False(t, media.IsGrokVideoStatusBillable([]byte(`{"status":"completed"}`)))
 	// A URL alone is insufficient evidence of completion.
 	require.False(t, media.IsGrokVideoStatusBillable([]byte(`{"url":"https://example.com/v.mp4"}`)))
 	require.False(t, media.IsGrokVideoStatusBillable([]byte(`{"download_url":"/v1/videos/task/content"}`)))
-	// completed is not the accepted done status.
-	require.False(t, media.IsGrokVideoStatusBillable([]byte(`{"status":"completed","video":{"url":"https://vidgen.x.ai/x.mp4"}}`)))
 }
 
 // TestExtractGrokVideoBillingFromStatusBodyPrefersUpstreamParams supplies
@@ -673,10 +677,10 @@ func TestExtractGrokVideoBillingFromStatusBodyFallsBackToPending(t *testing.T) {
 	require.Equal(t, 10, result.VideoDurationSeconds)
 }
 
-// TestExtractGrokVideoBillingRejectsNonDoneStatus supplies pending and
-// completed states with URL/duration evidence. It checks both return no
-// billing result because neither uses the accepted done completion status.
-func TestExtractGrokVideoBillingRejectsNonDoneStatus(t *testing.T) {
+// TestExtractGrokVideoBillingRejectsIncompleteStatus supplies pending and
+// done-without-output responses. It checks neither returns billable units
+// even when pending creation data contains a usable duration.
+func TestExtractGrokVideoBillingRejectsIncompleteStatus(t *testing.T) {
 	t.Parallel()
 	pending := &media.GrokVideoPendingBilling{Model: "m", VideoDurationSeconds: 8, VideoResolution: "720p"}
 	require.Nil(t, ExtractGrokVideoBillingFromStatusBody(
@@ -684,7 +688,7 @@ func TestExtractGrokVideoBillingRejectsNonDoneStatus(t *testing.T) {
 		pending, "req",
 	))
 	require.Nil(t, ExtractGrokVideoBillingFromStatusBody(
-		[]byte(`{"status":"completed","video":{"url":"https://vidgen.x.ai/x.mp4","duration":8}}`),
+		[]byte(`{"status":"done"}`),
 		pending, "req",
 	))
 }
@@ -703,20 +707,21 @@ func TestGrokMediaUsageFromResponseVideoCreateDoesNotBill(t *testing.T) {
 	require.Equal(t, pricing.VideoBillingResolution720P, meta.VideoResolution)
 }
 
-// TestGrokMediaUsageFromResponseVideoStatusBillsOnOfficialDone compares done,
-// pending and completed status responses. It checks done supplies one video
-// unit and observed model/duration, while the other listed states keep zero
-// video count.
-func TestGrokMediaUsageFromResponseVideoStatusBillsOnOfficialDone(t *testing.T) {
+// TestGrokMediaUsageFromResponseVideoStatusBillsOnDoneAndCompleted compares
+// supported success states with pending status. It checks both success
+// responses supply one video unit and observed model/duration.
+func TestGrokMediaUsageFromResponseVideoStatusBillsOnDoneAndCompleted(t *testing.T) {
 	t.Parallel()
-	meta := grokMediaUsageFromResponse(
-		grok.GrokMediaEndpointVideoStatus,
-		grok.GrokMediaRequestInfo{},
-		[]byte(`{"status":"done","model":"grok-imagine-video-1.5","video":{"url":"https://vidgen.x.ai/a.mp4","duration":9}}`),
-	)
-	require.Equal(t, 1, meta.VideoCount)
-	require.Equal(t, 9, meta.VideoDurationSeconds)
-	require.Equal(t, "grok-imagine-video-1.5", meta.Model)
+	for _, state := range []string{"done", "completed"} {
+		meta := grokMediaUsageFromResponse(
+			grok.GrokMediaEndpointVideoStatus,
+			grok.GrokMediaRequestInfo{},
+			[]byte(`{"status":"`+state+`","model":"grok-imagine-video-1.5","video":{"url":"https://vidgen.x.ai/a.mp4","duration":9}}`),
+		)
+		require.Equal(t, 1, meta.VideoCount)
+		require.Equal(t, 9, meta.VideoDurationSeconds)
+		require.Equal(t, "grok-imagine-video-1.5", meta.Model)
+	}
 
 	// Pending status must not generate billable units.
 	pendingOnly := grokMediaUsageFromResponse(
@@ -726,13 +731,13 @@ func TestGrokMediaUsageFromResponseVideoStatusBillsOnOfficialDone(t *testing.T) 
 	)
 	require.Equal(t, 0, pendingOnly.VideoCount)
 
-	// completed is not treated as done.
-	completed := grokMediaUsageFromResponse(
+	// Pending status remains nonbillable without output evidence.
+	pendingWithoutOutput := grokMediaUsageFromResponse(
 		grok.GrokMediaEndpointVideoStatus,
 		grok.GrokMediaRequestInfo{},
-		[]byte(`{"status":"completed","video":{"url":"https://vidgen.x.ai/a.mp4","duration":9}}`),
+		[]byte(`{"status":"pending","video":{"url":"https://vidgen.x.ai/a.mp4","duration":9}}`),
 	)
-	require.Equal(t, 0, completed.VideoCount)
+	require.Equal(t, 0, pendingWithoutOutput.VideoCount)
 }
 
 // TestExtractGrokMediaModelSupportsJSONAndMultipart supplies model identity in

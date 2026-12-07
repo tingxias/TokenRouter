@@ -12,11 +12,11 @@ import (
 
 // video_completion.go merges video status observations with creation snapshots
 // and claims delayed billing work.
-// Grok status extraction requires done state and nonblank video.url
-// evidence before returning video billing units. PrepareCompletion accepts
-// already classified observations, then uses creation snapshots to fill
-// missing model, resolution or duration while a cache claim gates that
-// polling observation.
+// Grok status extraction requires done or completed state with nonblank
+// video.url evidence before returning video billing units. PrepareCompletion
+// accepts already classified observations, then uses creation snapshots to fill
+// missing model, resolution or duration while a cache claim gates each polling
+// observation.
 //
 // Preparation loads the snapshot before claiming and skips a claim when
 // both creation evidence and observed duration are insufficient. It copies
@@ -197,16 +197,16 @@ func (s *VideoTasks) PrepareCompletion(ctx context.Context, userID, keyID int64,
 	return &merged
 }
 
-// GrokVideoRequestState maps trimmed, case-insensitive done,
-// failure/expiry, cancellation and active statuses to request-summary
-// states. Invalid JSON or unrecognized status returns empty; this display
-// state does not establish billable video output.
+// GrokVideoRequestState maps trimmed, case-insensitive task status values to
+// request-summary states. It maps done/completed to completed, failed/expired
+// to failed, and cancelled/canceled to canceled. Active states become running,
+// while invalid JSON and unknown values return empty.
 func GrokVideoRequestState(statusBody []byte) string {
 	if !gjson.ValidBytes(statusBody) {
 		return ""
 	}
 	switch strings.ToLower(strings.TrimSpace(gjson.GetBytes(statusBody, "status").String())) {
-	case "done":
+	case "done", "completed":
 		return "completed"
 	case "failed", "expired":
 		return "failed"
@@ -219,15 +219,16 @@ func GrokVideoRequestState(statusBody []byte) string {
 	}
 }
 
-// IsGrokVideoStatusBillable requires valid JSON with trimmed,
-// case-insensitive done status and nonblank video.url extraction. It checks
-// presence evidence rather than URL validity; terminal status without that
-// evidence returns false.
+// IsGrokVideoStatusBillable reports whether valid JSON has trimmed,
+// case-insensitive done or completed status and a nonblank video.url. It
+// rejects terminal responses that omit the output URL, because status alone
+// does not establish a billable video.
 func IsGrokVideoStatusBillable(statusBody []byte) bool {
 	if len(statusBody) == 0 || !gjson.ValidBytes(statusBody) {
 		return false
 	}
-	if !strings.EqualFold(strings.TrimSpace(gjson.GetBytes(statusBody, "status").String()), "done") {
+	status := strings.ToLower(strings.TrimSpace(gjson.GetBytes(statusBody, "status").String()))
+	if status != "done" && status != "completed" {
 		return false
 	}
 	return strings.TrimSpace(gjson.GetBytes(statusBody, "video.url").String()) != ""

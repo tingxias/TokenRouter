@@ -396,8 +396,9 @@ func (s *GrokExecutor) forwardGrokMediaVideoContent(
 	if err := WriteGrokMediaContentResponse(c, contentResp, func() { MarkResponseCommitted(c) }); err != nil {
 		return nil, err
 	}
-	// Content download also observes completion: done with video.url yields billing units.
-	// The handler merges pending billing data and claims settlement as it does for status polling.
+	// Content download also observes completion. Done or completed states with
+	// video.url supply billing units. The handler merges pending billing data
+	// and claims settlement as it does for status polling.
 	result = &forwardcore.OpenAIResult{
 		RequestAttempt: dispatch,
 		RequestID:      contentRequestID,
