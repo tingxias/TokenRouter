@@ -1,6 +1,6 @@
--- 为分组增加 OpenAI 加速档位白名单与禁用档位处理动作。
--- 默认仅开放 priority（Fast）并在命中禁用档位时自动降级为 Fast；
--- 仅在首次创建列时为既有 force_ultrafast 分组补齐 ultrafast，重复运行不覆盖人工配置。
+-- Add per-group OpenAI acceleration-tier allowlists and disabled-tier handling.
+-- Default to priority and downgrade requests that select a disallowed tier.
+-- Backfill ultrafast only when creating the allowlist, preserving later edits.
 DO $$
 BEGIN
     IF NOT EXISTS (
@@ -32,6 +32,6 @@ BEGIN
 END $$;
 
 COMMENT ON COLUMN groups.openai_fast_allowed_tiers IS
-    '分组允许的 OpenAI 加速档位集合（priority / ultrafast），默认仅允许 priority，不影响 flex 与普通档位';
+    'OpenAI acceleration tiers allowed for this group (priority / ultrafast). Defaults to priority and does not affect standard requests.';
 COMMENT ON COLUMN groups.openai_fast_disallowed_action IS
-    '命中分组禁用加速档位时的处理方式：downgrade 降级为 Fast 或回退普通（默认），block 拒绝请求，filter 移除档位回退普通';
+    'Action for a disallowed group tier: downgrade to priority or standard, block the request, or filter the tier and use standard mode.';
