@@ -253,7 +253,7 @@ setup 使用与主服务一致的配置文件查找规则（含 `CONFIG_FILE` �
 
 ### 综合设置保存与部分更新
 
-- 原子保存：`PUT /api/v1/admin/settings` 先进入实例内更新保护，再校验整理系统设置、认证默认值、Fast 策略和支付设置并执行单次原子批量写入。提交前失败不发布任何状态或通知。
+- 原子保存：`PUT /api/v1/admin/settings` 先进入实例内更新保护，再校验整理系统设置、认证默认值和支付设置并执行单次原子批量写入。提交前失败不发布任何状态或通知。
 - 提交后应用失败：若必要运行时应用失败，返回 `SETTINGS_APPLY_FAILED` 且 metadata 标明 `persisted=true` 与失败模块，不假回滚也不自动重写重试。
 - 专用入口与通知：专用设置按"校验 -> 批量原子写入 -> 刷新缓存 -> 调用 `Store.NotifyUpdated`"执行。单实例内同步通知订阅者，注销函数幂等（阻止未领取回调，已领取可完成一次）。
 - 版本与公开读取：版本字段按应用版本赋值且 JSON 可省略；运营内容维护持久化 `revision`，事务内冲突返回 409（综合设置读取保存原始快照供各模块校验）。公开 API、HTML 注入和 CSP 一次批量查询，OAuth secret 不进入前端。
@@ -336,6 +336,7 @@ Turnstile、腾讯天御和阿里云验证码 2.0 三者互斥，同时只能启
 
 1. 领域分组配置：分组的 `scheduler_type` 明确选 `basic` 或 `advanced`；另可配稀疏对象 `advanced_scheduler_overrides`（仅在 `scheduler_type=advanced` 生效）。
 2. 数据库全局运行时参数（"网关设置 - 通用设置"）：由 `scheduler.SettingsRuntime` 以 5 秒 TTL 和 singleflight 读取，返回独立 map，批量读取失败降级逐键读取。数值留空继承进程默认值；无 `advanced_scheduler_enabled` 全局开关，缺参不改变分组模式。包含以下键：
+   - `advanced_scheduler_priority_mode`：优先级策略默认值，可选 `tiered_spillover` 或 `weighted`，留空继承 `tiered_spillover`，其它值保存时返回 `400`。
    - `advanced_scheduler_sticky_weighted_enabled`、`advanced_scheduler_subscription_priority_enabled`、`advanced_scheduler_lb_top_k`。
    - `advanced_scheduler_weight_*`、`advanced_scheduler_ewma_*_alpha`、`advanced_scheduler_sticky_escape_*`（含开关和阈值，支持热更新）。
 3. 进程配置默认值（`scheduling.advanced`）：含 `lb_top_k`、`score_weights`、`ewma_error_rate_alpha`、`ewma_ttft_alpha` 和粘性逃逸阈值。要求 `0 < alpha <= 1`，TTFT 阈值为正数，错误率阈值在 `0` 到 `1` 之间（`0` 表示任何正错误率均触发逃逸）。

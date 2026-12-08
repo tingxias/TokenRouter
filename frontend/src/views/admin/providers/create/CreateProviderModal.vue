@@ -1352,6 +1352,18 @@
                 :placeholder="item.placeholder"
                 :data-testid="`provider-endpoint-${item.slot}`"
               />
+              <CnBaseUrlPresets
+                v-if="
+                  isCNPlatform && apiProtocol === 'adaptive' && isCnNativeApiProtocol(item.slot)
+                "
+                class="mt-2"
+                :platform="cnPresetPlatform"
+                :mode="providerMode"
+                :protocol="item.slot"
+                :current-url="adaptiveBaseUrls[item.slot]"
+                match-mode
+                @select="onCnAdaptiveSlotPresetSelect"
+              />
             </div>
             <p v-if="isCNPlatform && !cnSupportsNativeResponses(form.platform)" class="input-hint">
               {{ t('admin.providers.cnProviders.apiProtocol.responsesFallbackDesc') }}
@@ -2045,16 +2057,21 @@ import {
 } from '@/components/provider/form/headerOverrides'
 import {
   apiKeyPreset,
+  applyCnAdaptiveSlotPreset,
   cnSupportsNativeResponses,
   defaultCNAdaptiveBaseUrls,
   defaultCNBaseUrl,
   derivedEndpointOverrides,
   derivedEndpointSlots,
   ENDPOINT_SLOT_PROTOCOLS,
+  isCnNativeApiProtocol,
+  isCnProviderPlatform,
   providerModeChoices,
   type CnApiProtocol,
+  type CnBaseUrlPreset,
   type CnNativeApiProtocol,
   type CnProviderMode,
+  type CnProviderPlatform,
   type ProviderMode,
 } from '@/components/provider/form/providerEndpoints'
 import { formatDateTimeLocalInput, parseDateTimeLocalInput } from '@/utils/format'
@@ -2434,12 +2451,10 @@ const openCodeProtocols = ref(openCodeDraft())
 
 // modeChoices lists the provider modes offered by the selected platform; empty hides the selector.
 const modeChoices = computed(() => providerModeChoices(form.platform))
-const isCNPlatform = computed(
-  () => form.platform === 'kimi' || form.platform === 'zhipu' || form.platform === 'deepseek',
-)
+const isCNPlatform = computed(() => isCnProviderPlatform(form.platform))
 // The preset component accepts only CN platforms, so this computed value narrows the selected platform before template binding.
-const cnPresetPlatform = computed<'kimi' | 'zhipu' | 'deepseek'>(() => {
-  if (form.platform === 'kimi' || form.platform === 'zhipu' || form.platform === 'deepseek') {
+const cnPresetPlatform = computed<CnProviderPlatform>(() => {
+  if (isCnProviderPlatform(form.platform)) {
     return form.platform
   }
   return 'kimi'
@@ -2469,14 +2484,14 @@ const endpointSlots = computed(() => {
 })
 // resetAdaptiveBaseUrls restores the CN endpoint family for the selected
 // billing mode.
-function resetAdaptiveBaseUrls(platform: 'kimi' | 'zhipu' | 'deepseek', mode: ProviderMode) {
+function resetAdaptiveBaseUrls(platform: CnProviderPlatform, mode: ProviderMode) {
   adaptiveBaseUrls.value = defaultCNAdaptiveBaseUrls(platform, mode)
 }
 
 // selectCNPlatform selects API Key authentication and resets CN endpoint drafts.
 // The caller has already restricted the billing mode to the platform's choices, so
 // adaptive defaults are restored for that mode.
-function selectCNPlatform(platform: 'kimi' | 'zhipu' | 'deepseek') {
+function selectCNPlatform(platform: CnProviderPlatform) {
   form.platform = platform
   form.type = 'apikey'
   providerCategory.value = 'apikey'
@@ -2549,9 +2564,21 @@ function onCnPresetSelect(preset: {
   apiKeyBaseUrl.value = adaptiveBaseUrls.value.chat_completions
 }
 
-// syncPreviewCredentials supplies temporary API Key credentials or a saved supplier-key
+// onCnAdaptiveSlotPresetSelect applies a regional or official endpoint preset inside the
+// adaptive request tab without overwriting the chosen billing mode. Untouched sibling
+// slots synchronize to the selected host while custom relay addresses stay intact.
+function onCnAdaptiveSlotPresetSelect(preset: CnBaseUrlPreset) {
+  adaptiveBaseUrls.value = applyCnAdaptiveSlotPreset(
+    cnPresetPlatform.value,
+    adaptiveBaseUrls.value,
+    preset,
+  )
+  apiKeyBaseUrl.value = adaptiveBaseUrls.value.chat_completions
+}
+
+// syncPreviewCredentials supplies entered API Key credentials or a saved supplier-key
 // reference for model discovery. A supplier without a selected key cannot be previewed.
-// Adaptive CN discovery uses the Chat endpoint, and platform modes use the current draft.
+// Adaptive CN discovery uses the Chat endpoint, and provider modes follow the current draft.
 const syncPreviewCredentials = computed(() => {
   const supplierKey = selectedSupplierKey.value
   const supplier = selectedSupplierPreset.value
@@ -2885,6 +2912,7 @@ const platformRows: Array<
     { value: 'kimi' },
     { value: 'zhipu' },
     { value: 'deepseek' },
+    { value: 'minimax' },
   ],
 ]
 // selectPlatform selects a platform through the CN preset reset when
@@ -2901,7 +2929,7 @@ function selectPlatform(platform: ProviderPlatform) {
   if (choices.length > 0 && !choices.some((choice) => choice.value === providerMode.value)) {
     providerMode.value = choices[0]!.value
   }
-  if (platform === 'kimi' || platform === 'zhipu' || platform === 'deepseek') {
+  if (isCnProviderPlatform(platform)) {
     selectCNPlatform(platform)
     return
   }
@@ -3915,8 +3943,9 @@ const handleSubmit = async () => {
 
   // Manual CN addresses use native protocol slots. Adaptive drafts inherit
   // untouched platform defaults, while the server resolves slots for saved keys.
-  if (form.platform === 'kimi' || form.platform === 'zhipu' || form.platform === 'deepseek') {
+  if (isCnProviderPlatform(form.platform)) {
     if (!supplierKey) {
+      credentials.api_protocol = apiProtocol.value
       const adaptive = apiProtocol.value === 'adaptive'
       const defaults = defaultCNAdaptiveBaseUrls(form.platform, providerMode.value)
       const protocolBaseUrls: Record<string, string> = {}

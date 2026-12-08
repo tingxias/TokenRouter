@@ -175,6 +175,21 @@ func OpenaiFastPolicy(v string) predicate.Group {
 	return predicate.Group(sql.FieldEQ(FieldOpenaiFastPolicy, v))
 }
 
+// OpenaiFastDisallowedAction applies equality check predicate on the "openai_fast_disallowed_action" field. It's identical to OpenaiFastDisallowedActionEQ.
+func OpenaiFastDisallowedAction(v string) predicate.Group {
+	return predicate.Group(sql.FieldEQ(FieldOpenaiFastDisallowedAction, v))
+}
+
+// AnthropicFastPolicy applies equality check predicate on the "anthropic_fast_policy" field. It's identical to AnthropicFastPolicyEQ.
+func AnthropicFastPolicy(v string) predicate.Group {
+	return predicate.Group(sql.FieldEQ(FieldAnthropicFastPolicy, v))
+}
+
+// AnthropicContext1mPolicy applies equality check predicate on the "anthropic_context_1m_policy" field. It's identical to AnthropicContext1mPolicyEQ.
+func AnthropicContext1mPolicy(v string) predicate.Group {
+	return predicate.Group(sql.FieldEQ(FieldAnthropicContext1mPolicy, v))
+}
+
 // ForceOpenaiFast applies equality check predicate on the "force_openai_fast" field. It's identical to ForceOpenaiFastEQ.
 func ForceOpenaiFast(v bool) predicate.Group {
 	return predicate.Group(sql.FieldEQ(FieldForceOpenaiFast, v))
@@ -1223,6 +1238,201 @@ func OpenaiFastPolicyEqualFold(v string) predicate.Group {
 // OpenaiFastPolicyContainsFold applies the ContainsFold predicate on the "openai_fast_policy" field.
 func OpenaiFastPolicyContainsFold(v string) predicate.Group {
 	return predicate.Group(sql.FieldContainsFold(FieldOpenaiFastPolicy, v))
+}
+
+// OpenaiFastDisallowedActionEQ applies the EQ predicate on the "openai_fast_disallowed_action" field.
+func OpenaiFastDisallowedActionEQ(v string) predicate.Group {
+	return predicate.Group(sql.FieldEQ(FieldOpenaiFastDisallowedAction, v))
+}
+
+// OpenaiFastDisallowedActionNEQ applies the NEQ predicate on the "openai_fast_disallowed_action" field.
+func OpenaiFastDisallowedActionNEQ(v string) predicate.Group {
+	return predicate.Group(sql.FieldNEQ(FieldOpenaiFastDisallowedAction, v))
+}
+
+// OpenaiFastDisallowedActionIn applies the In predicate on the "openai_fast_disallowed_action" field.
+func OpenaiFastDisallowedActionIn(vs ...string) predicate.Group {
+	return predicate.Group(sql.FieldIn(FieldOpenaiFastDisallowedAction, vs...))
+}
+
+// OpenaiFastDisallowedActionNotIn applies the NotIn predicate on the "openai_fast_disallowed_action" field.
+func OpenaiFastDisallowedActionNotIn(vs ...string) predicate.Group {
+	return predicate.Group(sql.FieldNotIn(FieldOpenaiFastDisallowedAction, vs...))
+}
+
+// OpenaiFastDisallowedActionGT applies the GT predicate on the "openai_fast_disallowed_action" field.
+func OpenaiFastDisallowedActionGT(v string) predicate.Group {
+	return predicate.Group(sql.FieldGT(FieldOpenaiFastDisallowedAction, v))
+}
+
+// OpenaiFastDisallowedActionGTE applies the GTE predicate on the "openai_fast_disallowed_action" field.
+func OpenaiFastDisallowedActionGTE(v string) predicate.Group {
+	return predicate.Group(sql.FieldGTE(FieldOpenaiFastDisallowedAction, v))
+}
+
+// OpenaiFastDisallowedActionLT applies the LT predicate on the "openai_fast_disallowed_action" field.
+func OpenaiFastDisallowedActionLT(v string) predicate.Group {
+	return predicate.Group(sql.FieldLT(FieldOpenaiFastDisallowedAction, v))
+}
+
+// OpenaiFastDisallowedActionLTE applies the LTE predicate on the "openai_fast_disallowed_action" field.
+func OpenaiFastDisallowedActionLTE(v string) predicate.Group {
+	return predicate.Group(sql.FieldLTE(FieldOpenaiFastDisallowedAction, v))
+}
+
+// OpenaiFastDisallowedActionContains applies the Contains predicate on the "openai_fast_disallowed_action" field.
+func OpenaiFastDisallowedActionContains(v string) predicate.Group {
+	return predicate.Group(sql.FieldContains(FieldOpenaiFastDisallowedAction, v))
+}
+
+// OpenaiFastDisallowedActionHasPrefix applies the HasPrefix predicate on the "openai_fast_disallowed_action" field.
+func OpenaiFastDisallowedActionHasPrefix(v string) predicate.Group {
+	return predicate.Group(sql.FieldHasPrefix(FieldOpenaiFastDisallowedAction, v))
+}
+
+// OpenaiFastDisallowedActionHasSuffix applies the HasSuffix predicate on the "openai_fast_disallowed_action" field.
+func OpenaiFastDisallowedActionHasSuffix(v string) predicate.Group {
+	return predicate.Group(sql.FieldHasSuffix(FieldOpenaiFastDisallowedAction, v))
+}
+
+// OpenaiFastDisallowedActionEqualFold applies the EqualFold predicate on the "openai_fast_disallowed_action" field.
+func OpenaiFastDisallowedActionEqualFold(v string) predicate.Group {
+	return predicate.Group(sql.FieldEqualFold(FieldOpenaiFastDisallowedAction, v))
+}
+
+// OpenaiFastDisallowedActionContainsFold applies the ContainsFold predicate on the "openai_fast_disallowed_action" field.
+func OpenaiFastDisallowedActionContainsFold(v string) predicate.Group {
+	return predicate.Group(sql.FieldContainsFold(FieldOpenaiFastDisallowedAction, v))
+}
+
+// AnthropicFastPolicyEQ applies the EQ predicate on the "anthropic_fast_policy" field.
+func AnthropicFastPolicyEQ(v string) predicate.Group {
+	return predicate.Group(sql.FieldEQ(FieldAnthropicFastPolicy, v))
+}
+
+// AnthropicFastPolicyNEQ applies the NEQ predicate on the "anthropic_fast_policy" field.
+func AnthropicFastPolicyNEQ(v string) predicate.Group {
+	return predicate.Group(sql.FieldNEQ(FieldAnthropicFastPolicy, v))
+}
+
+// AnthropicFastPolicyIn applies the In predicate on the "anthropic_fast_policy" field.
+func AnthropicFastPolicyIn(vs ...string) predicate.Group {
+	return predicate.Group(sql.FieldIn(FieldAnthropicFastPolicy, vs...))
+}
+
+// AnthropicFastPolicyNotIn applies the NotIn predicate on the "anthropic_fast_policy" field.
+func AnthropicFastPolicyNotIn(vs ...string) predicate.Group {
+	return predicate.Group(sql.FieldNotIn(FieldAnthropicFastPolicy, vs...))
+}
+
+// AnthropicFastPolicyGT applies the GT predicate on the "anthropic_fast_policy" field.
+func AnthropicFastPolicyGT(v string) predicate.Group {
+	return predicate.Group(sql.FieldGT(FieldAnthropicFastPolicy, v))
+}
+
+// AnthropicFastPolicyGTE applies the GTE predicate on the "anthropic_fast_policy" field.
+func AnthropicFastPolicyGTE(v string) predicate.Group {
+	return predicate.Group(sql.FieldGTE(FieldAnthropicFastPolicy, v))
+}
+
+// AnthropicFastPolicyLT applies the LT predicate on the "anthropic_fast_policy" field.
+func AnthropicFastPolicyLT(v string) predicate.Group {
+	return predicate.Group(sql.FieldLT(FieldAnthropicFastPolicy, v))
+}
+
+// AnthropicFastPolicyLTE applies the LTE predicate on the "anthropic_fast_policy" field.
+func AnthropicFastPolicyLTE(v string) predicate.Group {
+	return predicate.Group(sql.FieldLTE(FieldAnthropicFastPolicy, v))
+}
+
+// AnthropicFastPolicyContains applies the Contains predicate on the "anthropic_fast_policy" field.
+func AnthropicFastPolicyContains(v string) predicate.Group {
+	return predicate.Group(sql.FieldContains(FieldAnthropicFastPolicy, v))
+}
+
+// AnthropicFastPolicyHasPrefix applies the HasPrefix predicate on the "anthropic_fast_policy" field.
+func AnthropicFastPolicyHasPrefix(v string) predicate.Group {
+	return predicate.Group(sql.FieldHasPrefix(FieldAnthropicFastPolicy, v))
+}
+
+// AnthropicFastPolicyHasSuffix applies the HasSuffix predicate on the "anthropic_fast_policy" field.
+func AnthropicFastPolicyHasSuffix(v string) predicate.Group {
+	return predicate.Group(sql.FieldHasSuffix(FieldAnthropicFastPolicy, v))
+}
+
+// AnthropicFastPolicyEqualFold applies the EqualFold predicate on the "anthropic_fast_policy" field.
+func AnthropicFastPolicyEqualFold(v string) predicate.Group {
+	return predicate.Group(sql.FieldEqualFold(FieldAnthropicFastPolicy, v))
+}
+
+// AnthropicFastPolicyContainsFold applies the ContainsFold predicate on the "anthropic_fast_policy" field.
+func AnthropicFastPolicyContainsFold(v string) predicate.Group {
+	return predicate.Group(sql.FieldContainsFold(FieldAnthropicFastPolicy, v))
+}
+
+// AnthropicContext1mPolicyEQ applies the EQ predicate on the "anthropic_context_1m_policy" field.
+func AnthropicContext1mPolicyEQ(v string) predicate.Group {
+	return predicate.Group(sql.FieldEQ(FieldAnthropicContext1mPolicy, v))
+}
+
+// AnthropicContext1mPolicyNEQ applies the NEQ predicate on the "anthropic_context_1m_policy" field.
+func AnthropicContext1mPolicyNEQ(v string) predicate.Group {
+	return predicate.Group(sql.FieldNEQ(FieldAnthropicContext1mPolicy, v))
+}
+
+// AnthropicContext1mPolicyIn applies the In predicate on the "anthropic_context_1m_policy" field.
+func AnthropicContext1mPolicyIn(vs ...string) predicate.Group {
+	return predicate.Group(sql.FieldIn(FieldAnthropicContext1mPolicy, vs...))
+}
+
+// AnthropicContext1mPolicyNotIn applies the NotIn predicate on the "anthropic_context_1m_policy" field.
+func AnthropicContext1mPolicyNotIn(vs ...string) predicate.Group {
+	return predicate.Group(sql.FieldNotIn(FieldAnthropicContext1mPolicy, vs...))
+}
+
+// AnthropicContext1mPolicyGT applies the GT predicate on the "anthropic_context_1m_policy" field.
+func AnthropicContext1mPolicyGT(v string) predicate.Group {
+	return predicate.Group(sql.FieldGT(FieldAnthropicContext1mPolicy, v))
+}
+
+// AnthropicContext1mPolicyGTE applies the GTE predicate on the "anthropic_context_1m_policy" field.
+func AnthropicContext1mPolicyGTE(v string) predicate.Group {
+	return predicate.Group(sql.FieldGTE(FieldAnthropicContext1mPolicy, v))
+}
+
+// AnthropicContext1mPolicyLT applies the LT predicate on the "anthropic_context_1m_policy" field.
+func AnthropicContext1mPolicyLT(v string) predicate.Group {
+	return predicate.Group(sql.FieldLT(FieldAnthropicContext1mPolicy, v))
+}
+
+// AnthropicContext1mPolicyLTE applies the LTE predicate on the "anthropic_context_1m_policy" field.
+func AnthropicContext1mPolicyLTE(v string) predicate.Group {
+	return predicate.Group(sql.FieldLTE(FieldAnthropicContext1mPolicy, v))
+}
+
+// AnthropicContext1mPolicyContains applies the Contains predicate on the "anthropic_context_1m_policy" field.
+func AnthropicContext1mPolicyContains(v string) predicate.Group {
+	return predicate.Group(sql.FieldContains(FieldAnthropicContext1mPolicy, v))
+}
+
+// AnthropicContext1mPolicyHasPrefix applies the HasPrefix predicate on the "anthropic_context_1m_policy" field.
+func AnthropicContext1mPolicyHasPrefix(v string) predicate.Group {
+	return predicate.Group(sql.FieldHasPrefix(FieldAnthropicContext1mPolicy, v))
+}
+
+// AnthropicContext1mPolicyHasSuffix applies the HasSuffix predicate on the "anthropic_context_1m_policy" field.
+func AnthropicContext1mPolicyHasSuffix(v string) predicate.Group {
+	return predicate.Group(sql.FieldHasSuffix(FieldAnthropicContext1mPolicy, v))
+}
+
+// AnthropicContext1mPolicyEqualFold applies the EqualFold predicate on the "anthropic_context_1m_policy" field.
+func AnthropicContext1mPolicyEqualFold(v string) predicate.Group {
+	return predicate.Group(sql.FieldEqualFold(FieldAnthropicContext1mPolicy, v))
+}
+
+// AnthropicContext1mPolicyContainsFold applies the ContainsFold predicate on the "anthropic_context_1m_policy" field.
+func AnthropicContext1mPolicyContainsFold(v string) predicate.Group {
+	return predicate.Group(sql.FieldContainsFold(FieldAnthropicContext1mPolicy, v))
 }
 
 // ForceOpenaiFastEQ applies the EQ predicate on the "force_openai_fast" field.

@@ -105,6 +105,8 @@
 - 展示品牌优先取 `display_brand`，为空时取分组名。公开分组返回描述、品牌、倍率和模型数，不暴露单一上游平台；模型保留自身厂商与能力信息，与展示品牌无关。
 - 分组「基本信息」提供「显示最高优惠标签」和「显示倍率标签」（默认开启），存在 `routing_policy.features_config` 的 `hide_marketplace_max_discount` 和 `hide_marketplace_rate_multiplier`（`true` 隐藏，随创建、编辑、复制保存）。
 - 市场接口将上述开关下发为 `hide_max_discount` 和 `hide_rate_multiplier` 供前端隐藏标题徽章，不影响计价与兑换计算；最高优惠标签仍要求存在有效折扣。
+- 分组「基本信息」的「模型广场展示」区另提供按需运行数据开关，存在 `routing_policy.features_config.marketplace_runtime_metrics`（含 `ttft`、`tps`、`cache_hit_rate`、`avg_duration` 四项布尔值，默认全部关闭）。市场接口将已开启项按固定顺序下发为 `runtime_metrics`；为空时前端隐藏卡片标题旁的图表入口，服务端拒绝对应查询。
+- 按需运行数据通过 `GET /api/v1/marketplace/groups/:group_id/models/metrics`（公开非专属分组）与 `GET /api/v1/marketplace/available/groups/:group_id/models/metrics`（已登录个人可见分组，`Cache-Control: private, no-store`）按 `(group_id, model)` 查询，最长 90 天（`hour` 粒度限 7 天，默认 48 小时内按小时、超出按天）。响应仅返回该分组已启用的质量指标加权均值与时间桶曲线，不暴露绝对请求数，样本少于 10 条时以 `low_sample=true` 提示。
 
 模型属性与协议展示：
 
@@ -145,7 +147,7 @@ v2 目录按提供商和完整型号解析服务记录，通过 `canonical_id` �
 除原厂记录外，运行时默认保留以下托管或套餐服务的完整属性与价格（其原厂身份仍按归属规则判断）：
 
 - `amazon-bedrock`、`google-vertex`、`google-vertex-anthropic`、`ollama-cloud`
-- `kimi-code-plan-cn`、`kimi-code-plan-global`、`zhipuai-coding-plan`、`zai-coding-plan`
+- `kimi-code-plan-cn`、`kimi-code-plan-global`、`zhipuai-coding-plan`、`zai-coding-plan`、`minimax-coding-plan`、`minimax-cn-coding-plan`
 
 筛选与渠道隔离规则：
 
@@ -222,7 +224,7 @@ v2 目录按提供商和完整型号解析服务记录，通过 `canonical_id` �
 - 目录以美元每百万 token 提供文本和图像 token 价，计费前换算为美元每 token；按张报价独立存在。
 - v2 的 `context.gt` 与 `context.gte` 统一转换为内部区间边界，覆盖项按上下文边界合并。各阶梯保留绝对输入、输出和缓存价，按 `(min, max]` 展示与结算；价格配置手动区间优先，关闭内置长上下文规则时不应用目录阶梯。
 - xAI 在达到上下文阈值时即切档，转换层将其内部分界点减 1（例如阈值 200,000 对应基础档上限 199,999），供结算、市场与默认价格页统一使用；原始目录阈值不变，其他供应商仍须严格超过阈值才切档。
-- Fast、Flex 和 Ultrafast 使用目录档位金额或倍率（价格配置显式倍率优先），Fast 保留明确零价。独立日期倍率与所选档位叠加，手填金额的桶沿用自定义报价，其余桶按当天目录规则计价。OpenAI 日期规则按美国太平洋时间取值，其余按 UTC。v2 数值倍率作用于全部 token 桶，对象倍率仅作用于指定桶；无法从计价输入确定的区域和组合条件沿用基础报价与手动规则。
+- Fast 和 Ultrafast 使用目录档位金额或倍率（价格配置显式倍率优先），Fast 保留明确零价。独立日期倍率与所选档位叠加，手填金额的桶沿用自定义报价，其余桶按当天目录规则计价。OpenAI 日期规则按美国太平洋时间取值，其余按 UTC。v2 数值倍率作用于全部 token 桶，对象倍率仅作用于指定桶；无法从计价输入确定的区域和组合条件沿用基础报价与手动规则。
 - v2 `cost.multipliers` 中可映射为 UTC 时段的工作日规则会生成目录分时价格，支持周一至周五或全周筛选，以及 `any`/`all` 表达的非重叠小时区间。`not.holiday` 不参与判定，因此工作日节假日仍按峰时倍率计价；含地区等其他请求维度的单条倍率不会转换，同一型号出现多条可映射的时段倍率时不生成目录分时规则。
 - GPT 的 `cost.text.input.cache.write` 保留 30m 与 12h 绝对价，Claude 5m 与 1h 沿用对应字段。Azure 旧 Cognitive Services 与 Vertex Claude 限定名按 v2 同服务记录解析，保持独立定价身份。
 
@@ -240,7 +242,7 @@ v2 目录按提供商和完整型号解析服务记录，通过 `canonical_id` �
 
 - 补充只填缺失字段，媒体尺寸表等复合字段整体选一个来源，不因同名覆盖目录现价。补充按「提供方 + 原始模型 ID」同步到同一原厂记录的裸名和限定名（先匹配精确键，再填补等价名称空缺；日期版本和中继不共享）。
 - 官方补充按完整型号保存已核实价格和属性并记录 `source_url`、`verified_at`：价格在条目顶层，展示属性在 `attributes` 对象中（按字段合并，`false` 和空数组有效；旧顶层模态字段保留给价格兼容）。自定义文件删除后恢复内嵌值，文件损坏则保留上一有效目录。
-- 型号专属倍率不写死在 Go 代码中，统一通过 `fast_multiplier`、`flex_multiplier`、`max_reasoning_effort_multiplier`、`cache_write_multiplier`、`cache_write_1h_multiplier` 和 `time_pricing` 声明；Fast 缓存写入价遵循目录或价卡的服务档位规则（5m、1h、30m、12h）。
+- 型号专属倍率不写死在 Go 代码中，统一通过 `fast_multiplier`、`ultrafast_multiplier`、`max_reasoning_effort_multiplier`、`cache_write_multiplier`、`cache_write_1h_multiplier` 和 `time_pricing` 声明；Fast 与 Ultrafast 缓存写入价遵循目录或价卡的服务档位规则（5m、1h、30m、12h）。
 - 媒体默认价：`image_prices` 按 1K/2K/4K 存美元/张，旧 `output_cost_per_image` 为不分尺寸单张价；`video_prices` 按分辨率标签（含 `768p`、`2k` 等自定义档位）存美元/秒，缺失维度保持缺价而不套用尺寸倍率。
 - 操作默认价存在保留节点 `_billing_defaults`，自定义按字段叠加并保留明确零价，不进入模型列表，随目录一同校验发布；历史账单与任务快照不重算。
 - 发布校验：价格字段类型错误、嵌套阶梯解码失败、非法字段或非对象条目会拒绝本轮更新，返回模型和字段详情，保留原价格、属性、版本、更新时间和磁盘缓存，仅更新错误状态。只有属性没有报价的模型合法；未知模型上无价格的补充不生成计价条目；孤立或单侧缓存阶梯输出诊断，已发布模型的倍率或绝对阶梯消失时输出告警。
@@ -261,13 +263,13 @@ v2 目录按提供商和完整型号解析服务记录，通过 `canonical_id` �
 
 | 客户端入口与上游路线 | 公开报价规则 |
 | --- | --- |
-| Chat、Responses、Responses WebSocket 或 Compact 走 OpenAI、Grok 或 OpenCode 的 OpenAI 兼容文本上游 | 按实际出站的 `priority`、`flex` 或 `ultrafast` 显示对应价格。OpenAI 路线应用分组策略，所有经过档位策略的路线共用全局规则。 |
-| Messages 转 OpenAI 兼容文本上游 | 客户端可通过 Fast 速度请求 Priority，分组或全局规则可以改写最终档位。 |
-| Anthropic API Key、OAuth 或 Setup Token 走 Messages | 最终 beta header 允许 Fast 时展示 Fast 价。默认 beta 策略过滤 Fast；提供商可覆盖 header，全局 block 仍生效。 |
+| Chat、Responses、Responses WebSocket 或 Compact 走 OpenAI、Grok 或 OpenCode 的 OpenAI 兼容文本上游 | 按实际出站的 `priority` 或 `ultrafast` 显示对应价格。OpenAI 路线应用分组策略。 |
+| Messages 转 OpenAI 兼容文本上游 | 客户端可通过 Fast 速度请求 Priority，分组规则可以改写最终档位。 |
+| Anthropic API Key、OAuth 或 Setup Token 走 Messages | 分组 `anthropic_fast_policy` 允许 Fast（`follow_request` 或 `force_fast`）且最终 beta header 允许 Fast 时展示 Fast 价。默认策略 `filter` 过滤 Fast；分组 `block` 始终拒绝，提供商覆盖 header 不能绕过分组 `filter` 或 `block`。 |
 | OpenCode 走原生 Messages | 可展示 Fast 价，提供商固定的 beta header 须包含 Fast。 |
-| Embeddings、独立搜索、媒体入口、Bedrock、Vertex Claude、Gemini、Antigravity、Qoder、SystemOne、Kimi、智谱、DeepSeek | 这些路线不贡献非标准 token 档位。 |
+| Embeddings、独立搜索、媒体入口、Bedrock、Vertex Claude、Gemini、Antigravity、Qoder、SystemOne、Kimi、智谱、DeepSeek、MiniMax | 这些路线不贡献非标准 token 档位。 |
 
-公开与个人广场均按分组报价。每次列表查询读取一次 OpenAI 档位规则和 Anthropic beta 规则，按目标型号、认证方式和协议求出各路线的出站档位，再取并集。报价使用跟随请求的 Key 策略，仅应用全局规则；个人或 Key 的例外按实际请求结算。[OpenAI 档位策略](openai_upstream.md#openai_fast_policy)
+公开与个人广场均按分组报价。列表查询直接依据分组的 OpenAI 加速策略与 Anthropic 特性策略，按目标型号、认证方式和协议求出各路线的出站档位，再取并集。报价使用跟随请求的 Key 策略；Key 的例外按实际请求结算。[OpenAI 档位策略](openai_upstream.md#openai_fast_policy)
 
 - 裁剪在公开报价副本上执行，不影响目录原始规则与实际结算；若自定义价卡的多个上下文区间仅在被隐藏的服务档位上存在差异，模型广场会自动合并为单一区间展示。
 - token 单价已含分组倍率，并以所附分时规则的 1x 时段和普通推理档位为基准。`time_pricing` 包含时区、`weekdays_only` 和各时段倍率。价卡自带分时规则时下发价卡规则。目录价下发目录分时规则。仅配置时段倍率的价卡如果沿用目录价，单价会先按报价时刻应用目录倍率，再随报价下发价卡规则。正数且非 1 的 `max_reasoning_effort_multiplier` 单独下发。
@@ -299,7 +301,7 @@ v2 目录按提供商和完整型号解析服务记录，通过 `canonical_id` �
 - 「网关默认价格」只读，日常改价在共享「价格配置」完成（一配置多分组，未关联分组用目录默认价，提供商成本规则独立）。工具栏左侧为搜索框和筛选面板（含平台、计费模式），右侧刷新按钮仅重查列表。
 - 离线手动更新与后台本地重载共用同一流程并内部持有更新锁。缓存文件不可读时优先用内存目录，只读缓存目录不影响本地补充生效；候选价格完整校验失败时保留已发布版本与错误状态。
 - 列表合并目录属性与价格条目（含未定价型号），单次查询固定目录版本与时间，分页后计算当页基础价与分时倍率（分组、用户、订阅倍率在报价与结算阶段应用）。详情标明各类单位与缓存、档位、长上下文规则，区分明确零价与未定价；批量图片和创作台使用任务保存时快照。
-- 默认目录与广场按报价时刻选择有效服务档位。绝对上下文阶梯使用本档单价和目录规则，Fast、Flex 与推理倍率继承根价格，与结算一致。
+- 默认目录与广场按报价时刻选择有效服务档位。绝对上下文阶梯使用本档单价和目录规则，Fast、Ultrafast 与推理倍率继承根价格，与结算一致。
 - 输出模态不决定计费模式：仅目录有明确按张价或命中专用媒体规则时才展示按张/按秒价，历史通用媒体默认价不计入；聊天模型图片元数据不切为图片计费。仅 token 报价按 token 展示，全缺价显示未定价；Gemini Image 图片 token 费率与计费模式分开解释，Omni 与 Deep Research 用普通输出价；价格配置不改写目录来源。
 
 <a id="model_attributes"></a>
@@ -328,7 +330,7 @@ v2 目录按提供商和完整型号解析服务记录，通过 `canonical_id` �
 - `reasoning` 与 `reasoning_options` 分开保存（选项缺失表示未知，空集合表示无可用控制）；`conditions` 表达 `temperature`、`top_p`、`tool_call` 对 effort 或 thinking 的条件。
 - 转换器继续校验编码能力，冲突时预览同时显示配置值与可执行值。`Resolution` 返回字段来源与执行规则供协议适配器使用；属性查询只读内存目录，不发网络请求。
 - 服务身份由平台、认证类型、`provider_mode`、站点及已识别官方地址确定：Bedrock 按出站区域 ID 查 `amazon-bedrock`，Anthropic Vertex 按转换日期 ID 查 `google-vertex-anthropic`，Gemini Vertex 查 `google-vertex`。
-- Kimi 区分国内/国际/PayG/Coding，GLM 区分 `zhipuai`/`zai` 及各自 Coding，自定义中继查完整型号与公共资料。供应商前缀、日期与档位后缀参与匹配，Google 资源路径查询时规范化而出站 ID 保持实际路由。
+- Kimi 区分国内/国际/PayG/Coding，GLM 区分 `zhipuai`/`zai` 及各自 Coding，MiniMax 区分 `minimax-cn`/`minimax` 及各自 M Plan（`-coding-plan`），自定义中继查完整型号与公共资料。供应商前缀、日期与档位后缀参与匹配，Google 资源路径查询时规范化而出站 ID 保持实际路由。
 - HTTP 与媒体执行固定目录版本并将分组配置复制进请求快照，故障转移、协议回退与映射后复用同一快照；同会话内相同完整路线复用解析副本（缓存键含服务、站点、认证、协议、端点和 Ollama 参数上限）。WebSocket 每 turn 创建新快照。配置变更在下一次请求生效，目录更新失败沿用上版，运行时配置读取失败返回不可用错误。
 
 ### 市场汇总、客户端导出与管理接口
@@ -374,7 +376,7 @@ v2 目录按提供商和完整型号解析服务记录，通过 `canonical_id` �
 
 - `availability_probe_config` 配置探测模型、提示词、间隔、单次超时、User-Agent 和 `max_retries`（首次失败后追加重试次数，缺省默认 3，0 表示只测一次，允许范围 0 到 10）。管理端非法配置统一返回 HTTP `400`（reason：`INVALID_AVAILABILITY_PROBE_CONFIG`）。
 - 每次尝试独立计时，任一次成功即记本轮成功并停止重试；每轮仅存一条最终结果，中间失败不单独计入可用率样本。
-- 探测模型填写分组允许的请求模型名：选择器执行分组白名单校验并返回分组 ID、提供商 ID 与分组映射模型，测试服务再执行提供商映射并按该分组读取最终属性。两阶段映射各执行一次，历史保存配置中的请求模型名。
+- 探测模型填写分组允许的请求模型名：选择器在内部探测上下文中放行 `claude_code_only` 限制，执行分组白名单校验并返回分组 ID、提供商 ID 与分组映射模型，测试服务再执行提供商映射并按该分组读取最终属性。两阶段映射各执行一次，历史保存配置中的请求模型名。
 - 探测编排归 `routing`，租约与历史查询归 `routing/postgres`。分钟级 cron 轮次不重叠，单轮领取到期分组数不超过 worker 数以便立即执行；PostgreSQL 租约防止重复领取并在超时后自动恢复。维护、领取与单组探测各有独立超时预算，避免慢维护挤占重试时间。启停操作幂等，停止时取消各预算并在关闭总预算内等待在途任务，超时返回失败且未保存领取按租约过期恢复。
 - 永久性模型可用性诊断由 `routing.ModelAvailability` 执行，通过独立持久候选查询区分「模型不存在」与「暂时容量不足」。所有入口按明确组内关联查候选（Antigravity 不扩大成员范围）；查询失败或无法诊断时转交 503 分支，避免将临时限流误报为 404。
 

@@ -115,6 +115,29 @@
           :hint="t('admin.groups.settings.showRateMultiplierHint')"
           setting="show_marketplace_rate_multiplier"
         />
+        <SettingToggleRow
+          :id="`${idPrefix}-marketplace-runtime-metrics`"
+          v-model="showMarketplaceRuntimeMetrics"
+          :label="t('admin.groups.settings.showRuntimeMetrics')"
+          :hint="t('admin.groups.settings.showRuntimeMetricsHint')"
+          setting="show_marketplace_runtime_metrics"
+        />
+        <Collapse :open="showMarketplaceRuntimeMetrics">
+          <SettingsSubpanel>
+            <div class="space-y-4">
+              <SettingToggleRow
+                v-for="item in runtimeMetricOptions"
+                :key="item.key"
+                :id="`${idPrefix}-marketplace-runtime-metric-${item.key}`"
+                :model-value="isRuntimeMetricEnabled(item.key)"
+                :label="t(item.labelKey)"
+                :hint="t(item.hintKey)"
+                :setting="`marketplace_runtime_metric_${item.key}`"
+                @update:model-value="setRuntimeMetricEnabled(item.key, $event)"
+              />
+            </div>
+          </SettingsSubpanel>
+        </Collapse>
       </SettingsSection>
     </template>
 
@@ -455,13 +478,97 @@
         :title="t('admin.groups.openaiFast.title')"
         :data-testid="`${mode}-openai-fast`"
       >
-        <Select
-          v-model="form.openai_fast_policy"
-          data-setting="openai_fast_policy"
-          :aria-label="t('admin.groups.openaiFast.policy')"
-          :options="fastOptions"
-        />
-        <p class="input-hint">{{ t('admin.groups.openaiFast.hint') }}</p>
+        <div class="grid min-w-0 grid-cols-1 gap-4 md:grid-cols-2">
+          <div>
+            <label :for="`${idPrefix}-openai-fast-policy`" class="input-label">
+              {{ t('admin.groups.openaiFast.policy') }}
+            </label>
+            <Select
+              :id="`${idPrefix}-openai-fast-policy`"
+              :model-value="form.openai_fast_policy"
+              data-setting="openai_fast_policy"
+              :aria-label="t('admin.groups.openaiFast.policy')"
+              :options="fastOptions"
+              @update:model-value="updateOpenAIFastPolicy"
+            />
+            <p class="input-hint">{{ t('admin.groups.openaiFast.hint') }}</p>
+          </div>
+          <div>
+            <label :for="`${idPrefix}-openai-fast-disallowed-action`" class="input-label">
+              {{ t('admin.groups.openaiFast.disallowedAction') }}
+            </label>
+            <Select
+              :id="`${idPrefix}-openai-fast-disallowed-action`"
+              v-model="form.openai_fast_disallowed_action"
+              data-setting="openai_fast_disallowed_action"
+              :aria-label="t('admin.groups.openaiFast.disallowedAction')"
+              :options="fastDisallowedActionOptions"
+              :searchable="false"
+              :disabled="fastDisallowedActionDisabled"
+            />
+            <p class="input-hint">{{ t('admin.groups.openaiFast.disallowedActionHint') }}</p>
+          </div>
+        </div>
+        <div class="border-t border-gray-200 pt-4 dark:border-dark-600">
+          <p class="mb-2 text-sm font-medium text-primary-900 dark:text-dark-50">
+            {{ t('admin.groups.openaiFast.allowedTiers') }}
+          </p>
+          <div class="space-y-3">
+            <SettingToggleRow
+              :id="`${idPrefix}-openai-fast-allow-priority`"
+              :model-value="allowPriorityTier"
+              :disabled="priorityTierToggleDisabled"
+              :label="t('admin.groups.openaiFast.allowPriority')"
+              :hint="t('admin.groups.openaiFast.allowPriorityHint')"
+              setting="openai_fast_allow_priority"
+              @update:model-value="setAllowedFastTier('priority', $event)"
+            />
+            <SettingToggleRow
+              :id="`${idPrefix}-openai-fast-allow-ultrafast`"
+              :model-value="allowUltrafastTier"
+              :disabled="ultrafastTierToggleDisabled"
+              :label="t('admin.groups.openaiFast.allowUltrafast')"
+              :hint="t('admin.groups.openaiFast.allowUltrafastHint')"
+              setting="openai_fast_allow_ultrafast"
+              @update:model-value="setAllowedFastTier('ultrafast', $event)"
+            />
+          </div>
+        </div>
+      </SettingsSection>
+      <SettingsSection
+        :title="t('admin.groups.anthropicPolicy.title')"
+        :data-testid="`${mode}-anthropic-policy`"
+      >
+        <div class="grid min-w-0 grid-cols-1 gap-4 md:grid-cols-2">
+          <div>
+            <label :for="`${idPrefix}-anthropic-fast-policy`" class="input-label">
+              {{ t('admin.groups.anthropicPolicy.fastPolicy') }}
+            </label>
+            <Select
+              :id="`${idPrefix}-anthropic-fast-policy`"
+              v-model="form.anthropic_fast_policy"
+              data-setting="anthropic_fast_policy"
+              :aria-label="t('admin.groups.anthropicPolicy.fastPolicy')"
+              :options="anthropicFastPolicyOptions"
+              :searchable="false"
+            />
+            <p class="input-hint">{{ t('admin.groups.anthropicPolicy.fastPolicyHint') }}</p>
+          </div>
+          <div>
+            <label :for="`${idPrefix}-anthropic-context-1m-policy`" class="input-label">
+              {{ t('admin.groups.anthropicPolicy.context1mPolicy') }}
+            </label>
+            <Select
+              :id="`${idPrefix}-anthropic-context-1m-policy`"
+              v-model="form.anthropic_context_1m_policy"
+              data-setting="anthropic_context_1m_policy"
+              :aria-label="t('admin.groups.anthropicPolicy.context1mPolicy')"
+              :options="anthropicContext1MPolicyOptions"
+              :searchable="false"
+            />
+            <p class="input-hint">{{ t('admin.groups.anthropicPolicy.context1mPolicyHint') }}</p>
+          </div>
+        </div>
       </SettingsSection>
       <SettingsSection :title="t('admin.groups.settings.reasoning')">
         <ReasoningEffortPolicyFields
@@ -484,18 +591,27 @@ import LocalizedFieldsEditor from '@/components/common/LocalizedFieldsEditor.vue
 import { computed, nextTick, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Select from '@/components/common/Select.vue'
+import Collapse from '@/components/common/Collapse.vue'
 import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import Icon from '@/components/icons/Icon.vue'
 import { defaultProviderBrandOptions } from '@/utils/providerBrand'
 import SettingsTabs from '@/components/common/settings/SettingsTabs.vue'
 import SettingsSection from '@/components/common/settings/SettingsSection.vue'
+import SettingsSubpanel from '@/components/common/settings/SettingsSubpanel.vue'
 import SettingToggleRow from '@/components/common/settings/SettingToggleRow.vue'
+import type { MarketplaceRuntimeMetricKey } from '@/api/marketplace.types'
 import GroupRoutingPolicyFields from './GroupRoutingPolicyFields.vue'
 import GroupModelRoutingFields from './GroupModelRoutingFields.vue'
 import GroupModelsListFields from './GroupModelsListFields.vue'
 import GroupClientProtocolSelector from './GroupClientProtocolSelector.vue'
 import ReasoningEffortPolicyFields from './ReasoningEffortPolicyFields.vue'
 import GroupRequestCompatibilityFields from './GroupRequestCompatibilityFields.vue'
+import {
+  normalizeGroupOpenAIFastAllowedTiers,
+  normalizeGroupOpenAIFastPolicy,
+  reconcileGroupOpenAIFastAllowedTiers,
+} from '@/components/admin/group/groupsOpenAIFast'
+import type { GroupOpenAIFastTier } from '@/api/groups.types'
 import type { ModelsListState } from '@/components/admin/group/groupsModelsList'
 import type {
   GroupProviderSearchState,
@@ -659,8 +775,95 @@ const showMarketplaceRateMultiplier = computed({
     }
   },
 })
-// providerBrandOptions, statusOptions, schedulerOptions, and fastOptions supply the supported
-// values shown by the general and scheduling controls.
+
+// runtimeMetricOptions lists the four opt-in quality metrics configurable per
+// group under routing_policy.features_config.marketplace_runtime_metrics.
+const runtimeMetricOptions: Array<{
+  key: MarketplaceRuntimeMetricKey
+  labelKey: string
+  hintKey: string
+}> = [
+  {
+    key: 'ttft',
+    labelKey: 'admin.groups.settings.runtimeMetricTtft',
+    hintKey: 'admin.groups.settings.runtimeMetricTtftHint',
+  },
+  {
+    key: 'tps',
+    labelKey: 'admin.groups.settings.runtimeMetricTps',
+    hintKey: 'admin.groups.settings.runtimeMetricTpsHint',
+  },
+  {
+    key: 'cache_hit_rate',
+    labelKey: 'admin.groups.settings.runtimeMetricCacheHitRate',
+    hintKey: 'admin.groups.settings.runtimeMetricCacheHitRateHint',
+  },
+  {
+    key: 'avg_duration',
+    labelKey: 'admin.groups.settings.runtimeMetricAvgDuration',
+    hintKey: 'admin.groups.settings.runtimeMetricAvgDurationHint',
+  },
+]
+
+// marketplaceRuntimeMetricsMap extracts a normalized boolean record from the
+// group's feature config. Unset or malformed values remain false by default so
+// runtime metrics stay opt-in per group.
+const marketplaceRuntimeMetricsMap = computed<Record<MarketplaceRuntimeMetricKey, boolean>>(() => {
+  const raw = form.value.routing_policy.features_config.marketplace_runtime_metrics
+  const record =
+    raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {}
+  return {
+    ttft: record.ttft === true,
+    tps: record.tps === true,
+    cache_hit_rate: record.cache_hit_rate === true,
+    avg_duration: record.avg_duration === true,
+  }
+})
+
+// writeMarketplaceRuntimeMetrics replaces the nested runtime-metrics map
+// immutably through the parent draft proxy.
+function writeMarketplaceRuntimeMetrics(next: Record<MarketplaceRuntimeMetricKey, boolean>) {
+  form.value.routing_policy = {
+    ...form.value.routing_policy,
+    features_config: {
+      ...form.value.routing_policy.features_config,
+      marketplace_runtime_metrics: next,
+    },
+  }
+}
+
+// showMarketplaceRuntimeMetrics reflects whether at least one runtime metric is
+// enabled for the group. Turning the master switch on enables all four metrics;
+// turning it off disables all four.
+const showMarketplaceRuntimeMetrics = computed({
+  get: () => Object.values(marketplaceRuntimeMetricsMap.value).some(Boolean),
+  set: (enabled: boolean) => {
+    writeMarketplaceRuntimeMetrics({
+      ttft: enabled,
+      tps: enabled,
+      cache_hit_rate: enabled,
+      avg_duration: enabled,
+    })
+  },
+})
+
+// isRuntimeMetricEnabled reports whether one metric key is currently enabled in
+// the group draft.
+function isRuntimeMetricEnabled(key: MarketplaceRuntimeMetricKey): boolean {
+  return marketplaceRuntimeMetricsMap.value[key]
+}
+
+// setRuntimeMetricEnabled updates one metric toggle while preserving the other
+// three choices in the group draft.
+function setRuntimeMetricEnabled(key: MarketplaceRuntimeMetricKey, enabled: boolean) {
+  writeMarketplaceRuntimeMetrics({
+    ...marketplaceRuntimeMetricsMap.value,
+    [key]: enabled,
+  })
+}
+// providerBrandOptions, statusOptions, schedulerOptions, fastOptions, and
+// fastDisallowedActionOptions supply the supported values shown by the general, scheduling, and
+// request policy controls.
 const providerBrandOptions = defaultProviderBrandOptions
 // statusOptions offers active and inactive values for the existing group editor, using the same
 // translated activation labels as provider controls.
@@ -688,6 +891,80 @@ const fastOptions = computed(() => [
   },
   { value: 'force_off', label: t('admin.groups.openaiFast.forceOff') },
 ])
+const fastDisallowedActionOptions = computed(() => [
+  { value: 'downgrade', label: t('admin.groups.openaiFast.actionDowngrade') },
+  { value: 'block', label: t('admin.groups.openaiFast.actionBlock') },
+  { value: 'filter', label: t('admin.groups.openaiFast.actionFilter') },
+])
+// anthropicFastPolicyOptions and anthropicContext1MPolicyOptions provide localized choices for
+// group-scoped Anthropic Fast Mode and 1M context handling.
+const anthropicFastPolicyOptions = computed(() => [
+  { value: 'follow_request', label: t('admin.groups.anthropicPolicy.fastFollowRequest') },
+  { value: 'force_fast', label: t('admin.groups.anthropicPolicy.fastForceFast') },
+  { value: 'filter', label: t('admin.groups.anthropicPolicy.fastFilter') },
+  { value: 'block', label: t('admin.groups.anthropicPolicy.fastBlock') },
+])
+const anthropicContext1MPolicyOptions = computed(() => [
+  { value: 'pass', label: t('admin.groups.anthropicPolicy.context1mPass') },
+  { value: 'filter', label: t('admin.groups.anthropicPolicy.context1mFilter') },
+  { value: 'block', label: t('admin.groups.anthropicPolicy.context1mBlock') },
+])
+// normalizedAllowedFastTiers, allowPriorityTier, allowUltrafastTier, priorityTierToggleDisabled,
+// ultrafastTierToggleDisabled, and fastDisallowedActionDisabled derive toggle values and disable
+// states so forced or disabled OpenAI Fast policies keep the tier controls and action selector
+// consistent with backend validation.
+const normalizedAllowedFastTiers = computed(() =>
+  normalizeGroupOpenAIFastAllowedTiers(props.modelValue.openai_fast_allowed_tiers),
+)
+const allowPriorityTier = computed(() => normalizedAllowedFastTiers.value.includes('priority'))
+const allowUltrafastTier = computed(() => normalizedAllowedFastTiers.value.includes('ultrafast'))
+const priorityTierToggleDisabled = computed(
+  () =>
+    props.modelValue.openai_fast_policy === 'force_off' ||
+    props.modelValue.openai_fast_policy === 'force_priority',
+)
+const ultrafastTierToggleDisabled = computed(
+  () =>
+    props.modelValue.openai_fast_policy === 'force_off' ||
+    props.modelValue.openai_fast_policy === 'force_ultrafast',
+)
+const fastDisallowedActionDisabled = computed(
+  () =>
+    props.modelValue.openai_fast_policy === 'force_off' ||
+    (allowPriorityTier.value && allowUltrafastTier.value),
+)
+
+// updateOpenAIFastPolicy normalizes a selected group Fast policy and emits both
+// openai_fast_policy and a reconciled openai_fast_allowed_tiers patch. Nullish or unknown
+// selector values resolve to follow_request, while forced modes automatically include their
+// required accelerated tier.
+function updateOpenAIFastPolicy(value: string | number | boolean | null) {
+  const nextPolicy = normalizeGroupOpenAIFastPolicy(String(value ?? ''))
+  const nextAllowedTiers = reconcileGroupOpenAIFastAllowedTiers(
+    nextPolicy,
+    normalizedAllowedFastTiers.value,
+  )
+  emit('patch', {
+    openai_fast_policy: nextPolicy,
+    openai_fast_allowed_tiers: nextAllowedTiers,
+  })
+}
+
+// setAllowedFastTier adds or removes one accelerated tier from openai_fast_allowed_tiers and
+// emits the reconciled canonical array to the page draft. Active forced policies re-include
+// their required tier so programmatic calls cannot produce a conflicting draft state.
+function setAllowedFastTier(tier: GroupOpenAIFastTier, enabled: boolean) {
+  const nextSet = new Set<GroupOpenAIFastTier>(normalizedAllowedFastTiers.value)
+  if (enabled) {
+    nextSet.add(tier)
+  } else {
+    nextSet.delete(tier)
+  }
+  const policy = normalizeGroupOpenAIFastPolicy(props.modelValue.openai_fast_policy)
+  emit('patch', {
+    openai_fast_allowed_tiers: reconcileGroupOpenAIFastAllowedTiers(policy, [...nextSet]),
+  })
+}
 // advancedSummary counts configured runtime scheduler override keys while excluding UI preset
 // metadata so closed dialogs accurately reflect how many parameters diverge from inheritance.
 const advancedSummary = computed(() => {

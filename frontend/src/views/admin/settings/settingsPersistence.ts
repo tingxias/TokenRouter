@@ -35,7 +35,6 @@ export type SettingsSnapshotKey =
   | 'rateLimit429Cooldown' // upstream throttling cooldown
   | 'streamTimeout' // stream timeout draft
   | 'rectifier' // request rectifier draft
-  | 'betaPolicy' // Anthropic beta policy
   | 'ollamaCloudUsage' // Ollama quota probing
   | 'panelRateLimit' // panel API limits
 

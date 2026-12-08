@@ -5,7 +5,6 @@ import (
 
 	billinghttp "github.com/TokenFlux/TokenRouter/internal/billing/httpapi"
 	"github.com/TokenFlux/TokenRouter/internal/creative"
-	gatewaydto "github.com/TokenFlux/TokenRouter/internal/gateway/httpapi/dto"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/promptpolicy"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/ws"
 	identitydto "github.com/TokenFlux/TokenRouter/internal/identity/httpapi/dto"
@@ -269,6 +268,7 @@ type SystemSettings struct {
 	// AdvancedScheduler fields expose configured text beside the separate
 	// AdvancedSchedulerEffective values returned by the scheduler reader. These
 	// values describe parameter selection; groups choose their own scheduler type.
+	AdvancedSchedulerPriorityMode                    string                                      `json:"advanced_scheduler_priority_mode"`                      // configured priority pool strategy
 	AdvancedSchedulerStickyWeightedEnabled           bool                                        `json:"advanced_scheduler_sticky_weighted_enabled"`            // sticky result weighting switch
 	AdvancedSchedulerSubscriptionPriorityEnabled     bool                                        `json:"advanced_scheduler_subscription_priority_enabled"`      // subscription priority preference switch
 	AdvancedSchedulerEWMAErrorRateAlpha              string                                      `json:"advanced_scheduler_ewma_error_rate_alpha"`              // configured error-rate smoothing coefficient
@@ -338,8 +338,6 @@ type SystemSettings struct {
 	SubscriptionExpiryNotifyEnabled bool                           `json:"subscription_expiry_notify_enabled"` // subscription expiry mail notification switch
 	ProviderQuotaNotifyEnabled      bool                           `json:"provider_quota_notify_enabled"`      // provider quota mail notification switch
 	ProviderQuotaNotifyEmails       []identitydto.NotifyEmailEntry `json:"provider_quota_notify_emails"`       // provider quota mail recipient records
-
-	OpenAIFastPolicySettings *gatewaydto.OpenAIFastPolicySettings `json:"openai_fast_policy_settings,omitempty"` // OpenAI service-tier matching rule object
 
 	// ProviderSchedulingThresholds is filled by GetSettings from the Snapshot
 	// map and omitted when nil. The shared response builder leaves it unset,

@@ -643,16 +643,19 @@ export default {
       description: 'Control API Key scheduling behavior',
       providerSchedulingThresholdsTitle: 'Platform Provider Auto-Pause Thresholds',
       providerSchedulingThresholdsDescription:
-        "When a provider's current native usage window (OpenAI Codex/Anthropic session, or Grok request/token utilization) reaches this percentage, it is temporarily removed from scheduling until the window resets. Use 100 to disable.",
+        "When a provider's current native usage window (OpenAI Codex, Anthropic session, Grok request or token utilization, or Kimi, Zhipu, and MiniMax plan windows) reaches this percentage, it is temporarily removed from scheduling until the window resets. Use 100 to disable.",
       providerSchedulingThresholdsGlobalHint:
         'System-wide default for every provider on that platform. Individual providers can override this value in the provider editor.',
       providerSchedulingThresholdsDisabledHint:
         '100 disables platform auto-pause. Values 1-99 pause scheduling once utilization reaches that percentage.',
       providerSchedulingThresholdsRangeHint:
-        'Integer 1-100 (percent). OpenAI, Anthropic, and Grok only.',
+        'Integer 1-100 (percent) for the platforms listed above.',
       advancedTitle: 'General Advanced Scheduler',
       advancedDescription:
         'Advanced scheduling is enabled per group. It uses shared candidate scoring, Top-K weighted selection, and runtime error-rate and time-to-first-token feedback. Basic groups keep the existing scheduler.',
+      priorityModeTitle: 'Priority mode',
+      priorityModeHint:
+        'Controls how providers with different numeric priorities share traffic. Tiered spillover uses the healthy tier with the lowest number first and opens the next tier only when that tier is out of concurrency, at 85% load, or degraded; it applies only when the priority weight is above 0. Linear weighted mixing samples all priority tiers together by weight. Groups without their own setting use this default.',
       stickyWeightedTitle: 'Sticky weighting',
       stickyWeightedDescription:
         'When enabled, previous-response and session affinity participate as score signals; when disabled, existing sticky-first behavior is preserved.',
@@ -664,12 +667,20 @@ export default {
         'When a bound provider exceeds the error-rate or TTFT threshold, this request may switch providers while preserving the original sticky binding.',
       stickyEscapeEnabled: 'Enable forced sticky switching',
       stickyEscapeTTFT: 'TTFT switch threshold (ms)',
+      stickyEscapeTTFTHint:
+        "When the bound provider's recent smoothed time to first token exceeds this many milliseconds, this request may pick another provider. Latency samples that have not been refreshed for a long time are ignored. Leave blank to use the config or default value.",
       stickyEscapeErrorRate: 'Error-rate switch threshold (0-1)',
+      stickyEscapeErrorRateHint:
+        "Switch when the bound provider's recent error rate, which decays while the provider is idle, is above this value. 0 switches on any error. With a threshold above 0 and up to 0.5, two consecutive failures also trigger a switch. Leave blank to use the config or default value.",
       ewmaTitle: 'EWMA feedback factors',
       ewmaDescription:
         'Control how strongly runtime error-rate and TTFT feedback respond to the latest sample; higher values react faster.',
       ewmaErrorRateAlpha: 'Error-rate EWMA factor',
+      ewmaErrorRateAlphaHint:
+        'Each request result enters the error rate with this weight: new = factor × latest result (1 for failure, 0 for success) + (1 - factor) × previous. Use a value above 0 and up to 1. Higher values react faster to recent failures; lower values give a smoother curve. Leave blank to use the config or default value.',
       ewmaTTFTAlpha: 'TTFT EWMA factor',
+      ewmaTTFTAlphaHint:
+        'Each time-to-first-token sample enters the smoothed latency with this weight, using the same formula as the error-rate factor. Use a value above 0 and up to 1; higher values follow latency changes faster. Leave blank to use the config or default value.',
       weightsTitle: 'Advanced scheduler weights',
       weightsDescription:
         'Blank values use config or built-in defaults. Non-blank settings take precedence and apply to every advanced group.',
@@ -1467,94 +1478,6 @@ export default {
       addPattern: 'Add Pattern',
       saveFailed: 'Failed to save rectifier settings',
     },
-    betaPolicy: {
-      title: 'Beta Policy',
-      description:
-        'How to handle Beta features when configuring the forwarding of Anthropic API requests. Applicable only to the /v1/messages endpoint.',
-      action: 'Action',
-      actionPass: 'Pass (transparent)',
-      actionFilter: 'Filter (remove)',
-      actionBlock: 'Block (reject)',
-      scope: 'Scope',
-      scopeAll: 'All providers',
-      scopeOAuth: 'OAuth only',
-      scopeAPIKey: 'API Key only',
-      scopeBedrock: 'Bedrock only',
-      errorMessage: 'Error message',
-      errorMessagePlaceholder: 'Custom error message when blocked',
-      errorMessageHint: 'Leave empty for default message',
-      saveFailed: 'Failed to save beta policy settings',
-      modelWhitelist: 'Model Whitelist',
-      modelWhitelistHint:
-        'Leave empty to apply to all models. Supports exact match and wildcard prefix (e.g., claude-opus-*)',
-      modelPatternPlaceholder: 'e.g., claude-opus-* or claude-opus-4-6',
-      addModelPattern: 'Add model pattern',
-      removePattern: 'Remove',
-      fallbackAction: 'Fallback Action',
-      fallbackActionHint: 'Action for models not matching the whitelist',
-      fallbackErrorMessagePlaceholder:
-        'Custom error message when non-whitelisted models are blocked',
-      quickPresets: 'Quick Presets',
-      presetOpusOnly: 'Opus only for 1M',
-      presetOpusOnlyDesc: 'Pass for Opus, filter others',
-      commonPatterns: 'Common patterns',
-    },
-    openaiFastPolicy: {
-      title: 'OpenAI Fast/Flex Policy',
-      description:
-        'Intercept, filter, or pass OpenAI fast(priority), ultrafast, or flex requests based on the request body service_tier field. Applies to the OpenAI gateway only.',
-      empty: 'No rules configured. Click the button below to add one.',
-      ruleHeader: 'Rule #{index}',
-      removeRule: 'Remove rule',
-      addRule: 'Add rule',
-      saveHint:
-        'Saved together with system settings (click the global Save button at the bottom of the page).',
-      serviceTier: 'service_tier match',
-      tierAll: 'All tier values',
-      tierPriority: 'priority (fast)',
-      tierUltrafast: 'ultrafast',
-      tierFlex: 'flex',
-      action: 'Action',
-      actionPass: 'Pass (keep service_tier)',
-      actionFilter: 'Filter (remove service_tier)',
-      actionForcePriority: 'Force priority (fast)',
-      actionForceUltrafast: 'Force Ultra Fast (ultrafast)',
-      actionBlock: 'Block (reject request)',
-      scope: 'Scope',
-      scopeAll: 'All providers',
-      scopeOAuth: 'OAuth only',
-      scopeAPIKey: 'API Key only',
-      scopeBedrock: 'Bedrock only',
-      userIds: 'Specific users',
-      userIdsHint:
-        'Type any part of a user email to search. Leave empty to apply to all TokenRouter users. Selected users match requests from their API keys and take precedence over global rules.',
-      userSearchPlaceholder: 'Search by user email',
-      userSearchEmpty: 'No matching users found',
-      userDeleted: '(deleted)',
-      userIdFallback: 'User #{id}',
-      removeUser: 'Remove user',
-      errorMessage: 'Error message',
-      errorMessagePlaceholder: 'Custom error message when blocked',
-      errorMessageHint: 'Leave empty for the default message.',
-      modelWhitelist: 'Target models',
-      modelWhitelistHint:
-        'Models in this list use Action; models outside it use Other models action. Leave empty to apply Action to all models. Supports exact matches and wildcard prefixes (e.g., gpt-5.6*).',
-      modelPatternPlaceholder: 'e.g., gpt-5.6-sol or gpt-5.6*',
-      addModelPattern: 'Add target model',
-      fallbackAction: 'Other models action',
-      fallbackActionHint: 'Applies only to models outside the target list.',
-      fallbackErrorMessagePlaceholder: 'Custom error message when other models are blocked',
-      summaryTargetModels: 'Target models',
-      summaryAllModels: 'All models',
-      summaryOtherModels: 'Other models',
-      summaryAction: {
-        pass: 'Pass',
-        filter: 'Filter',
-        block: 'Block',
-        force_priority: 'Force priority',
-        force_ultrafast: 'Force Ultra Fast',
-      },
-    },
     emailOAuth: {
       title: 'Email OAuth Sign-in',
       description:
@@ -1791,6 +1714,7 @@ export default {
     code: 'Code',
     body: 'Body',
     skipMonitoring: 'Skip Monitoring',
+    skipSLA: 'Skip SLA only',
 
     // Columns
     columns: {
@@ -1838,6 +1762,9 @@ export default {
       skipMonitoring: 'Skip monitoring',
       skipMonitoringHint:
         'When enabled, errors matching this rule will not be recorded in ops monitoring',
+      skipSLA: 'Skip SLA counting only',
+      skipSLAHint:
+        'When enabled, matched errors are still recorded in ops monitoring for troubleshooting, but excluded from SLA and error rate metrics',
       enabled: 'Enable this rule',
     },
 

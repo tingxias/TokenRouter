@@ -522,10 +522,10 @@ import Icon from '@/components/icons/Icon.vue'
 import TablePageLayout from '@/components/layout/TablePageLayout.vue'
 import SearchInput from '@/components/common/SearchInput.vue'
 import Pagination from '@/components/common/Pagination.vue'
-import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
 import { Z_INDEX } from '@/constants/overlay'
 import { extractApiErrorMessage } from '@/utils/apiError'
 import { platformLabel } from '@/utils/platformColors'
+import { normalizeTablePageSize } from '@/utils/tablePreferences'
 import { useAppStore } from '@/stores/app'
 import SupplierKeyEditor from './SupplierKeyEditor.vue'
 
@@ -574,7 +574,7 @@ const showSupplierDialog = ref(false)
 const keyManagerSupplier = ref<ProviderSupplierPreset | null>(null)
 const searchQuery = ref('')
 const platformFilter = ref('')
-const pagination = reactive({ page: 1, page_size: getPersistedPageSize() })
+const pagination = reactive({ page: 1, page_size: normalizeTablePageSize() })
 const form = reactive<ProviderSupplierPresetInput>({ name: '', base_url: '' })
 const busy = computed(() => savingSupplier.value || deleting.value)
 const actionsLocked = computed(() => busy.value || !!keyEditor.value || !!pendingDelete.value)

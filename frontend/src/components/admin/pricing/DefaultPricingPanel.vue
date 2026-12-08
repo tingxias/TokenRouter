@@ -195,14 +195,8 @@
           >
             <dt class="min-w-0 max-w-[45%] shrink-0 break-words text-gray-500 dark:text-dark-400">
               {{ priceLabel(price)
-              }}<span
-                v-if="selected.price_sources?.[price.key.replace(/^(?:fast_|flex_)/, '')]"
-                class="ml-1 text-xs"
-                >({{
-                  t(
-                    `admin.modelAttributes.sources.${selected.price_sources[price.key.replace(/^(?:fast_|flex_)/, '')]}`,
-                  )
-                }})</span
+              }}<span v-if="priceSourceLabel(price)" class="ml-1 text-xs"
+                >({{ priceSourceLabel(price) }})</span
               >
             </dt>
             <dd
@@ -325,19 +319,52 @@ const columns = computed(() =>
   })),
 )
 
+// stripTokenPriceKeyPrefix removes long-context and service-tier prefixes from
+// a token price bucket key so labels and source lookups match base bucket names.
+function stripTokenPriceKeyPrefix(key: string): string {
+  return key.replace(/^(?:long_)?(?:fast_|ultrafast_)?/, '')
+}
+
 // priceLabel displays media dimensions verbatim and translates token price bucket names. Video
 // quotes use USD/s, which preserves custom labels even when they begin with token modifier
 // prefixes.
 function priceLabel(price: DefaultPriceValue): string {
   if (price.unit === 'USD/s') return price.key
-  const stripped = price.key.replace(/^(?:long_)?(?:fast_|flex_)?/, '')
+  const stripped = stripTokenPriceKeyPrefix(price.key)
   return t(`admin.pricing.defaults.keys.${stripped}`, stripped)
+}
+
+// priceSourceLabel resolves the translated catalog source badge for a price row.
+// Video USD/s rows look up their raw resolution key, while token rows check
+// tier-specific or multiplier provenance keys before falling back to the base
+// bucket key in selected.price_sources.
+function priceSourceLabel(price: DefaultPriceValue): string {
+  const sources = selected.value?.price_sources
+  if (!sources) return ''
+  let source: string | undefined
+  if (price.unit === 'USD/s') {
+    source = sources[price.key]
+  } else {
+    const stripped = stripTokenPriceKeyPrefix(price.key)
+    const isFast = /^(?:long_)?fast_/.test(price.key)
+    const isUltrafast = /^(?:long_)?ultrafast_/.test(price.key)
+    if (isFast) {
+      source = sources[`priority_${stripped}`] ?? sources.fast_multiplier ?? sources[stripped]
+    } else if (isUltrafast) {
+      source = sources.ultrafast_multiplier ?? sources[stripped]
+    } else if (stripped === 'max_reasoning') {
+      source = sources.max_reasoning_effort_multiplier ?? sources[stripped]
+    } else {
+      source = sources[stripped]
+    }
+  }
+  return source ? t(`admin.modelAttributes.sources.${source}`, source) : ''
 }
 
 // PricingContext identifies standard, long-context, or indexed catalog token intervals.
 type PricingContext = 'standard' | 'long_context' | number
-// PricingTier identifies the standard, Fast, or Flex price modifier.
-type PricingTier = 'standard' | 'fast' | 'flex'
+// PricingTier identifies the standard, Fast, or Ultrafast price modifier.
+type PricingTier = 'standard' | 'fast' | 'ultrafast'
 // selectedContext and selectedTier retain independent detail selections, which active values
 // constrain to dimensions supported by the current row.
 const selectedContext = ref<PricingContext>('standard')
@@ -346,7 +373,7 @@ const selectedTier = ref<PricingTier>('standard')
 function comboPrefix(context: PricingContext, tier: PricingTier): string {
   return (
     (context === 'long_context' ? 'long_' : '') +
-    (tier === 'fast' ? 'fast_' : tier === 'flex' ? 'flex_' : '')
+    (tier === 'fast' ? 'fast_' : tier === 'ultrafast' ? 'ultrafast_' : '')
   )
 }
 // comboOf extracts context and service tier from an encoded token price key. Long-context
@@ -360,8 +387,8 @@ function comboOf(key: string): {
   const rest = context === 'long_context' ? key.slice('long_'.length) : key
   const tier: PricingTier = rest.startsWith('fast_')
     ? 'fast'
-    : rest.startsWith('flex_')
-      ? 'flex'
+    : rest.startsWith('ultrafast_')
+      ? 'ultrafast'
       : 'standard'
   return { context, tier }
 }
@@ -382,7 +409,7 @@ const availableContexts = computed<PricingContext[]>(() => {
 const availableTiers = computed<PricingTier[]>(() => {
   if (!selected.value || selected.value.billing_mode === 'video') return ['standard']
   const present = new Set(selected.value.prices.map((price) => comboOf(price.key).tier))
-  return (['standard', 'fast', 'flex'] as PricingTier[]).filter(
+  return (['standard', 'fast', 'ultrafast'] as PricingTier[]).filter(
     (tier) => tier === 'standard' || present.has(tier),
   )
 })
@@ -424,7 +451,7 @@ const activePrices = computed(() => {
     if (!price.key.startsWith(prefix)) return false
     // A longer modifier prefix belongs to another context or tier, so exclude it after
     // stripping the selected prefix from the key.
-    return !/^(?:long_|fast_|flex_)/.test(price.key.slice(prefix.length))
+    return !/^(?:long_|fast_|ultrafast_)/.test(price.key.slice(prefix.length))
   })
 })
 // A new detail target resets both selectors before active dimensions are derived, preventing

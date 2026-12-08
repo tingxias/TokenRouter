@@ -5,7 +5,7 @@
 ## 章节导航
 
 - [通用升级与回退规则](#通用升级与回退规则)：所有跨版本升级的共同步骤与停机边界。
-- [未发布与近期升级](#未发布与近期升级)：当前待发布变更及迁移 292 到 330 的详细步骤。
+- [未发布与近期升级](#未发布与近期升级)：当前待发布变更及迁移 292 到 335 的详细步骤。
 - [关键破坏性历史升级](#关键破坏性历史升级)：迁移 282 到 291 中涉及停机或结构大改的专题。
 - [更早历史迁移速查表](#更早历史迁移速查表)：迁移 234 到 281 的快速索引与已取代状态。
 
@@ -18,8 +18,32 @@
 
 ## 未发布与近期升级
 
-### 迁移 330：DeepSeek 独立 OCR / TTS / ASR 端点与计费配置
+### 迁移 335：分组模型广场运行指标
 
+- `335_usage_group_model_metrics_hourly.sql` 创建分组模型运行指标小时表，并为汇总状态添加历史回填游标。保留窗口内的历史小时会在现有小时级分析回填完成后由后台任务逐步生成，不清空 `usage_analytics_hourly`。
+- 模型广场运行指标按分组选择启用，包含首字节时间、每秒 token 数、缓存命中率和平均请求时长。新指标默认关闭，启用后从小时表与有限范围的原始请求记录读取。
+- 若需撤销表结构或回填结果，按通用规则停止新版本并恢复升级前数据库备份。
+
+### 迁移 334：分组 Anthropic Fast Mode 与 1M Context 策略
+
+- `334_group_anthropic_policy_remove_global_tier_policies.sql` 为分组增加 `anthropic_fast_policy`（默认 `filter`）与 `anthropic_context_1m_policy`（默认 `pass`），并删除全局 `openai_fast_policy_settings` 和 `beta_policy_settings` 记录。管理端在分组请求策略中配置 Anthropic Fast Mode 和 1M Context。
+- 原有全局策略不会自动转换到各分组。升级后需按需检查每个分组的请求策略。若需恢复已删除的全局策略记录，恢复升级前数据库备份。
+
+### 迁移 333：Ultrafast 倍率取代 Flex 档位
+
+- `333_pricing_ultrafast_replace_flex.sql` 删除 `pricing_config_model_pricing.flex_multiplier` 并新增正数可空列 `ultrafast_multiplier`。价格配置和模型广场以 Ultrafast 取代 Flex。OpenAI 网关拒绝客户端提交 `service_tier: "flex"`，历史用量记录保留原始档位文本。
+- 迁移删除的是旧价卡倍率列。需要回退数据库结构时，恢复升级前备份。
+
+### 迁移 332：分组 OpenAI 加速档位白名单与禁用动作
+
+- `332_group_openai_fast_tiers.sql` 为分组新增 `openai_fast_allowed_tiers` 和 `openai_fast_disallowed_action`。默认仅开放 `priority`，原有 `force_ultrafast` 分组在首次创建允许列表时补充 `ultrafast`。
+- 新增列自动带默认值。若需撤销结构变更，恢复升级前数据库备份。
+
+### 迁移 331：错误透传规则跳过 SLA
+
+- `331_add_skip_sla_to_error_passthrough.sql` 为错误透传规则新增默认关闭的 `skip_sla`。规则命中时，错误仍会记录，但从 SLA 和错误率统计中排除。具体边界见[运维监控与告警](ops_monitoring_and_alerting.md#告警评估)。
+
+### 迁移 330：DeepSeek 独立 OCR / TTS / ASR 端点与计费配置
 - `330_deepseek_ocr_tts_asr_support.sql` 为 `pricing_configs` 新增 OCR、TTS、ASR 三项可空单价，并为已启用 DeepSeek Search 或 Fetch 的活跃 API Key 提供商补充对应协议。已有分组的 `allowed_protocols` 保持原值，管理员可按需放行 `POST /v1/tools/ocr`、`POST /v1/tools/tts` 或 `POST /v1/tools/asr`。
 - 撤销表结构或协议回填时，按通用规则恢复升级前的数据库备份。
 

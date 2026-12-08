@@ -51,8 +51,8 @@ RequestLogger
 | `/api/event_logging/batch` | 无 | 兼容 Claude Code 遥测的空接收端，固定返回成功 |
 | `/api/v1/auth/*` | 大多公开；账户管理子流程按路由要求 JWT 或短期状态 | `identity`：注册、登录、刷新、找回密码、OAuth、Passkey 登录和身份补全 |
 | `/api/v1/user/*`、`/keys`、`/team`、`/groups`、`/subscriptions`、`/redeem` 等 | 用户 JWT | `identity`、`team`、`apikey`、`billing`、`usage`：用户面板资源、团队、Key、用量和权益 |
-| `/api/v1/marketplace/models`、`/api/v1/marketplace/stats` | 无 | `routing`：公开模型分组和首页汇总 |
-| `/api/v1/marketplace/models/available` | 用户 JWT | `routing`：当前用户可用的公开分组（排除 `DisabledPublicGroups`）与获授权的专属分组，返回私有、不缓存响应 |
+| `/api/v1/marketplace/models`、`/api/v1/marketplace/stats`、`/api/v1/marketplace/groups/:group_id/models/metrics` | 无（运行指标附公开 IP 限流） | `routing`：公开模型分组、首页汇总与按需模型运行指标 |
+| `/api/v1/marketplace/models/available`、`/api/v1/marketplace/available/groups/:group_id/models/metrics` | 用户 JWT | `routing`：当前用户可用的公开分组（排除 `DisabledPublicGroups`）与获授权的专属分组目录及按需运行指标，返回私有、不缓存响应 |
 | `/api/v1/admin/plugins*`、`/api/v1/admin/plugin-catalog*`、`/api/v1/admin/plugin-indexes*` | 管理员（执行代码与来源变更另需 step-up） | `plugin`：安装、更新回滚、市场与索引来源，见[安装管理](plugin_contracts.md#administration) |
 | `/api/v1/plugins/*` | UI 描述需用户 JWT；静态资源公开；API 按 manifest 决定 | `plugin`：插件页面描述、版本化静态资源和非流式 HTTP 代理，见[插件契约](plugin_contracts.md#http_contributions) |
 | `/api/v1/admin/*` | 管理员 JWT 或受限管理密钥（部分操作另需 step-up） | 各领域管理入口：用户、分组、提供商、价格配置、设置、运维、备份、支付和安全管理 |
@@ -195,6 +195,7 @@ RequestLogger
   - 结果与事件：测试结果不作为能力探测状态返回或保存，但认证错误、限流和额度观测照常记录。图片走 `image` 事件，TTS 音频走 `audio` 事件，文字与工具摘要走 `content` 事件，平台无对应图片端点时返回流式错误事件。
 - 高级调度评分诊断（仅管理员，不占并发槽、不写粘性，不返回凭据、代理认证、session hash 和上游响应）：
   - `GET /api/v1/admin/providers/:id/advanced-scheduler-score`：返回所属高级分组摘要；带 `group_id` 返回完整候选池、硬过滤结果、有效配置、指标原值/归一化值/贡献、Top-K 权重、活动池概率与平台策略提示。
+  - 候选逐项明细：`candidate_pool.candidates[]` 带 `base_score`、`sticky_bonus`、`health_multiplier` 和 7 项 `factors`（原值、归一化值、权重、贡献、中性标记）。`factors[].weighted_contribution` 未乘健康乘子，满足 `Σ贡献 × health_multiplier = base_score`、`base_score + sticky_bonus = final_score`。`candidate_pool.excluded_providers[]` 逐个列出被排除的提供商及原因，按原因分组的数量与 `exclusion_reasons` 一致。
   - 诊断权重口径：开启订阅优先且有合格订阅提供商时，普通提供商标记延后且不参与概率。开启粘性加权时 previous-response 和 session 仅影响 Top-K 权重，关闭时有效硬粘性显示概率 1。
   - `POST /api/v1/admin/providers/:id/advanced-scheduler-score/preview`：接受 `group_id` 及可选 `requested_model`、`sticky_provider_id`、`previous_response_provider_id` 做无状态模拟，拒绝其他字段。不支持 previous-response 的提供商返回 `ignored`；分组摘要无平台字段，未关联目标分组标记 `group_mismatch`。
   - 硬过滤范围：复用仅凭请求信息可判断的硬过滤；endpoint、transport、compact、media 等依赖请求上下文的能力标记 `not_evaluated`。
@@ -411,6 +412,9 @@ POST /api/v1/creative/runs/{id}/outputs/{index}/ack
 | Key 的 `fallback_to_default_group_when_unavailable`（含 `false` 和 `null`） | `400` | `fallback_when_group_unavailable` |
 | 分组的 `platform`、`is_default` | `400` | `allowed_protocols` 等协议字段 |
 | `messages_dispatch_model_config` | `400` | `routing_policy.model_mapping` |
+| `GET`、`PUT /api/v1/admin/settings/beta-policy` | `404` | 分组 `anthropic_fast_policy` 与 `anthropic_context_1m_policy` |
+| 综合设置 `openai_fast_policy_settings` | 忽略（不保存、不返回） | 分组 `openai_fast_policy`、`openai_fast_allowed_tiers` 与 `openai_fast_disallowed_action` |
+| 价格配置 `flex_multiplier` | `400` | `ultrafast_multiplier` |
 | 综合设置 `grok_cross_client_model_map_enabled` | `400` | 分组或提供商手动配置的模型映射 |
 
 <a id="product_name_compatibility"></a>

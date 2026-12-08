@@ -63,11 +63,11 @@ export interface PricingFormEntry {
   // fast_mode_multiplier stores the legacy Fast override, including zero. A configured current
   // Fast multiplier takes precedence during hydration and clears this legacy field.
   fast_mode_multiplier: number | string | null
-  // fast_multiplier, flex_multiplier, and max_reasoning_effort_multiplier are optional token
+  // fast_multiplier, ultrafast_multiplier, and max_reasoning_effort_multiplier are optional token
   // factors. Validation requires configured values to be positive; empty inputs keep the
   // inherited factor available.
   fast_multiplier?: number | string | null // Fast service-tier factor
-  flex_multiplier?: number | string | null // Flex service-tier factor
+  ultrafast_multiplier?: number | string | null // Ultrafast service-tier factor
   max_reasoning_effort_multiplier?: number | string | null // maximum reasoning price factor
   input_price: number | string | null // USD per million input tokens
   output_price: number | string | null // USD per million output tokens
@@ -706,6 +706,8 @@ export function getPlatformTagClass(platform: string): string {
       return 'bg-indigo-100 text-indigo-700 dark:bg-indigo-900/30 dark:text-indigo-400'
     case 'deepseek':
       return 'bg-teal-100 text-teal-700 dark:bg-teal-900/30 dark:text-teal-400'
+    case 'minimax':
+      return 'bg-rose-100 text-rose-700 dark:bg-rose-900/30 dark:text-rose-400'
     default:
       return 'bg-gray-200/80 text-gray-800 dark:bg-dark-700 dark:text-dark-100'
   }

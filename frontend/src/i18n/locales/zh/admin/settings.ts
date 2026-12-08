@@ -598,16 +598,18 @@ export default {
       description: '控制 API Key 的调度行为',
       providerSchedulingThresholdsTitle: '平台提供商自动停调阈值',
       providerSchedulingThresholdsDescription:
-        '提供商当前原生用量窗口（OpenAI Codex/Anthropic 会话，或 Grok 请求/Token 利用率）达到该百分比时，将临时移出调度，直到窗口重置。填 100 表示禁用。',
+        '提供商当前原生用量窗口（OpenAI Codex、Anthropic 会话、Grok 请求或 Token 利用率，以及 Kimi、智谱、MiniMax 的套餐窗口）达到该百分比时，将临时移出调度，直到窗口重置。填 100 表示禁用。',
       providerSchedulingThresholdsGlobalHint:
         '这是平台全部提供商的系统默认值，可在提供商编辑页为单个提供商覆盖。',
       providerSchedulingThresholdsDisabledHint:
         '100 表示禁用平台自动停调；1-99 表示达到对应利用率后暂停调度。',
-      providerSchedulingThresholdsRangeHint:
-        '整数 1-100（百分比），仅适用于 OpenAI、Anthropic 和 Grok。',
+      providerSchedulingThresholdsRangeHint: '整数 1-100（百分比），适用于上方列出的平台。',
       advancedTitle: '通用高级调度器',
       advancedDescription:
         '高级调度器按分组启用，使用通用候选评分、Top-K 加权和运行时错误率与首 token 延迟反馈。未启用高级调度器的分组继续使用基础调度器。',
+      priorityModeTitle: '优先级策略',
+      priorityModeHint:
+        '决定不同数值优先级的提供商如何分流。主备梯队溢出先使用数值最小的健康梯队，该梯队并发已满、负载达到 85% 或降级时才启用下一梯队，仅在优先级权重大于 0 时生效；线性权重混排让所有优先级一起参与加权抽样。未单独设置的分组使用此默认值。',
       stickyWeightedTitle: '粘性加权',
       stickyWeightedDescription:
         '开启后，上一响应和会话粘性作为评分信号参与选择；关闭时保留既有粘性优先行为。',
@@ -619,12 +621,20 @@ export default {
         '绑定提供商的错误率或首 token 延迟超过阈值时，本次请求允许切换到其它提供商，并保留原粘性绑定。',
       stickyEscapeEnabled: '启用强制粘性切换',
       stickyEscapeTTFT: 'TTFT 切换阈值（毫秒）',
+      stickyEscapeTTFTHint:
+        '粘性绑定的提供商近期平滑首 token 延迟超过此毫秒数时，本次请求可改选其它提供商。长时间没有更新的延迟样本不参与判断。留空使用配置或默认值。',
       stickyEscapeErrorRate: '错误率切换阈值（0-1）',
+      stickyEscapeErrorRateHint:
+        '粘性绑定的提供商近期错误率（空闲后逐渐衰减）高于此值时切换，填 0 表示出现任何错误都会切换。阈值大于 0 且不超过 0.5 时，连续 2 次失败也会触发切换。留空使用配置或默认值。',
       ewmaTitle: 'EWMA 反馈因子',
       ewmaDescription:
         '控制运行时错误率和首 token 延迟反馈对最新样本的敏感度；值越大越重视最新观测。',
       ewmaErrorRateAlpha: '错误率 EWMA 因子',
+      ewmaErrorRateAlphaHint:
+        '每次请求结果按此比例计入错误率：新值 = 因子 × 本次结果（失败记 1，成功记 0）+ (1 - 因子) × 旧值。取值大于 0 且不超过 1，越大越快反映最近的失败，越小曲线越平稳。留空使用配置或默认值。',
       ewmaTTFTAlpha: 'TTFT EWMA 因子',
+      ewmaTTFTAlphaHint:
+        '每个首 token 延迟样本按此比例计入平滑延迟，算法与错误率因子相同。取值大于 0 且不超过 1，越大越快跟上延迟变化。留空使用配置或默认值。',
       weightsTitle: '高级调度权重',
       weightsDescription:
         '留空时使用配置或内置默认值；非空设置优先。权重对所有启用高级调度器的分组生效。',
@@ -1368,90 +1378,6 @@ export default {
       addPattern: '添加关键词',
       saveFailed: '保存整流器设置失败',
     },
-    betaPolicy: {
-      title: 'Beta 策略',
-      description: '配置转发 Anthropic API 请求时如何处理 Beta 特性。仅适用于 /v1/messages 接口。',
-      action: '处理方式',
-      actionPass: '透传（不处理）',
-      actionFilter: '过滤（移除）',
-      actionBlock: '拦截（拒绝请求）',
-      scope: '生效范围',
-      scopeAll: '全部提供商',
-      scopeOAuth: '仅 OAuth 提供商',
-      scopeAPIKey: '仅 API Key 提供商',
-      scopeBedrock: '仅 Bedrock 提供商',
-      errorMessage: '错误消息',
-      errorMessagePlaceholder: '拦截时返回的自定义错误消息',
-      errorMessageHint: '留空则使用默认错误消息',
-      saveFailed: '保存 Beta 策略设置失败',
-      modelWhitelist: '模型白名单',
-      modelWhitelistHint: '留空则对所有模型生效。支持精确匹配和通配符前缀（如 claude-opus-*）',
-      modelPatternPlaceholder: '例如: claude-opus-* 或 claude-opus-4-6',
-      addModelPattern: '添加模型规则',
-      removePattern: '移除',
-      fallbackAction: '未匹配模型处理方式',
-      fallbackActionHint: '当请求模型不在白名单中时的处理方式',
-      fallbackErrorMessagePlaceholder: '未匹配模型被拦截时返回的自定义错误消息',
-      quickPresets: '快捷预设',
-      presetOpusOnly: '仅 Opus 允许 1M',
-      presetOpusOnlyDesc: 'Opus 透传，其他模型过滤',
-      commonPatterns: '常用模式',
-    },
-    openaiFastPolicy: {
-      title: 'OpenAI Fast/Flex 策略',
-      description:
-        '基于请求体 service_tier 字段拦截/过滤/透传 OpenAI fast(priority)、ultrafast 与 flex 请求；仅作用于 OpenAI 网关。',
-      empty: '尚未配置任何规则。点击下方按钮新增。',
-      ruleHeader: '规则 #{index}',
-      removeRule: '删除规则',
-      addRule: '新增规则',
-      saveHint: '保存时随系统设置一起提交（点击页面底部「保存」按钮）。',
-      serviceTier: 'service_tier 匹配',
-      tierAll: '全部 tier 值',
-      tierPriority: 'priority（fast）',
-      tierUltrafast: 'ultrafast',
-      tierFlex: 'flex',
-      action: '处理方式',
-      actionPass: '透传（保留 service_tier）',
-      actionFilter: '过滤（移除 service_tier）',
-      actionForcePriority: '强制设置 priority（fast）',
-      actionForceUltrafast: '强制设置 Ultra Fast（ultrafast）',
-      actionBlock: '拦截（拒绝请求）',
-      scope: '生效范围',
-      scopeAll: '全部提供商',
-      scopeOAuth: '仅 OAuth 提供商',
-      scopeAPIKey: '仅 API Key 提供商',
-      scopeBedrock: '仅 Bedrock 提供商',
-      userIds: '指定用户',
-      userIdsHint:
-        '输入任意邮箱关键词进行模糊搜索。留空表示对全部 TokenRouter 用户生效；选中用户的 API Key 请求优先匹配用户规则。',
-      userSearchPlaceholder: '输入用户邮箱搜索',
-      userSearchEmpty: '未找到匹配用户',
-      userDeleted: '（已删除）',
-      userIdFallback: '用户 #{id}',
-      removeUser: '移除用户',
-      errorMessage: '错误消息',
-      errorMessagePlaceholder: '拦截时返回的自定义错误消息',
-      errorMessageHint: '留空则使用默认错误消息。',
-      modelWhitelist: '目标模型',
-      modelWhitelistHint:
-        '列表内模型使用“处理方式”，列表外模型使用“其他模型处理方式”。留空时“处理方式”应用于全部模型。支持精确匹配与前缀通配符（如 gpt-5.6*）。',
-      modelPatternPlaceholder: '例如: gpt-5.6-sol 或 gpt-5.6*',
-      addModelPattern: '添加目标模型',
-      fallbackAction: '其他模型处理方式',
-      fallbackActionHint: '仅应用于目标列表之外的模型。',
-      fallbackErrorMessagePlaceholder: '其他模型被拦截时返回的自定义错误消息',
-      summaryTargetModels: '目标模型',
-      summaryAllModels: '全部模型',
-      summaryOtherModels: '其他模型',
-      summaryAction: {
-        pass: '透传',
-        filter: '过滤',
-        block: '拦截',
-        force_priority: '强制 priority',
-        force_ultrafast: '强制 Ultra Fast',
-      },
-    },
     emailOAuth: {
       title: '邮箱快捷登录',
       description:
@@ -1673,6 +1599,7 @@ export default {
     code: '状态码',
     body: '消息体',
     skipMonitoring: '跳过监控',
+    skipSLA: '仅跳过 SLA',
 
     // Columns
     columns: {
@@ -1719,6 +1646,9 @@ export default {
       customMessagePlaceholder: '返回给客户端的错误信息...',
       skipMonitoring: '跳过运维监控记录',
       skipMonitoringHint: '开启后，匹配此规则的错误不会被记录到运维监控中',
+      skipSLA: '仅跳过 SLA 计数',
+      skipSLAHint:
+        '开启后，匹配此规则的错误仍会记录到运维监控中便于排查，但不计入 SLA 和错误率统计',
       enabled: '启用此规则',
     },
 

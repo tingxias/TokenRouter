@@ -216,6 +216,16 @@ type APIKeyAuthGroupSnapshot struct {
 	// Ordinary Key snapshot construction applies the bound policy normalizer;
 	// composite binding snapshots retain the supplied raw group value.
 	OpenAIFastPolicy string `json:"openai_fast_policy"` // configured group acceleration choice
+	// OpenAIFastAllowedTiers is serialized even when empty because a non-nil
+	// empty list disallows both accelerated tiers, while nil uses policy defaults.
+	// OpenAIFastDisallowedAction selects block, downgrade, or filter for
+	// disallowed accelerated tiers.
+	OpenAIFastAllowedTiers     []string `json:"openai_fast_allowed_tiers"`               // copied permitted accelerated tier set
+	OpenAIFastDisallowedAction string   `json:"openai_fast_disallowed_action,omitempty"` // disallowed accelerated tier action
+	// AnthropicFastPolicy and AnthropicContext1MPolicy carry the group's
+	// Anthropic Fast Mode and 1M Context policies into request admission.
+	AnthropicFastPolicy      string `json:"anthropic_fast_policy,omitempty"`       // configured Anthropic Fast Mode policy
+	AnthropicContext1MPolicy string `json:"anthropic_context_1m_policy,omitempty"` // configured Anthropic 1M Context policy
 	// configured default mapped model.
 	DefaultMappedModel string `json:"default_mapped_model,omitempty"`
 	// copied model-list display configuration.

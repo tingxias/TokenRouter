@@ -27,7 +27,6 @@ import (
 
 	"github.com/TokenFlux/TokenRouter/internal/apikey"
 	"github.com/TokenFlux/TokenRouter/internal/billing"
-	"github.com/TokenFlux/TokenRouter/internal/gateway"
 	forwardcore "github.com/TokenFlux/TokenRouter/internal/gateway/forward"
 	gatewayhttp "github.com/TokenFlux/TokenRouter/internal/gateway/httpapi"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/media"
@@ -35,8 +34,6 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/gateway/promptpolicy"
 	gatewayadapter "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/session/testkit"
-	gatewaytestkit "github.com/TokenFlux/TokenRouter/internal/gateway/testkit"
-	"github.com/TokenFlux/TokenRouter/internal/gateway/tierpolicy"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/ws"
 	"github.com/TokenFlux/TokenRouter/internal/infra/httpclient/tlsfingerprint"
 	protocolopenai "github.com/TokenFlux/TokenRouter/internal/protocol/openai"
@@ -47,7 +44,6 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/scheduler"
 	settingscore "github.com/TokenFlux/TokenRouter/internal/settings"
 	upstreamcore "github.com/TokenFlux/TokenRouter/internal/upstream"
-	claude "github.com/TokenFlux/TokenRouter/internal/upstream/anthropic"
 	"github.com/TokenFlux/TokenRouter/internal/upstream/openai"
 	openaiws "github.com/TokenFlux/TokenRouter/internal/upstream/openai/ws"
 )
@@ -453,12 +449,7 @@ func TestWSResponseCreate_IngressFiltersServiceTierBeforeUpstream(t *testing.T) 
 	pool := newOpenAIWSConnPool(options)
 	pool.SetClientDialerForTest(captureDialer)
 
-	repo := &gatewaytestkit.FastPolicySettingsRepo{Values: map[string]string{}}
-	filterPolicyJSON, err := json.Marshal(openAIFastFilterPriorityPolicy())
-	require.NoError(t, err)
-	repo.Values[gateway.SettingKeyOpenAIFastPolicySettings] = string(filterPolicyJSON)
-
-	svc := newWSFixture(wsFixtureInputs{options: options, transport: &auxiliaryHTTPRecorder{}, cache: &testkit.StickyCache{}, corrector: openai.NewCodexToolCorrector(), pool: pool, readers: newExecutionReadersFixture(repo, options)})
+	svc := newWSFixture(wsFixtureInputs{options: options, transport: &auxiliaryHTTPRecorder{}, cache: &testkit.StickyCache{}, corrector: openai.NewCodexToolCorrector(), pool: pool, readers: newExecutionReadersFixture(nil, options)})
 
 	provider := &gatewayadapter.ExecutionProvider{
 		Record: providercore.Record{
@@ -496,6 +487,15 @@ func TestWSResponseCreate_IngressFiltersServiceTierBeforeUpstream(t *testing.T) 
 		req.Header = req.Header.Clone()
 		req.Header.Set("User-Agent", "unit-test-agent/1.0")
 		ginCtx.Request = req
+		ginCtx.Set("api_key", &apikey.APIKey{
+			Group: &routing.Group{
+				ID:               901,
+				Status:           billing.StatusActive,
+				Hydrated:         true,
+				AllowedProtocols: []capability.ProtocolID{capability.ProtocolResponsesWebSocket},
+				OpenAIFastPolicy: routing.GroupOpenAIFastPolicyForceOff,
+			},
+		})
 
 		readCtx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 		_, firstMessage, readErr := conn.Read(readCtx)
@@ -566,22 +566,7 @@ func TestWSResponseCreate_IngressBlockSendsErrorEventAndSkipsUpstream(t *testing
 	pool := newOpenAIWSConnPool(options)
 	pool.SetClientDialerForTest(captureDialer)
 
-	blockSettings := &tierpolicy.OpenAIFastPolicySettings{
-		Rules: []tierpolicy.OpenAIFastPolicyRule{{
-			ServiceTier:    tierpolicy.OpenAIFastTierPriority,
-			Action:         claude.BetaPolicyActionBlock,
-			Scope:          claude.BetaPolicyScopeAll,
-			ErrorMessage:   "ws priority blocked for testing",
-			ModelWhitelist: []string{"gpt-5.5"},
-			FallbackAction: claude.BetaPolicyActionPass,
-		}},
-	}
-	repo := &gatewaytestkit.FastPolicySettingsRepo{Values: map[string]string{}}
-	raw, err := json.Marshal(blockSettings)
-	require.NoError(t, err)
-	repo.Values[gateway.SettingKeyOpenAIFastPolicySettings] = string(raw)
-
-	svc := newWSFixture(wsFixtureInputs{options: options, transport: &auxiliaryHTTPRecorder{}, cache: &testkit.StickyCache{}, corrector: openai.NewCodexToolCorrector(), pool: pool, readers: newExecutionReadersFixture(repo, options)})
+	svc := newWSFixture(wsFixtureInputs{options: options, transport: &auxiliaryHTTPRecorder{}, cache: &testkit.StickyCache{}, corrector: openai.NewCodexToolCorrector(), pool: pool, readers: newExecutionReadersFixture(nil, options)})
 
 	provider := &gatewayadapter.ExecutionProvider{
 		Record: providercore.Record{
@@ -619,6 +604,17 @@ func TestWSResponseCreate_IngressBlockSendsErrorEventAndSkipsUpstream(t *testing
 		req.Header = req.Header.Clone()
 		req.Header.Set("User-Agent", "unit-test-agent/1.0")
 		ginCtx.Request = req
+		ginCtx.Set("api_key", &apikey.APIKey{
+			Group: &routing.Group{
+				ID:                         902,
+				Status:                     billing.StatusActive,
+				Hydrated:                   true,
+				AllowedProtocols:           []capability.ProtocolID{capability.ProtocolResponsesWebSocket},
+				OpenAIFastPolicy:           routing.GroupOpenAIFastPolicyFollowRequest,
+				OpenAIFastAllowedTiers:     []string{},
+				OpenAIFastDisallowedAction: routing.GroupOpenAIFastDisallowedActionBlock,
+			},
+		})
 
 		readCtx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 		_, firstMessage, readErr := conn.Read(readCtx)
@@ -659,7 +655,7 @@ func TestWSResponseCreate_IngressBlockSendsErrorEventAndSkipsUpstream(t *testing
 	// Clients need both a policy code and an event ID for correlation.
 	require.Equal(t, "policy_violation", gjson.GetBytes(event, "error.code").String())
 	require.NotEmpty(t, gjson.GetBytes(event, "event_id").String(), "event_id must be present so clients can correlate")
-	require.Contains(t, gjson.GetBytes(event, "error.message").String(), "ws priority blocked for testing")
+	require.Contains(t, gjson.GetBytes(event, "error.message").String(), "openai service_tier=priority is not allowed for this group")
 
 	// The next read must observe the policy close after the error event.
 	readCtx2, cancelRead2 := context.WithTimeout(context.Background(), 3*time.Second)
@@ -916,7 +912,7 @@ func TestOpenAIGatewayService_ProxyResponsesWebSocketFromClient_KeepLeaseAcrossT
 				return "", fmt.Errorf("unexpected requested model: %s", requestedModel)
 			}
 		},
-		AfterTurn: func(capture ws.OpenAITurnCapture) {
+		AfterTurn: func(capture ws.TurnCapture) {
 			result := capture.Result
 			turnErr := capture.Err
 			if turnErr == nil && result != nil {
@@ -1949,7 +1945,7 @@ func TestOpenAIGatewayService_ProxyResponsesWebSocketFromClient_PassthroughModeR
 			beforeTurnCalls <- turn
 			return nil
 		},
-		AfterTurn: func(capture ws.OpenAITurnCapture) {
+		AfterTurn: func(capture ws.TurnCapture) {
 			result := capture.Result
 			turnErr := capture.Err
 			if turnErr == nil && result != nil {
@@ -2154,7 +2150,7 @@ func TestOpenAIGatewayService_ProxyResponsesWebSocketFromClient_HTTPBridgeModeRe
 			}
 			return "channel-bridge-model", nil
 		},
-		AfterTurn: func(capture ws.OpenAITurnCapture) {
+		AfterTurn: func(capture ws.TurnCapture) {
 			if capture.Err == nil && capture.Result != nil {
 				resultCh <- capture.Result
 			}
@@ -4545,7 +4541,7 @@ func TestOpenAIGatewayService_ProxyResponsesWebSocketFromClient_WriteFailBeforeD
 			hooksMu.Unlock()
 			return nil
 		},
-		AfterTurn: func(capture ws.OpenAITurnCapture) {
+		AfterTurn: func(capture ws.TurnCapture) {
 			hooksMu.Lock()
 			afterTurnCalls[capture.Turn]++
 			afterTurnRequestBodies[capture.Turn] = append([]byte(nil), capture.RequestBody...)
@@ -5417,7 +5413,7 @@ func TestOpenAIGatewayService_ProxyResponsesWebSocketFromClient_ClientDisconnect
 	serverErrCh := make(chan error, 1)
 	resultCh := make(chan *forwardcore.OpenAIResult, 1)
 	hooks := &ws.OpenAIIngressHooks{
-		AfterTurn: func(capture ws.OpenAITurnCapture) {
+		AfterTurn: func(capture ws.TurnCapture) {
 			result := capture.Result
 			turnErr := capture.Err
 			if turnErr == nil && result != nil {
@@ -5466,7 +5462,7 @@ func TestOpenAIGatewayService_ProxyResponsesWebSocketFromClient_ClientDisconnect
 	require.NoError(t, err)
 
 	writeCtx, cancelWrite := context.WithTimeout(context.Background(), 3*time.Second)
-	err = clientConn.Write(writeCtx, websocket.MessageText, []byte(`{"type":"response.create","model":"custom-original-model","stream":false,"service_tier":"flex"}`))
+	err = clientConn.Write(writeCtx, websocket.MessageText, []byte(`{"type":"response.create","model":"custom-original-model","stream":false,"service_tier":"priority"}`))
 	cancelWrite()
 	require.NoError(t, err)
 	// Close after sending the accepted request while the first scripted event is
@@ -5486,7 +5482,7 @@ func TestOpenAIGatewayService_ProxyResponsesWebSocketFromClient_ClientDisconnect
 		require.Equal(t, 2, result.Usage.InputTokens)
 		require.Equal(t, 1, result.Usage.OutputTokens)
 		require.NotNil(t, result.ServiceTier)
-		require.Equal(t, "flex", *result.ServiceTier)
+		require.Equal(t, "priority", *result.ServiceTier)
 	case <-time.After(2 * time.Second):
 		t.Fatal("未收到断连后的 turn 结果回调")
 	}
@@ -7349,7 +7345,7 @@ func TestProxyResponsesWebSocketFromClient_MarksCyberPolicyBeforeEarlyReturn(t *
 				recorder := httptest.NewRecorder()
 				ginCtx, _ := gin.CreateTestContext(recorder)
 				ginCtx.Request = r.Clone(r.Context())
-				hooks := &ws.OpenAIIngressHooks{AfterTurn: func(_ ws.OpenAITurnCapture) {
+				hooks := &ws.OpenAIIngressHooks{AfterTurn: func(_ ws.TurnCapture) {
 					markCh <- gatewayhttp.GetOpsCyberPolicy(ginCtx)
 				}}
 				serverErrCh <- svc.ProxyResponsesWebSocketFromClient(r.Context(), ginCtx, conn, provider, "sk-test", firstMessage, hooks)
@@ -8105,7 +8101,7 @@ func TestPassthroughLifecycle_CyberTerminalEventsMarkBeforeAfterTurn(t *testing.
 				newPassthroughLifecycleService(passthroughLifecycleConfig(), upstream),
 				passthroughLifecycleProvider(),
 				func(c *gin.Context) *ws.OpenAIIngressHooks {
-					return &ws.OpenAIIngressHooks{AfterTurn: func(_ ws.OpenAITurnCapture) {
+					return &ws.OpenAIIngressHooks{AfterTurn: func(_ ws.TurnCapture) {
 						afterTurnCalls.Add(1)
 						if mark := gatewayhttp.GetOpsCyberPolicy(c); mark != nil {
 							// Use a nonblocking mark send so an extra callback cannot stall terminal
@@ -8173,7 +8169,7 @@ func TestPassthroughLifecycle_NonCyberFailureKeepsProviderSideEffects(t *testing
 		svc,
 		provider,
 		func(c *gin.Context) *ws.OpenAIIngressHooks {
-			return &ws.OpenAIIngressHooks{AfterTurn: func(_ ws.OpenAITurnCapture) {
+			return &ws.OpenAIIngressHooks{AfterTurn: func(_ ws.TurnCapture) {
 				markSeen <- gatewayhttp.GetOpsCyberPolicy(c)
 			}}
 		},

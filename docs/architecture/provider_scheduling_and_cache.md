@@ -48,7 +48,7 @@
 
 参数约束和边界规则：
 
-- 场景预设与优先级模式：`groups.advanced_scheduler_overrides` 支持可选 `preset`（`coding_agent_sticky`、`low_latency_lb`、`primary_standby`、`custom`）和 `priority_mode`（默认 `tiered_spillover`，可选 `weighted`）。
+- 场景预设与优先级模式：`groups.advanced_scheduler_overrides` 支持可选 `preset`（`coding_agent_sticky`、`low_latency_lb`、`primary_standby`、`custom`）和 `priority_mode`（`tiered_spillover` 或 `weighted`）。分组未覆盖时继承网关运行时设置 `advanced_scheduler_priority_mode`，两层都未设置时为 `tiered_spillover`；`scheduling.advanced` 不提供该项。
 - EWMA 与逃逸配置：错误率和 TTFT 两个 EWMA alpha 范围均为 `0 < alpha <= 1`。sticky escape 的开关、TTFT 阈值和错误率阈值按三层优先级合并。启用逃逸且错误率阈值在 `(0, 0.5]` 内时，连续 2 次失败即可触发健康逃逸。
 - 时间衰减与反馈清洗：空闲超过 15 秒后错误率按 180 秒半衰期指数衰减，空闲满 5 分钟重置连续失败计数，TTFT 新鲜度则在空闲 30 秒后按 600 秒半衰期回归中性。客户端校验或策略拒绝（如非故障转移 `400`、`413`、`422`）不计入失败样本，同提供商池重试在同一请求内最多记 1 次失败样本。
 - 反馈归属与模型维度延迟：请求完成时按最终分组解析出的 alpha 回写运行时统计，并同时按客户端模型、分组映射模型和提供商映射模型记录有界 TTFT EWMA（最多 4096 项），优先读取同模型延迟并在缺失时回退提供商级延迟。脏提供商统计通过单协程节流管道写入 Redis 散列 `sched:v6:runtime_feedback`（15 分钟 TTL），进程启动时按时间戳合并恢复，停机时排空并执行收尾刷盘。
@@ -135,6 +135,7 @@ Codex 自动审查请求与父线程的关联，仅在同时满足三项条件�
 - 粘性模式展示：开启粘性加权时诊断概率即含加成的 Top-K 抽样概率；关闭粘性加权且硬粘性可用时，保留原排名和 `in_top_k`，选择模式标 `sticky_forced_first`（命中者概率为 1，其余为 0）。发生粘性逃逸时，原绑定提供商按普通候选执行 window-cost 与 RPM 门禁。
 - 延迟死区与缺测惩罚：正实测 TTFT 采用相对死区跨度 `max(max_ttft - min_ttft, max(1500ms, 0.40 × min_ttft))` 抑制微小抖动，并按新鲜度向中性值 `0.5` 平滑回归；实测 `0ms` 保持精确极差归一化。样本数满 3 且衰减错误率达 `20%` 但尚无首字延迟样本的节点，TTFT 因子记为 `0.0`；其余未观测节点使用中性值 `0.5`。
 - 缺测文案与参数来源：诊断将未观测错误率标为"0%（未观测）"，存在衰减差异时同时展示衰减后错误率与原始 EWMA；缺失的负载、无失败 TTFT、窗口重置或平台额度标为"未观测，使用中性值"。负载分母取 `EffectiveLoadFactor()`，参数逐字段标明来源。
+- 候选对比口径：每个候选的 `factors` 与目标的 `metrics` 由同一个指标构造函数生成，取值逐项一致。两个候选的最终分差可精确拆成三部分：各评分项贡献之差、健康乘子项 `(1 - h_对比)·S_对比 - (1 - h_当前)·S_当前`（`S` 为未乘乘子的贡献和）、粘性加成之差。管理端差距拆解依赖这一等式，新增评分项时需同时进入 `factors`。
 - 模型缺失诊断：直接读取持久配置的提供商池（忽略临时限流、过载和停调），复核分组、协议路线和模型范围，不以调度快照为空断定模型不存在。查询限定当前分组，无分组时不读池；未解析模型按 `PricingConfigService.ResolveRoutingModel` 解析。
 - 兼容路由一致性：OpenAI 兼容选择、诊断和 WS 复核共用 `ModelPolicy.SupportsCompatibleRouting`，透传提供商同样遵守白名单、映射（含 `effort_model_mapping`，随精简调度元数据进入快照，规则见[提供商组合映射](../domains/routing_and_billing.md#provider_effort_model_mapping)）和默认模型目录。
 
@@ -147,7 +148,7 @@ Codex 自动审查请求与父线程的关联，仅在同时满足三项条件�
 | --- | --- | --- |
 | 调度快照与状态 | `sched:v6:` | 包含 buckets、outbox watermark、provider、meta、last_used、active、ready、ver、epoch、retired、group lifecycle lock、runtime_feedback（异步检查点预热） |
 | Bucket 重建锁 | `sched:v4:lock:` | 随机 owner token 校验释放，防止旧持有者误删继任者锁；key、类型和 TTL 跨版本不变 |
-| API Key 认证缓存 | 版本 `48`（`KeyApiKeyAuthSnapshotVersion`） | 含 Key 属性、归属身份、模型映射、分组路由与 Fast 策略（分组价卡独立缓存），见[认证快照](#认证快照) |
+| API Key 认证缓存 | 版本 `50`（`KeyApiKeyAuthSnapshotVersion`） | 含 Key 属性、归属身份、模型映射、分组路由、OpenAI 加速策略与允许档位，以及 Anthropic Fast Mode / 1M 上下文策略（分组价卡独立缓存），见[认证快照](#认证快照) |
 
 ### 轻量快照与字段约束
 
@@ -243,10 +244,10 @@ Codex 自动审查请求与父线程的关联，仅在同时满足三项条件�
 
 ### 快照字段与分组定价边界
 
-API Key 认证缓存版本为 `48`（`KeyApiKeyAuthSnapshotVersion`），快照完整性由版本号判断，旧版本快照自动回源重建。
+API Key 认证缓存版本为 `50`（`KeyApiKeyAuthSnapshotVersion`），快照完整性由版本号判断，旧版本快照自动回源重建。
 
-- 认证与策略字段：`APIKeyAuthSnapshot` 保存 Key 限额与速率、IP 规则、模型映射、`force_claude_1h_cache`、用户/团队归属，以及普通分组的路由元数据与归一化后的生效 `OpenAIFastPolicy`；复合分组绑定保存路由元数据并直接复制存储的 `OpenAIFastPolicy`。
-- 分组价卡归属：认证快照不保存 `ModelPricing`。分组价卡（上下文区间、Fast/Flex、Max 推理和分时规则）由 `PricingConfigService` 进程内缓存独立维护，详见[分组模型价卡与倍率继承](../domains/routing_and_billing.md#group_model_pricing)。
+- 认证与策略字段：`APIKeyAuthSnapshot` 保存 Key 限额与速率、IP 规则、模型映射、`force_claude_1h_cache`、用户/团队归属，以及普通分组的路由元数据、归一化后的生效 `OpenAIFastPolicy`、允许加速档位 `OpenAIFastAllowedTiers`（保留空数组与 `null` 区别）、`OpenAIFastDisallowedAction`、`AnthropicFastPolicy` 与 `AnthropicContext1MPolicy`；复合分组绑定保存路由元数据并直接复制存储的加速策略、档位限制与 Anthropic 特性策略。
+- 分组价卡归属：认证快照不保存 `ModelPricing`。分组价卡（上下文区间、Fast/Ultrafast、Max 推理和分时规则）由 `PricingConfigService` 进程内缓存独立维护，详见[分组模型价卡与倍率继承](../domains/routing_and_billing.md#group_model_pricing)。
 - 分组失效：分组更新事务提交后触发按分组失效，与认证模块的 TTL、jitter、负缓存、发布订阅及 outbox 延迟二次失效协同。
 
 ### Key 认证快照的归属

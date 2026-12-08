@@ -5,7 +5,6 @@ import (
 
 	billinghttp "github.com/TokenFlux/TokenRouter/internal/billing/httpapi"
 	"github.com/TokenFlux/TokenRouter/internal/creative"
-	gatewaydto "github.com/TokenFlux/TokenRouter/internal/gateway/httpapi/dto"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/promptpolicy"
 	identitydto "github.com/TokenFlux/TokenRouter/internal/identity/httpapi/dto"
 	"github.com/TokenFlux/TokenRouter/internal/payment"
@@ -333,6 +332,7 @@ type UpdateSettingsRequest struct {
 	PaymentVisibleMethodAlipayEnabled *bool   `json:"payment_visible_method_alipay_enabled"` // Alipay purchase-method visibility switch
 	PaymentVisibleMethodWxpayEnabled  *bool   `json:"payment_visible_method_wxpay_enabled"`  // WeChat Pay purchase-method visibility switch
 
+	AdvancedSchedulerPriorityMode                *string `json:"advanced_scheduler_priority_mode"`                 // configured priority pool strategy
 	AdvancedSchedulerStickyWeightedEnabled       *bool   `json:"advanced_scheduler_sticky_weighted_enabled"`       // sticky result weighting switch
 	AdvancedSchedulerSubscriptionPriorityEnabled *bool   `json:"advanced_scheduler_subscription_priority_enabled"` // subscription priority preference switch
 	AdvancedSchedulerEWMAErrorRateAlpha          *string `json:"advanced_scheduler_ewma_error_rate_alpha"`         // configured error-rate smoothing coefficient
@@ -409,8 +409,6 @@ type UpdateSettingsRequest struct {
 	// CyberSessionBlockTTLSeconds retains prior lifetime when nil. A supplied
 	// nonpositive value is rejected before moderation can prepare a persistent TTL.
 	CyberSessionBlockTTLSeconds *int `json:"cyber_session_block_ttl_seconds"` // seconds
-
-	OpenAIFastPolicySettings *gatewaydto.OpenAIFastPolicySettings `json:"openai_fast_policy_settings,omitempty"` // OpenAI service-tier matching rule object
 
 	// ProviderSchedulingThresholds retains saved state when nil. A supplied
 	// map replaces supported platform percentages after provider validation; 100

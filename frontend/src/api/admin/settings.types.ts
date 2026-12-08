@@ -76,7 +76,8 @@ export type UsageRankingSortBy = 'total_tokens' | 'requests' | 'actual_cost'
  * SchedulingThresholdPlatformType enumerates platforms governed by the
  * percentage-based scheduling threshold settings.
  */
-export type SchedulingThresholdPlatformType = 'openai' | 'anthropic' | 'grok' | 'kimi' | 'zhipu'
+export type SchedulingThresholdPlatformType =
+  'openai' | 'anthropic' | 'grok' | 'kimi' | 'zhipu' | 'minimax'
 
 /**
  * ProviderSchedulingThresholdsMap assigns each supported platform a whole
@@ -228,30 +229,6 @@ export interface ResponsesWSParameters {
  */
 export type ResponsesWSOverrides = {
   [K in keyof ResponsesWSParameters]?: ResponsesWSParameters[K] | null
-}
-
-/**
- * OpenAIFastPolicyRule matches service tier and provider scope to a pass,
- * filter, block or forced-tier action. Model and user restrictions can narrow a
- * rule, with separate fallback action and error text fields.
- */
-export interface OpenAIFastPolicyRule {
-  service_tier: 'all' | 'priority' | 'flex' | 'ultrafast' // Recorded service tier.
-  action: 'pass' | 'filter' | 'block' | 'force_priority' | 'force_ultrafast' // Selected outcome action.
-  scope: 'all' | 'oauth' | 'apikey' | 'bedrock' // Requested access scope.
-  user_ids?: number[] // Recorded user ids.
-  error_message?: string // Recorded error message.
-  model_whitelist?: string[] // Recorded model whitelist.
-  fallback_action?: 'pass' | 'filter' | 'block' | 'force_priority' | 'force_ultrafast' // Recorded fallback action.
-  fallback_error_message?: string // Fallback error message.
-}
-
-/**
- * OpenAIFastPolicySettings retains the ordered service-tier policy rules
- * configured by administrators.
- */
-export interface OpenAIFastPolicySettings {
-  rules: OpenAIFastPolicyRule[] // Configured matching rules.
 }
 
 /**
@@ -523,6 +500,7 @@ export interface SystemSettings extends AuthSourceDefaultFields {
   payment_visible_method_alipay_enabled?: boolean // Payment visible method alipay enabled.
   payment_visible_method_wxpay_enabled?: boolean // Payment visible method wxpay enabled.
   openai_provider_quota_auto_pause?: OpenAIQuotaAutoPauseSettings // Openai provider quota auto pause.
+  advanced_scheduler_priority_mode?: string // Advanced scheduler priority pool strategy; empty inherits tiered_spillover.
   advanced_scheduler_sticky_weighted_enabled?: boolean // Advanced scheduler sticky weighted enabled.
   advanced_scheduler_subscription_priority_enabled?: boolean // Advanced scheduler subscription priority enabled.
   advanced_scheduler_ewma_error_rate_alpha?: string // Advanced scheduler ewma error rate alpha.
@@ -564,7 +542,6 @@ export interface SystemSettings extends AuthSourceDefaultFields {
   subscription_expiry_notify_enabled: boolean // Subscription expiry notify enabled.
   provider_quota_notify_enabled: boolean // Provider quota notify enabled.
   provider_quota_notify_emails: NotifyEmailEntry[] // Provider quota notify emails.
-  openai_fast_policy_settings?: OpenAIFastPolicySettings // OpenAI Fast and Flex policy.
   allow_user_view_error_requests: boolean // Allow user view error requests.
 }
 
@@ -816,6 +793,7 @@ export interface UpdateSettingsRequest extends AuthSourceDefaultFields {
   payment_visible_method_alipay_enabled?: boolean // Payment visible method alipay enabled.
   payment_visible_method_wxpay_enabled?: boolean // Payment visible method wxpay enabled.
   openai_provider_quota_auto_pause?: OpenAIQuotaAutoPauseSettings // Openai provider quota auto pause.
+  advanced_scheduler_priority_mode?: string // Advanced scheduler priority pool strategy; empty inherits tiered_spillover.
   advanced_scheduler_sticky_weighted_enabled?: boolean // Advanced scheduler sticky weighted enabled.
   advanced_scheduler_subscription_priority_enabled?: boolean // Advanced scheduler subscription priority enabled.
   advanced_scheduler_ewma_error_rate_alpha?: string // Advanced scheduler ewma error rate alpha.
@@ -842,7 +820,6 @@ export interface UpdateSettingsRequest extends AuthSourceDefaultFields {
   subscription_expiry_notify_enabled?: boolean // Subscription expiry notify enabled.
   provider_quota_notify_enabled?: boolean // Provider quota notify enabled.
   provider_quota_notify_emails?: NotifyEmailEntry[] // Provider quota notify emails.
-  openai_fast_policy_settings?: OpenAIFastPolicySettings // OpenAI Fast and Flex policy.
   allow_user_view_error_requests?: boolean // Allow user view error requests.
 }
 
@@ -1030,28 +1007,6 @@ export interface RectifierSettings {
   thinking_budget_enabled: boolean // Thinking budget enabled.
   apikey_signature_enabled: boolean // Apikey signature enabled.
   apikey_signature_patterns: string[] // Apikey signature patterns.
-}
-
-/**
- * BetaPolicyRule matches a beta token and provider scope to a pass, filter or
- * block action.
- */
-export interface BetaPolicyRule {
-  beta_token: string // Recorded beta token.
-  action: 'pass' | 'filter' | 'block' // Selected outcome action.
-  scope: 'all' | 'oauth' | 'apikey' | 'bedrock' // Requested access scope.
-  error_message?: string // Recorded error message.
-  model_whitelist?: string[] // Recorded model whitelist.
-  fallback_action?: 'pass' | 'filter' | 'block' // Recorded fallback action.
-  fallback_error_message?: string // Fallback error message.
-}
-
-/**
- * BetaPolicySettings retains the ordered beta-header policy rules configured by
- * administrators.
- */
-export interface BetaPolicySettings {
-  rules: BetaPolicyRule[] // Configured matching rules.
 }
 
 /**
