@@ -45,9 +45,13 @@ type recordModels struct{}
 // recordPriceCatalog supplies known prices for settlement and log-order tests.
 type recordPriceCatalog struct{}
 
-// recordTTLStats retains usage supplied to differential cache-lifetime pricing.
+// recordTTLStats retains token and video usage supplied to provider statistics
+// pricing. The fixture lets recording tests inspect the evidence sent to a cost resolver.
 type recordTTLStats struct {
-	tokens pricing.UsageTokens // observed disjoint pricing buckets
+	tokens          pricing.UsageTokens // observed disjoint pricing buckets
+	videoCount      int                 // observed generated-video quantity
+	videoDuration   int                 // observed generated-video duration
+	videoResolution string              // observed generated-video resolution
 }
 
 // recordFundingReader traces preliminary subscription and balance-rate reads for
@@ -263,8 +267,33 @@ func TestRecordCyberPreservesZeroUsage(t *testing.T) {
 // calls run serially so tests can inspect the retained buckets after recording.
 func (s *recordTTLStats) ResolveProviderStats(_ context.Context, input billing.ProviderStatsCostInput) *float64 {
 	s.tokens = input.Tokens
+	s.videoCount = input.VideoCount
+	s.videoDuration = input.VideoDurationSeconds
+	s.videoResolution = input.VideoResolution
 	cost := pricing.ComputeCacheCreationCost(&pricing.ModelPricing{SupportsCacheBreakdown: true, CacheCreation5mPrice: 1e-6, CacheCreation1hPrice: 2e-6}, input.Tokens, 0, 1)
 	return &cost
+}
+
+// TestApplyProviderStatsCostForwardsVideoUsage preserves completion dimensions
+// for provider cost resolution. It verifies count, duration, and resolution reach the
+// statistics source during completion settlement.
+func TestApplyProviderStatsCostForwardsVideoUsage(t *testing.T) {
+	recorder, _, _, _, _ := recordFixture()
+	stats := &recordTTLStats{}
+	recorder.stats = stats
+	duration := 5
+	resolution := "720p"
+	row := &UsageLog{
+		VideoCount:           1,
+		VideoDurationSeconds: &duration,
+		VideoResolution:      &resolution,
+	}
+
+	recorder.applyProviderStatsCost(context.Background(), row, 3, 7, "seedance-2-5", "", "", UsageTokens{}, time.Time{})
+
+	require.Equal(t, 1, stats.videoCount)
+	require.Equal(t, 5, stats.videoDuration)
+	require.Equal(t, "720p", stats.videoResolution)
 }
 
 // TestRecordProviderStatisticsRetainCacheLifetimes submits a native Messages

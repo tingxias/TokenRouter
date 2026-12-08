@@ -249,9 +249,9 @@ func (s *VideoTasks) ResolveCompositeSeedanceVideo(
 	return s.ResolveCompositeVideo(ctx, cacheID, userID, apiKeyID, bindings)
 }
 
-// StoreSeedanceVideoPendingBilling stores model identity for completion polls
-// under an Ark-specific cache key. Video dimensions remain empty because
-// Seedance settles from its reported token usage rather than per-second units.
+// StoreSeedanceVideoPendingBilling stores model identity and requested video
+// dimensions for completion polls under an Ark-specific cache key. Shared video
+// snapshot normalization keeps this compatible with older model-only entries.
 func (s *VideoTasks) StoreSeedanceVideoPendingBilling(
 	ctx context.Context,
 	taskID string,

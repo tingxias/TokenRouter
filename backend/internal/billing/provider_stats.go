@@ -17,12 +17,12 @@ import (
 // base is selected, so it is not part of these returned costs.
 //
 // Resolution requires the statistics source to return a configuration,
-// then tries configured rules before catalog token calculation. Source
-// errors or a missing configuration return nil immediately; catalog
-// lookup is reached when loaded rules supply no override. For
-// request-name preference, ordered requested, group-mapped, and
-// upstream candidates keep a provider's public model identity available
-// without discarding its later mapping names.
+// then tries configured rules before catalog token calculation. Video rules
+// receive completed output dimensions for per-second cost cards. Source errors
+// or a missing configuration return nil immediately; catalog lookup is reached
+// when loaded rules supply no override. For request-name preference, ordered
+// requested, group-mapped, and upstream candidates keep a provider's public
+// model identity available without discarding its later mapping names.
 
 // ProviderStatsPricingConfig retains loaded model-cost rules for provider statistics.
 type ProviderStatsPricingConfig struct {
@@ -70,6 +70,10 @@ type ProviderStatsCostInput struct {
 	// fallback computes token buckets directly through
 	// modelFileStatsCostAtWithCatalogTime, so operation count does not affect it.
 	RequestCount int // observed priced operation count
+	// VideoCount, VideoDurationSeconds, and VideoResolution describe completed
+	// media output for independently configured provider video cost cards.
+	VideoCount, VideoDurationSeconds int // observed video quantity and duration in seconds
+	VideoResolution                  string
 	// ServiceTier and ReasoningEffort describe the final forwarded
 	// modifiers used by catalog cost calculation. Direct custom statistics cards
 	// use their own independent prices, while time-pricing-only cards inherit
@@ -141,15 +145,18 @@ func (r *PriceResolver) ResolveProviderStatsWithMode(ctx context.Context, input 
 		}
 	}
 	if cost, mode := purepricing.ResolveProviderStatsOverrideWithMode(purepricing.ProviderStatsInput{
-		Rules:           configPricing.Rules,
-		ProviderID:      input.ProviderID,
-		GroupID:         input.GroupID,
-		Models:          ProviderStatsRuleModels(input.PreferRequestedModel, input.UpstreamModel, input.RequestedModel, input.MappedModel),
-		Tokens:          input.Tokens,
-		RequestCount:    input.RequestCount,
-		PricingAt:       input.PricingAt,
-		LoadLocation:    loadLocation,
-		CatalogBaseCost: catalogBase,
+		Rules:                configPricing.Rules,
+		ProviderID:           input.ProviderID,
+		GroupID:              input.GroupID,
+		Models:               ProviderStatsRuleModels(input.PreferRequestedModel, input.UpstreamModel, input.RequestedModel, input.MappedModel),
+		Tokens:               input.Tokens,
+		RequestCount:         input.RequestCount,
+		VideoCount:           input.VideoCount,
+		VideoDurationSeconds: input.VideoDurationSeconds,
+		VideoResolution:      input.VideoResolution,
+		PricingAt:            input.PricingAt,
+		LoadLocation:         loadLocation,
+		CatalogBaseCost:      catalogBase,
 	}); cost != nil {
 		return cost, mode
 	}

@@ -25,6 +25,12 @@ import (
 // explicit zero, inherited buckets from configured image zeros, and manual
 // context intervals from independently toggled built-in tiers.
 
+// videoProviderStatsSource returns one stable provider-cost configuration for
+// the billing resolver. The fixture keeps the rule snapshot fixed while testing per-second input forwarding.
+type videoProviderStatsSource struct {
+	config *billing.ProviderStatsPricingConfig
+}
+
 // TestResolveCatalogAliasesPreserveConfigPricing compares custom-catalog and
 // default-fixture variants for full model names. An unpriced request spelling
 // must not borrow its base card, while its explicit zero card becomes
@@ -1790,4 +1796,43 @@ func testPtrInt(v int) *int { return &v }
 func newResolverWithPricingConfig(t *testing.T, pricing []routing.ModelPricingEntry) *billing.PriceResolver {
 	t.Helper()
 	return billingtestkit.ResolverWithCards(t, billingtestkit.ResolverCalculator(), pricing)
+}
+
+// ProviderStatsGroup returns the fixture's provider-cost rules for any group.
+// The fixture ignores group selection because it contains one rule scoped to
+// the target group. The stable configuration isolates forwarding behavior.
+func (s videoProviderStatsSource) ProviderStatsGroup(context.Context, int64) (*billing.ProviderStatsPricingConfig, error) {
+	return s.config, nil
+}
+
+// TestResolveProviderStatsWithMode_VideoCard passes completed video dimensions
+// through the billing facade. The configured provider rate must multiply by output seconds.
+// This verifies the input fields reach the same resolver used by gateway completion.
+func TestResolveProviderStatsWithMode_VideoCard(t *testing.T) {
+	price := 0.25
+	source := videoProviderStatsSource{
+		config: &billing.ProviderStatsPricingConfig{
+			Rules: []billingpricing.ProviderStatsPricingRule{{
+				GroupIDs: []int64{12},
+				Pricing: []billingpricing.ModelPricingEntry{{
+					Models:          []string{"seedance-2-5"},
+					BillingMode:     billingpricing.BillingModeVideo,
+					PerRequestPrice: &price,
+				}},
+			}},
+		},
+	}
+	resolver := billing.NewPriceResolver(nil, nil, nil, nil, source)
+
+	cost, mode := resolver.ResolveProviderStatsWithMode(context.Background(), billing.ProviderStatsCostInput{
+		GroupID:              12,
+		UpstreamModel:        "seedance-2-5",
+		VideoCount:           1,
+		VideoDurationSeconds: 6,
+		VideoResolution:      "720p",
+	})
+
+	require.NotNil(t, cost)
+	require.InDelta(t, 1.5, *cost, 1e-12)
+	require.Equal(t, billingpricing.BillingModeVideo, mode)
 }

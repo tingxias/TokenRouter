@@ -20,15 +20,16 @@ import (
 // scale their calculated token cost by the active daily multiplier at the
 // supplied observation instant, while token cards with only time pricing and no
 // explicit prices scale the caller's catalog base cost. Output and image-output
-// counts are charged additively as supplied. Request and image modes use the
-// flat unit amount and request count without time multipliers, with a
-// nonpositive count defaulting to one; nil costs let callers continue to
-// another rule or catalog pricing.
+// counts are charged additively as supplied. Request and image modes use flat
+// unit amounts without time multipliers, while video mode selects a resolution
+// rate and multiplies by completed video count and duration. Nil costs let
+// callers continue to another rule or catalog pricing.
 
 // ProviderStatsInput contains loaded rules, ordered model candidates, and
 // custom-cost usage. ProviderID and GroupID are matched independently against
 // each rule's alternative selectors; the first calculable cost remains handled
-// even when its amount is zero.
+// even when its amount is zero. Video dimensions supply seconds and resolution
+// to provider cards configured with independent per-second rates.
 type ProviderStatsInput struct {
 	// Rules are tried in their supplied order for each model. The caller loads or
 	// sorts them and keeps their nested cards stable during resolution.
@@ -43,6 +44,12 @@ type ProviderStatsInput struct {
 	// RequestCount supplies flat request or image count. Nonpositive values become
 	// one in custom unit pricing; token statistics uses its token buckets instead.
 	RequestCount int // custom request or image count
+	// VideoCount, VideoDurationSeconds, and VideoResolution describe completed
+	// output units for video-mode provider cards. Missing duration follows the
+	// shared eight-second default, and missing resolution follows the shared
+	// 480p default during rate selection.
+	VideoCount, VideoDurationSeconds int // observed video quantity and duration in seconds
+	VideoResolution                  string
 	// PricingAt and LoadLocation evaluate token-card time pricing schedules. A
 	// zero instant, nil loader, or invalid zone degrades the schedule multiplier
 	// to one so corrupt or omitted time settings never fabricate surcharges.
@@ -92,7 +99,13 @@ func TryCustomRules(
 	rules []ProviderStatsPricingRule, providerID, groupID int64,
 	model string, tokens UsageTokens, requestCount int,
 ) *float64 {
-	cost, _ := tryCustomRulesWithMode(rules, providerID, groupID, model, tokens, requestCount, time.Time{}, nil, nil)
+	cost, _ := tryCustomRulesWithMode(ProviderStatsInput{
+		Rules:        rules,
+		ProviderID:   providerID,
+		GroupID:      groupID,
+		Tokens:       tokens,
+		RequestCount: requestCount,
+	}, model)
 	return cost
 }
 
@@ -105,17 +118,12 @@ func TryCustomRules(
 // callers reject operation prices when only incomplete token evidence survived,
 // without guessing the mode from the model name or a numeric amount. Token
 // cards with only TimePricing invoke catalogBase when available and scale that
-// base by the card's time schedule; unavailable catalog costs leave later rules
-// eligible.
-func tryCustomRulesWithMode(
-	rules []ProviderStatsPricingRule, providerID, groupID int64,
-	model string, tokens UsageTokens, requestCount int,
-	at time.Time, loadLocation func(string) (*time.Location, error),
-	catalogBase func() *float64,
-) (*float64, BillingMode) {
+// base by the card's time schedule; video cards use their resolution, count and
+// duration observations; unavailable catalog costs leave later rules eligible.
+func tryCustomRulesWithMode(input ProviderStatsInput, model string) (*float64, BillingMode) {
 	modelLower := strings.ToLower(model)
-	for _, rule := range rules {
-		if !MatchProviderStatsRule(&rule, providerID, groupID) {
+	for _, rule := range input.Rules {
+		if !MatchProviderStatsRule(&rule, input.ProviderID, input.GroupID) {
 			continue
 		}
 		card := FindEffectivePricingForModel(rule.Pricing, modelLower)
@@ -124,16 +132,22 @@ func tryCustomRulesWithMode(
 		if card == nil {
 			continue
 		}
+		if card.BillingMode == BillingModeVideo {
+			if cost := CalculateStatsVideoCost(card, input.VideoCount, input.VideoDurationSeconds, input.VideoResolution); cost != nil {
+				return cost, card.BillingMode
+			}
+			continue
+		}
 		// Direct statistics cards price from their own amounts and optional time
 		// and price multipliers without inheriting catalog or user-facing tiers.
-		if cost := CalculateStatsCostAt(card, tokens, requestCount, at, loadLocation); cost != nil {
+		if cost := CalculateStatsCostAt(card, input.Tokens, input.RequestCount, input.PricingAt, input.LoadLocation); cost != nil {
 			return cost, card.BillingMode
 		}
 		// A token card with only TimePricing inherits catalog base cost from the
 		// caller while replacing catalog built-in time pricing with one schedule.
-		if isTimePricingOnlyTokenCard(card) && catalogBase != nil {
-			if base := catalogBase(); base != nil {
-				scaled := *base * statsTimeMultiplier(card.TimePricing, at, loadLocation)
+		if isTimePricingOnlyTokenCard(card) && input.CatalogBaseCost != nil {
+			if base := input.CatalogBaseCost(); base != nil {
+				scaled := *base * statsTimeMultiplier(card.TimePricing, input.PricingAt, input.LoadLocation)
 				return &scaled, BillingModeToken
 			}
 		}
@@ -279,7 +293,8 @@ func CalculateStatsCost(pricing *ModelPricingEntry, tokens UsageTokens, requestC
 
 // CalculateStatsCostAt returns a usable custom-card cost with its optional
 // token time schedule and amount multiplier. Nil cards return nil. Request and
-// image modes use flat unit-count pricing without time multipliers; all other
+// image modes use flat unit-count pricing without time multipliers. Video cards
+// require explicit output dimensions through CalculateStatsVideoCost; other
 // modes dispatch to token statistics, with time schedules restricted to empty
 // or token mode. A nil base cost remains unresolved, while a zero result stays
 // present.
@@ -304,6 +319,8 @@ func CalculateStatsCostAt(
 	switch pricing.BillingMode {
 	case BillingModePerRequest, BillingModeImage:
 		cost = CalculatePerRequestStatsCost(pricing, requestCount)
+	case BillingModeVideo:
+		return nil
 	default:
 		cost = CalculateTokenStatsCost(pricing, tokens)
 		if cost != nil && (pricing.BillingMode == "" || pricing.BillingMode == BillingModeToken) {
@@ -325,6 +342,33 @@ func CalculateStatsCostAt(
 		cost = &scaled
 	}
 	return cost
+}
+
+// CalculateStatsVideoCost resolves one provider video rate and multiplies it by
+// completed output quantity and seconds. Missing units, resolution prices, or
+// invalid results remain unresolved so ordered provider rules can continue.
+func CalculateStatsVideoCost(pricing *ModelPricingEntry, videoCount, durationSeconds int, resolution string) *float64 {
+	if pricing == nil || pricing.BillingMode != BillingModeVideo || videoCount <= 0 {
+		return nil
+	}
+	resolved := ResolvePriceCards(pricing, nil, PricingSourceConfig, true)
+	if resolved == nil || resolved.Mode != BillingModeVideo {
+		return nil
+	}
+	unitPrice, found := ResolveRequestUnitPrice(
+		resolved,
+		NormalizeVideoBillingResolutionOrDefault(resolution),
+		nil,
+	)
+	if !found {
+		return nil
+	}
+	durationSeconds = NormalizeVideoBillingDurationSecondsOrDefault(durationSeconds)
+	cost := unitPrice * float64(videoCount) * float64(durationSeconds)
+	if !validAmount(cost) {
+		return nil
+	}
+	return &cost
 }
 
 // CalculatePerRequestStatsCost returns the flat request or image amount times
@@ -448,17 +492,7 @@ func ResolveProviderStatsOverride(input ProviderStatsInput) (*float64, bool) {
 // Customer settlement continues using the same amount through the existing API.
 func ResolveProviderStatsOverrideWithMode(input ProviderStatsInput) (*float64, BillingMode) {
 	for _, model := range input.Models {
-		if cost, mode := tryCustomRulesWithMode(
-			input.Rules,
-			input.ProviderID,
-			input.GroupID,
-			model,
-			input.Tokens,
-			input.RequestCount,
-			input.PricingAt,
-			input.LoadLocation,
-			input.CatalogBaseCost,
-		); cost != nil {
+		if cost, mode := tryCustomRulesWithMode(input, model); cost != nil {
 			if mode == "" {
 				mode = BillingModeToken
 			}

@@ -661,7 +661,7 @@ func TestCalculateStatsCostAt_TimePricing(t *testing.T) {
 		require.InDelta(t, 1.0, *gotLocal, 1e-12)
 	})
 
-	t.Run("per-request, image, and video cards ignore time pricing", func(t *testing.T) {
+	t.Run("per-request and image cards ignore time pricing", func(t *testing.T) {
 		for _, mode := range []BillingMode{BillingModePerRequest, BillingModeImage} {
 			card := &ModelPricingEntry{
 				BillingMode:     mode,
@@ -672,15 +672,75 @@ func TestCalculateStatsCostAt_TimePricing(t *testing.T) {
 			require.NotNil(t, got)
 			require.InDelta(t, 0.10, *got, 1e-12)
 		}
+	})
+	t.Run("video cards require explicit output dimensions", func(t *testing.T) {
 		videoCard := &ModelPricingEntry{
 			BillingMode: BillingModeVideo,
 			InputPrice:  contractFloat(0.01),
 			TimePricing: schedule,
 		}
 		gotVideo := CalculateStatsCostAt(videoCard, UsageTokens{InputTokens: 100}, 1, inWindowWeekday, time.LoadLocation)
-		require.NotNil(t, gotVideo)
-		require.InDelta(t, 1.0, *gotVideo, 1e-12)
+		require.Nil(t, gotVideo)
 	})
+}
+
+// TestCalculateStatsVideoCostPricesPerSecond applies the provider's resolution
+// rate, quantity, duration, and card multiplier independently from token usage.
+// Default prices and explicit free tiers retain their established card semantics.
+func TestCalculateStatsVideoCostPricesPerSecond(t *testing.T) {
+	defaultPrice := 0.10
+	hdPrice := 0.25
+	freePrice := 0.0
+	multiplier := 2.0
+	card := &ModelPricingEntry{
+		BillingMode:     BillingModeVideo,
+		PerRequestPrice: &defaultPrice,
+		PriceMultiplier: &multiplier,
+		Intervals: []PricingInterval{
+			{TierLabel: "720p", PerRequestPrice: &hdPrice},
+			{TierLabel: "480p", PerRequestPrice: &freePrice},
+		},
+	}
+
+	gotHD := CalculateStatsVideoCost(card, 2, 5, "HD")
+	require.NotNil(t, gotHD)
+	require.InDelta(t, 5.0, *gotHD, 1e-12)
+
+	gotDefault := CalculateStatsVideoCost(card, 1, 0, "1440p")
+	require.NotNil(t, gotDefault)
+	require.InDelta(t, 1.6, *gotDefault, 1e-12)
+
+	gotFree := CalculateStatsVideoCost(card, 1, 5, "480")
+	require.NotNil(t, gotFree)
+	require.Zero(t, *gotFree)
+
+	require.Nil(t, CalculateStatsVideoCost(card, 0, 5, "720p"))
+}
+
+// TestResolveProviderStatsOverrideWithMode_VideoCard forwards video quantity,
+// duration, and resolution to its matching cost card and retains video mode.
+// The resulting amount must use seconds rather than token buckets.
+func TestResolveProviderStatsOverrideWithMode_VideoCard(t *testing.T) {
+	price := 0.25
+	cost, mode := ResolveProviderStatsOverrideWithMode(ProviderStatsInput{
+		Rules: []ProviderStatsPricingRule{{
+			GroupIDs: []int64{12},
+			Pricing: []ModelPricingEntry{{
+				Models:          []string{"seedance-2-5"},
+				BillingMode:     BillingModeVideo,
+				PerRequestPrice: &price,
+			}},
+		}},
+		GroupID:              12,
+		Models:               []string{"seedance-2-5"},
+		VideoCount:           1,
+		VideoDurationSeconds: 6,
+		VideoResolution:      "720p",
+	})
+
+	require.NotNil(t, cost)
+	require.InDelta(t, 1.5, *cost, 1e-12)
+	require.Equal(t, BillingModeVideo, mode)
 }
 
 // TestResolveProviderStatsOverrideWithMode_TimePricingOnlyCard configures a

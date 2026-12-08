@@ -181,7 +181,7 @@ Kimi、Zhipu、DeepSeek 等 Anthropic 兼容提供商实际并非 Claude 模型�
 ### 提供商成本
 
 - 提供商成本基数取 `provider_stats_cost`（非 `nil` 时，0 表示成本为零），为 `nil` 时回退 `total_cost`；提供商统计与 `quota_used` 统一按 `基数 × 提供商 rate_multiplier` 计算，用户资金和 Key 配额始终使用 `ActualCost`。
-- 提供商统计优先匹配独立提供商成本规则（自定义统计价直接作最终基数，不乘服务层级与推理档位倍率；token 模式支持按 `time_pricing` 叠加分时倍率），仅配置 `time_pricing` 且未填单价时按 `upstream_model` 继承目录默认成本并替换目录内置分时，未命中或目录缺价时回退网关默认模型价或走日志层 `nil` 回退。
+- 提供商统计优先匹配独立提供商成本规则（自定义统计价直接作最终基数，不乘服务层级与推理档位倍率；token 模式支持按 `time_pricing` 叠加分时倍率，video 模式按自身分辨率每秒价乘完成视频数量与时长），仅配置 `time_pricing` 且未填单价时按 `upstream_model` 继承目录默认成本并替换目录内置分时，未命中或目录缺价时回退网关默认模型价或走日志层 `nil` 回退。
 - 共享价卡与提供商成本价卡共用模型命名空间（单表内同名模型仅一条跨平台规则），提供商成本规则按分组、提供商条件和排序独立保存。旧价卡迁移冲突见[部署与数据库迁移](../operations/deployment_and_migrations.md)，分组白名单见[分组模型与功能策略](gateway_policy_controls.md#group_routing_policy)。
 
 ### 计费维度
@@ -227,9 +227,9 @@ token 计费支持 `max_reasoning_effort_multiplier`（有限正数，`1` 不加
 2. 对齐原始分档之和 `S` 与外层总数 `total`：未报明细（`S = 0`）全部归入短档（`5m` 或 `30m`），完整匹配（`S = total`）按各档计费。部分缺失（`0 < S < total`）将差额 `total - S` 合并入短档并记 `partial_breakdown`。漏报外层总数（`total = 0` 且 `S > 0`）回填总数为 `S` 并记 `missing_total`。超报或含负数（`S > total`）封顶为 `total`，单价更高的一档优先分配（同价优先短档），记 `exceeds_total`。
 3. 落库与展示：`usage_logs` 标准分档列保存结算后的计费数量（恒满足 `短档 + 长档 = cache_creation_tokens`，写入总数只计入输入上下文一次），对普通用户只展示带具体 TTL 标签的数量。升级前未归档历史行在 DTO 读取时按同规则归一化。异常请求的原始上报计数写入可空 `cache_write_anomaly` JSONB，仅通过 `AdminUsageLog` 向管理端展示。
 
-### Grok 媒体、搜索和语音
+### Grok 与 Seedance 媒体、搜索和语音
 
-- 视频：按输出秒数计价。价格配置 `video` 模式支持规范化自定义分辨率标签，先匹配分辨率再取显式默认每秒价（0 为免费，缺价不转 480p）；无有效价卡时查目录完整型号与分辨率单价。时长优先取完成响应、其次创建快照、全缺用 8 秒（正数均计费）；异步创建不扣费，首次观察到完成时以任务级稳定 request ID 结算。
+- 视频：按输出秒数计价。用户共享价格配置与提供商成本规则各自支持独立的 `video` 分辨率每秒价卡，按分辨率取价并乘完成数量及时长。价格卡先匹配分辨率再取显式默认每秒价（0 为免费，缺价不转 480p）；用户侧无有效价卡时查目录完整型号与分辨率单价。Seedance 成功任务按 1 个视频计费，完成响应的分辨率与时长优先于创建请求快照，二者缺失时分别使用现有默认值 `480p` 与 8 秒；异步创建不扣费，首次观察到完成时以任务级稳定 request ID 结算。
 - 搜索：按 `search_price_per_1k` 与调用次数计费，附加在 token 费用上；独立 `/web_search` 与 `/x_search` 纯工具请求可单独结算。
 - 语音：Realtime、TTS、STT 分别按每分钟、每百万字符、每小时计价。Realtime 握手和纯文本会话不收费，任一方向出现非空音频后按连接会话时长结算。
 

@@ -22,10 +22,10 @@ import (
 )
 
 // seedance_media.go records creation ownership and settles completed Ark
-// tasks from upstream output-token usage.
+// tasks from output-token or per-second video usage.
 // Ark returns task creation before generation is complete. The gateway stores
-// model and provider identity with the task, then settles a successful status
-// observation once through the shared video billing claim cache.
+// model and requested dimensions with the task, then settles a successful
+// status observation once through the shared video billing claim cache.
 
 // seedanceVideoObserver writes task cache events with Seedance-specific
 // request log names.
@@ -46,8 +46,8 @@ func (o seedanceVideoObserver) ObserveVideo(n media.VideoNotice) {
 }
 
 // completeSeedance retains the creating provider and model identity or bills
-// a successful status response after claiming the task once. Missing or
-// nonpositive token usage cannot produce a settlement record.
+// a successful status response after claiming the task once. Completed video
+// units can settle from duration and resolution when token usage is absent.
 func (p *generationRequestAdapter) completeSeedance(requestCtx context.Context, value *media.GenerationResult) {
 	if value == nil {
 		return
@@ -62,11 +62,13 @@ func (p *generationRequestAdapter) completeSeedance(requestCtx context.Context, 
 			return
 		}
 		pending := media.GrokVideoPendingBilling{
-			Model:         p.requestModel,
-			BillingModel:  firstNonEmptyString(result.BillingModel, p.groupMapping.MappedModel, p.requestModel),
-			UpstreamModel: result.UpstreamModel,
-			OriginalModel: gatewayhttp.ClientRequestedModel(c, p.requestModel),
-			CreatedAt:     media.GrokVideoPendingCreatedAtNow(),
+			Model:                p.requestModel,
+			BillingModel:         firstNonEmptyString(result.BillingModel, p.groupMapping.MappedModel, p.requestModel),
+			UpstreamModel:        result.UpstreamModel,
+			VideoResolution:      result.VideoResolution,
+			VideoDurationSeconds: result.VideoDurationSeconds,
+			OriginalModel:        gatewayhttp.ClientRequestedModel(c, p.requestModel),
+			CreatedAt:            media.GrokVideoPendingCreatedAtNow(),
 		}
 		tasks.TrackSeedanceCreated(requestCtx, apiKey.GroupID, taskID, subject.UserID, apiKey.ID, provider.Record.ID, pending, seedanceVideoObserver{log: p.reqLog})
 		return
@@ -90,9 +92,18 @@ func (p *generationRequestAdapter) completeSeedance(requestCtx context.Context, 
 		result.Model = firstNonEmptyString(result.Model, pending.Model, pending.OriginalModel)
 		result.BillingModel = firstNonEmptyString(result.BillingModel, pending.BillingModel, result.Model)
 		result.UpstreamModel = firstNonEmptyString(result.UpstreamModel, pending.UpstreamModel, result.BillingModel)
+		if result.VideoResolution == "" {
+			result.VideoResolution = pending.VideoResolution
+		}
+		if result.VideoDurationSeconds <= 0 {
+			result.VideoDurationSeconds = pending.VideoDurationSeconds
+		}
 	}
-	if result.VideoState != "succeeded" || result.Usage.OutputTokens <= 0 {
+	if result.VideoState != "succeeded" {
 		return
+	}
+	if result.VideoCount <= 0 {
+		result.VideoCount = 1
 	}
 	if result.Model == "" {
 		result.Model = firstNonEmptyString(result.BillingModel, result.UpstreamModel)
@@ -138,7 +149,7 @@ func recordSeedanceUsage(
 	body []byte,
 	taskID string,
 ) {
-	if result == nil || result.Usage.OutputTokens <= 0 {
+	if result == nil || (result.Usage.OutputTokens <= 0 && result.VideoCount <= 0) {
 		return
 	}
 	userAgent := c.GetHeader("User-Agent")

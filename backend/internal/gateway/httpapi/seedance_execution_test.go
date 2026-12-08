@@ -20,8 +20,8 @@ import (
 )
 
 // seedance_execution_test.go verifies Ark URL construction, native request
-// forwarding, and successful task usage extraction. The fixtures use API-key
-// providers and an in-memory transport so tests can inspect wire behavior
+// forwarding, and successful task usage and dimension extraction. The fixtures
+// use API-key providers and an in-memory transport to inspect wire behavior
 // without contacting Ark or generating a billable video.
 
 // TestSeedanceTaskURL preserves configured Ark API versions and appends task
@@ -73,6 +73,8 @@ func TestForwardSeedanceTaskCreatesNativeArkRequests(t *testing.T) {
 			{"type":"image_url","image_url":{"url":"https://example.test/reference.png"}}
 		],
 		"ratio":"16:9",
+		"resolution":"720p",
+		"duration":5,
 		"generate_audio":true,
 		"future_field":{"keep":true}
 	}`)
@@ -128,6 +130,8 @@ func TestForwardSeedanceTaskCreatesNativeArkRequests(t *testing.T) {
 	require.Equal(t, "doubao-seedance-2-5", result.BillingModel)
 	require.Equal(t, "doubao-seedance-2-5", result.UpstreamModel)
 	require.Equal(t, "seedance-create-1", result.RequestID)
+	require.Equal(t, "720p", result.VideoResolution)
+	require.Equal(t, 5, result.VideoDurationSeconds)
 	require.Equal(t, http.MethodPost, upstream.lastReq.Method)
 	require.Equal(t, "https://ark.example.test/api/v3/contents/generations/tasks", upstream.lastReq.URL.String())
 	require.Equal(t, "Bearer test-ark-key", upstream.lastReq.Header.Get("Authorization"))
@@ -141,8 +145,8 @@ func TestForwardSeedanceTaskCreatesNativeArkRequests(t *testing.T) {
 }
 
 // TestForwardSeedanceTaskPollsAndDeletesNativeTasks uses queued responses for
-// both task operations. It checks resource methods, unchanged task IDs, and
-// positive completion-token extraction from status plus the delete's no-content response.
+// both task operations. It checks resource methods, unchanged task IDs, completed
+// video dimensions and duration, and the delete's no-content response.
 func TestForwardSeedanceTaskPollsAndDeletesNativeTasks(t *testing.T) {
 	t.Parallel()
 
@@ -150,7 +154,7 @@ func TestForwardSeedanceTaskPollsAndDeletesNativeTasks(t *testing.T) {
 		{
 			StatusCode: http.StatusOK,
 			Header:     http.Header{"Content-Type": []string{"application/json"}},
-			Body:       io.NopCloser(strings.NewReader(`{"id":"task-42","status":"succeeded","model":"doubao-seedance-2-5","usage":{"completion_tokens":37}}`)),
+			Body:       io.NopCloser(strings.NewReader(`{"id":"task-42","status":"succeeded","model":"doubao-seedance-2-5","resolution":"1080p","duration":6,"usage":{"completion_tokens":37}}`)),
 		},
 		{
 			StatusCode: http.StatusNoContent,
@@ -177,6 +181,9 @@ func TestForwardSeedanceTaskPollsAndDeletesNativeTasks(t *testing.T) {
 	require.NotNil(t, status)
 	require.Equal(t, "succeeded", status.VideoState)
 	require.Equal(t, 37, status.Usage.OutputTokens)
+	require.Equal(t, 1, status.VideoCount)
+	require.Equal(t, "1080p", status.VideoResolution)
+	require.Equal(t, 6, status.VideoDurationSeconds)
 	require.Equal(t, "doubao-seedance-2-5", status.UpstreamModel)
 	require.Equal(t, http.MethodGet, upstream.requests[0].Method)
 	require.Equal(t, "https://ark.example.test/api/v3/contents/generations/tasks/task-42", upstream.requests[0].URL.String())
@@ -193,6 +200,14 @@ func TestForwardSeedanceTaskPollsAndDeletesNativeTasks(t *testing.T) {
 	require.Equal(t, http.StatusNoContent, deleteRecorder.Code)
 	require.Equal(t, http.MethodDelete, upstream.requests[1].Method)
 	require.Equal(t, "https://ark.example.test/api/v3/contents/generations/tasks/task-42", upstream.requests[1].URL.String())
+}
+
+// TestSeedanceVideoDurationUsesFrameMetadata covers status payloads without an
+// integer duration. Frame count and frame rate must yield whole billable seconds for video output.
+func TestSeedanceVideoDurationUsesFrameMetadata(t *testing.T) {
+	require.Equal(t, 6, seedanceVideoDurationSeconds([]byte(`{"frames":144,"framespersecond":24}`)))
+	require.Equal(t, 6, seedanceVideoDurationSeconds([]byte(`{"duration":6,"frames":144,"framespersecond":24}`)))
+	require.Zero(t, seedanceVideoDurationSeconds([]byte(`{"frames":144}`)))
 }
 
 // TestForwardSeedanceTaskRejectsCreationWithoutTaskID checks a successful

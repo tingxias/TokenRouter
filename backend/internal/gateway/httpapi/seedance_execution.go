@@ -27,8 +27,8 @@ import (
 // seedance_execution.go forwards native Ark task operations without converting
 // the content array or response envelope.
 // Task creation and polling use one selected API-key provider, retaining the
-// task identifier between calls. Successful status bodies expose only the
-// output-token count required by delayed settlement.
+// task identifier between calls. Completion evidence includes output tokens,
+// generated-video dimensions, and duration for delayed settlement.
 
 // ForwardSeedanceTask executes one create, status, or delete operation against
 // the selected Ark-compatible API-key provider. Callers must select a provider
@@ -189,14 +189,38 @@ func (s *OpenAIAuxiliary) ForwardSeedanceTask(
 	}
 	if operation == "create" {
 		result.ResponseID = responseID
+		result.VideoResolution = strings.TrimSpace(gjson.GetBytes(body, "resolution").String())
+		result.VideoDurationSeconds = seedanceVideoDurationSeconds(body)
 	}
 	if operation == "status" {
 		result.ResponseID = taskID
 		result.VideoState = strings.ToLower(strings.TrimSpace(gjson.GetBytes(responseBody, "status").String()))
 		result.UpstreamModel = strings.TrimSpace(gjson.GetBytes(responseBody, "model").String())
 		result.Usage.OutputTokens = int(gjson.GetBytes(responseBody, "usage.completion_tokens").Int())
+		result.VideoResolution = strings.TrimSpace(gjson.GetBytes(responseBody, "resolution").String())
+		result.VideoDurationSeconds = seedanceVideoDurationSeconds(responseBody)
+		if result.VideoState == "succeeded" {
+			result.VideoCount = 1
+		}
 	}
 	return result, nil
+}
+
+// seedanceVideoDurationSeconds returns the reported integer duration or derives
+// whole seconds from frame metadata. The helper supports both creation requests
+// and completed task responses, preserving observed completion data when present.
+// Reported fields can reflect an output adjusted after its original request settings.
+func seedanceVideoDurationSeconds(body []byte) int {
+	duration := int(gjson.GetBytes(body, "duration").Int())
+	if duration > 0 {
+		return duration
+	}
+	frames := gjson.GetBytes(body, "frames").Int()
+	framesPerSecond := gjson.GetBytes(body, "framespersecond").Int()
+	if frames <= 0 || framesPerSecond <= 0 {
+		return 0
+	}
+	return int(frames / framesPerSecond)
 }
 
 // handleSeedanceHTTPError classifies upstream failures before writing a
