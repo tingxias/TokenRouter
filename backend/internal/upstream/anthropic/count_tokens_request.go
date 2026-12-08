@@ -132,6 +132,9 @@ func BuildCountTokensRequestPassthrough(ctx context.Context, body []byte, token 
 			DeleteHeaderAllForms(req.Header, "anthropic-beta")
 		}
 	}
+	if err := checkFinalBetaHeader(ctx, options, req.Header); err != nil {
+		return nil, err
+	}
 
 	return req, nil
 }
@@ -309,6 +312,9 @@ func BuildCountTokensRequest(ctx context.Context, body []byte, token, tokenType,
 		} else {
 			DeleteHeaderAllForms(req.Header, "anthropic-beta")
 		}
+	}
+	if err := checkFinalBetaHeader(ctx, options, req.Header); err != nil {
+		return nil, nil, err
 	}
 
 	if options.Capture != nil {

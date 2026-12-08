@@ -74,12 +74,12 @@ type RequestOptions struct {
 	// OriginalPolicy.
 	FilterSet func(context.Context) map[string]struct{}
 	// BetaOverride returns the provider's beta value and presence flag before
-	// body sanitization. Callers keep it consistent with the beta value later
-	// applied by ApplyOverrides so optional fields follow the final header.
+	// body sanitization. Builders also validate the actual header after provider
+	// overrides so group policies govern the value that will be dispatched.
 	BetaOverride func() (string, bool)
-	// CheckFinalBeta validates the resolved outbound beta header against group
-	// block policies before body sanitization and dispatch. Returning an error
-	// ends request preparation on both Messages and counting paths.
+	// CheckFinalBeta validates beta headers against group block policies before
+	// body sanitization and after provider overrides. Returning an error ends
+	// request preparation.
 	CheckFinalBeta func(context.Context, string) error
 	// ApplyOverrides applies enabled provider headers after authentication and
 	// platform defaults. Every builder requires this callback; configured
@@ -94,6 +94,21 @@ type RequestOptions struct {
 	// after header overrides. The callback is optional and synchronous;
 	// passthrough builders do not invoke it.
 	Capture func(*http.Request, []byte)
+}
+
+// checkFinalBetaHeader validates the actual outbound beta header after provider
+// overrides and group filtering have completed. It returns nil when validation
+// is unavailable or the final header is empty, and prevents legacy overrides
+// from bypassing the selected group's block policy.
+func checkFinalBetaHeader(ctx context.Context, options RequestOptions, headers http.Header) error {
+	if options.CheckFinalBeta == nil {
+		return nil
+	}
+	betaHeader := GetHeaderRaw(headers, "anthropic-beta")
+	if betaHeader == "" {
+		return nil
+	}
+	return options.CheckFinalBeta(ctx, betaHeader)
 }
 
 // SetAPIKeyAuthHeader writes token with the selected Anthropic API-key scheme.
@@ -298,6 +313,9 @@ func BuildRequest(ctx context.Context, body []byte, token, tokenType, modelID st
 		} else {
 			DeleteHeaderAllForms(req.Header, "anthropic-beta")
 		}
+	}
+	if err := checkFinalBetaHeader(ctx, options, req.Header); err != nil {
+		return nil, nil, err
 	}
 
 	if options.Debug != nil {

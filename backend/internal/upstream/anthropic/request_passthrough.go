@@ -126,6 +126,9 @@ func BuildRequestPassthrough(ctx context.Context, body []byte, token string, opt
 			DeleteHeaderAllForms(req.Header, "anthropic-beta")
 		}
 	}
+	if err := checkFinalBetaHeader(ctx, options, req.Header); err != nil {
+		return nil, nil, err
+	}
 
 	return req, body, nil
 }
