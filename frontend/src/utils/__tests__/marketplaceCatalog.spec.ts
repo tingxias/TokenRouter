@@ -112,6 +112,30 @@ describe('buildModelIndex', () => {
     })
   })
 
+  // Unsupported 4K values must not lower the searchable image quote below its
+  // displayed 1K or 2K prices.
+  it('summarizes image prices using only supported resolutions', () => {
+    const image: MarketplaceModel = {
+      id: 'img',
+      display_name: 'Image',
+      pricing: {
+        pricing_mode: 'image',
+        price_status: 'priced',
+        image_price_1k: 0.5,
+        image_price_2k: 0.25,
+        image_price_4k: 0.01,
+      },
+    }
+
+    const index = buildModelIndex([group(1, [image])])
+
+    expect(index[0].price).toEqual({
+      kind: 'image',
+      amount: 0.25,
+      varies: false,
+    })
+  })
+
   // Attribute search terms from every group are unioned without duplicates, so a term
   // configured on one route still finds the merged entry.
   it('unions attribute search terms', () => {

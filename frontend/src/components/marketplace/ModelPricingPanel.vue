@@ -3,7 +3,7 @@
     <!-- The toggle exposes expansion state while its trailing arrow follows the same state visually. -->
     <button
       type="button"
-      class="mt-3 flex w-full items-center justify-between gap-2 border-t border-gray-100 pt-3 text-sm font-medium text-primary-600 transition hover:text-primary-700 dark:border-dark-700 dark:text-primary-300 dark:hover:text-primary-200"
+      class="mt-3 flex w-full items-center justify-between gap-2 border-t border-gray-100 pt-3 text-sm font-medium text-gray-900 transition-colors hover:text-primary-600 focus-visible:text-primary-600 dark:border-dark-700 dark:text-white dark:hover:text-primary-500 dark:focus-visible:text-primary-500"
       data-testid="model-pricing-toggle"
       :aria-expanded="expanded"
       @click="expanded = !expanded"
@@ -453,14 +453,12 @@ function videoPricingRows(pricing: MarketplaceModelPricing): PricingRow[] {
   }))
 }
 
-// imagePricingRows emits supported image-resolution prices, including finite zero values.
-// Negative, missing, and nonfinite values are omitted. Rows keep the fixed
-// resolution order and per-image unit without time or reasoning multipliers.
+// imagePricingRows emits finite, nonnegative 1K and 2K image prices. Explicit zero
+// values remain visible as free tiers, while the unsupported 4K quote is omitted.
 function imagePricingRows(pricing: MarketplaceModelPricing): PricingRow[] {
   const values = [
     { key: '1k', label: '1K', price: pricing.image_price_1k },
     { key: '2k', label: '2K', price: pricing.image_price_2k },
-    { key: '4k', label: '4K', price: pricing.image_price_4k },
   ]
 
   return values.flatMap((item) => {

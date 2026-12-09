@@ -361,6 +361,7 @@ POST /api/v1/creative/runs/{id}/outputs/{index}/ack
 | Gemini / Google | HTTP code、message、status | `PERMISSION_DENIED` |
 
 - 分组禁用客户端协议时，在提供商选择、计费、重试和 fallback 之前返回 403 并记录 `LocalPolicyDenied`。模型列表 GET 不受生成协议开关限制。
+- 对话费用保护拒绝按当前协议返回：`400`（`request_cost_limit_exceeded`）表示单次预估超过上限，`429`（`rate_limit_exceeded`）表示并发软预占耗尽额度，`403` 表示无在途预占时余额或订阅不足，见[对话费用保护与并发软预占](../domains/routing_and_billing.md#chat_cost_guard)。
 - 错误响应隐去上游凭据、代理 URL、原始 service account、数据库错误和未脱敏请求正文。流式响应一旦开始，无法再写普通 JSON 错误，只能按流协议结束或发送协议允许的错误事件。
 
 ### 使用记录性能观测与计时
@@ -434,5 +435,6 @@ POST /api/v1/creative/runs/{id}/outputs/{index}/ack
 4. 确认响应格式为面板 envelope 还是 OpenAI、Anthropic、Google 协议格式，并验证流式开始后的错误路径。
 5. 同步更新后端路由接口测试、HTTP 与用例测试，以及前端 API 模块。
 6. 检查是否存在动态路由冲突，避免 wildcard 或子路径吞掉已移除或专用固定端点。
+7. 涉及 `/api/v1/admin/*` 接口、自定义 JSON 解码类型、动态配置 map 或管理响应 DTO 时，同步维护 `management_operations.go`、`JSONSchemaDefinition()`、`mcp/httpapi/redaction.go` 与前端 MCP 模块译名，并运行 `TestMCPCatalog*` 和 `TestMCPResponseDTOSensitiveKeysClassified`。
 
 相关文档：[上游提供商能力矩阵](upstream_provider_matrix.md)、[网关错误响应策略](gateway_error_policy.md)、[身份与租户](../domains/identity_and_tenancy.md)、[网关请求生命周期](../architecture/gateway_request_lifecycle.md)、[支付与权益](../domains/payments_and_entitlements.md)、[接口目录](index.md)。

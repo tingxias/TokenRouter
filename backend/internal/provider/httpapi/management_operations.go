@@ -2,7 +2,6 @@ package httpapi
 
 import (
 	"github.com/TokenFlux/TokenRouter/internal/provider"
-	"github.com/TokenFlux/TokenRouter/internal/provider/httpapi/dto"
 	"github.com/TokenFlux/TokenRouter/internal/provider/transfer"
 	"github.com/TokenFlux/TokenRouter/internal/server/adminapi"
 )
@@ -53,7 +52,7 @@ var ManagementOperations = map[string]*adminapi.Operation{
 		Path:        "/api/v1/admin/antigravity/oauth/refresh-token",
 		Sensitive:   true,
 		Response:    "file",
-		BrowserPath: "/admin/antigravity",
+		BrowserPath: "/admin/providers",
 		Input:       adminapi.Arguments("/api/v1/admin/antigravity/oauth/refresh-token", []string{}, (*AntigravityRefreshTokenRequest)(nil)),
 	}),
 	"gemini.oauth.auth_url.create": adminapi.Define(adminapi.Operation{
@@ -81,7 +80,7 @@ var ManagementOperations = map[string]*adminapi.Operation{
 		ReadOnly:    true,
 		Sensitive:   true,
 		Response:    "json",
-		BrowserPath: "/admin/gemini",
+		BrowserPath: "/admin/providers",
 		Input:       adminapi.Arguments("/api/v1/admin/gemini/oauth/capabilities", []string{}, nil),
 	}),
 	"gemini.oauth.exchange_code.create": adminapi.Define(adminapi.Operation{
@@ -121,7 +120,7 @@ var ManagementOperations = map[string]*adminapi.Operation{
 		ReadOnly:    true,
 		Sensitive:   true,
 		Response:    "json",
-		BrowserPath: "/admin/grok",
+		BrowserPath: "/admin/providers",
 		Input:       adminapi.Arguments("/api/v1/admin/grok/oauth/capabilities", []string{}, nil),
 	}),
 	"grok.oauth.create_from_oauth.create": adminapi.Define(adminapi.Operation{
@@ -178,7 +177,7 @@ var ManagementOperations = map[string]*adminapi.Operation{
 		Path:        "/api/v1/admin/grok/oauth/reconcile",
 		Sensitive:   true,
 		Response:    "json",
-		BrowserPath: "/admin/grok",
+		BrowserPath: "/admin/providers",
 		Input:       adminapi.Arguments("/api/v1/admin/grok/oauth/reconcile", []string{}, (*GrokOAuthReconcileRequest)(nil)),
 	}),
 	"grok.oauth.refresh_token.create": adminapi.Define(adminapi.Operation{
@@ -199,7 +198,7 @@ var ManagementOperations = map[string]*adminapi.Operation{
 		Path:        "/api/v1/admin/grok/oauth/refresh-token",
 		Sensitive:   true,
 		Response:    "file",
-		BrowserPath: "/admin/grok",
+		BrowserPath: "/admin/providers",
 		Input:       adminapi.Arguments("/api/v1/admin/grok/oauth/refresh-token", []string{}, (*GrokRefreshTokenRequest)(nil)),
 	}),
 	"grok.oauth.sso_token.create": adminapi.Define(adminapi.Operation{
@@ -224,7 +223,7 @@ var ManagementOperations = map[string]*adminapi.Operation{
 		Method:      "GET",
 		Path:        "/api/v1/admin/grok/providers/:id/quota",
 		Response:    "json",
-		BrowserPath: "/admin/grok",
+		BrowserPath: "/admin/providers",
 		Input:       adminapi.Arguments("/api/v1/admin/grok/providers/:id/quota", []string{}, nil),
 	}),
 	"grok.providers.refresh.create": adminapi.Define(adminapi.Operation{
@@ -237,7 +236,7 @@ var ManagementOperations = map[string]*adminapi.Operation{
 		Method:      "POST",
 		Path:        "/api/v1/admin/grok/providers/:id/refresh",
 		Response:    "json",
-		BrowserPath: "/admin/grok",
+		BrowserPath: "/admin/providers",
 		Input:       adminapi.Arguments("/api/v1/admin/grok/providers/:id/refresh", []string{}, nil),
 	}),
 	"grok.providers.reset_quota.create": adminapi.Define(adminapi.Operation{
@@ -250,7 +249,7 @@ var ManagementOperations = map[string]*adminapi.Operation{
 		Method:      "POST",
 		Path:        "/api/v1/admin/grok/providers/:id/reset-quota",
 		Response:    "json",
-		BrowserPath: "/admin/grok",
+		BrowserPath: "/admin/providers",
 		Input:       adminapi.Arguments("/api/v1/admin/grok/providers/:id/reset-quota", []string{}, nil),
 	}),
 	"grok.runtime_sanity.list": adminapi.Define(adminapi.Operation{
@@ -264,7 +263,7 @@ var ManagementOperations = map[string]*adminapi.Operation{
 		Path:        "/api/v1/admin/grok/runtime-sanity",
 		ReadOnly:    true,
 		Response:    "json",
-		BrowserPath: "/admin/grok",
+		BrowserPath: "/admin/providers",
 		Input:       adminapi.Arguments("/api/v1/admin/grok/runtime-sanity", []string{}, nil),
 	}),
 	"grok.sso_to_oauth.create": adminapi.Define(adminapi.Operation{
@@ -335,7 +334,7 @@ var ManagementOperations = map[string]*adminapi.Operation{
 		Path:        "/api/v1/admin/openai/providers/:id/quota",
 		ReadOnly:    true,
 		Response:    "json",
-		BrowserPath: "/admin/openai",
+		BrowserPath: "/admin/providers",
 		Input:       adminapi.Arguments("/api/v1/admin/openai/providers/:id/quota", []string{}, nil),
 	}),
 	"openai.providers.quota.refresh.create": adminapi.Define(adminapi.Operation{
@@ -348,7 +347,7 @@ var ManagementOperations = map[string]*adminapi.Operation{
 		Method:      "POST",
 		Path:        "/api/v1/admin/openai/providers/:id/quota/refresh",
 		Response:    "json",
-		BrowserPath: "/admin/openai",
+		BrowserPath: "/admin/providers",
 		Input:       adminapi.Arguments("/api/v1/admin/openai/providers/:id/quota/refresh", []string{}, nil),
 	}),
 	"openai.providers.refresh.create": adminapi.Define(adminapi.Operation{
@@ -361,7 +360,7 @@ var ManagementOperations = map[string]*adminapi.Operation{
 		Method:      "POST",
 		Path:        "/api/v1/admin/openai/providers/:id/refresh",
 		Response:    "json",
-		BrowserPath: "/admin/openai",
+		BrowserPath: "/admin/providers",
 		Input:       adminapi.Arguments("/api/v1/admin/openai/providers/:id/refresh", []string{}, nil),
 	}),
 	"openai.providers.reset_quota.create": adminapi.Define(adminapi.Operation{
@@ -378,7 +377,7 @@ var ManagementOperations = map[string]*adminapi.Operation{
 		Method:      "POST",
 		Path:        "/api/v1/admin/openai/providers/:id/reset-quota",
 		Response:    "json",
-		BrowserPath: "/admin/openai",
+		BrowserPath: "/admin/providers",
 		Input:       adminapi.Arguments("/api/v1/admin/openai/providers/:id/reset-quota", []string{}, nil),
 	}),
 	"openai.refresh_token.create": adminapi.Define(adminapi.Operation{
@@ -398,7 +397,7 @@ var ManagementOperations = map[string]*adminapi.Operation{
 		Path:        "/api/v1/admin/openai/refresh-token",
 		Sensitive:   true,
 		Response:    "file",
-		BrowserPath: "/admin/openai",
+		BrowserPath: "/admin/providers",
 		Input:       adminapi.Arguments("/api/v1/admin/openai/refresh-token", []string{}, (*OpenAIRefreshTokenRequest)(nil)),
 	}),
 	"providers.antigravity.default_model_mapping.list": adminapi.Define(adminapi.Operation{
@@ -482,7 +481,7 @@ var ManagementOperations = map[string]*adminapi.Operation{
 		Response:    "json",
 		BrowserPath: "/admin/provider-suppliers",
 		Output:      adminapi.JSONResponse((*provider.SupplierPreset)(nil)),
-		Input:       adminapi.Arguments("/api/v1/admin/provider-suppliers/:id", []string{"id"}, (*SupplierPresetRequest)(nil)),
+		Input:       adminapi.Arguments("/api/v1/admin/provider-suppliers/:id", nil, (*SupplierPresetRequest)(nil)),
 	}),
 	"provider_suppliers.delete": adminapi.Define(adminapi.Operation{
 		ID:          "provider_suppliers.delete",
@@ -493,7 +492,7 @@ var ManagementOperations = map[string]*adminapi.Operation{
 		Path:        "/api/v1/admin/provider-suppliers/:id",
 		Response:    "json",
 		BrowserPath: "/admin/provider-suppliers",
-		Input:       adminapi.Arguments("/api/v1/admin/provider-suppliers/:id", []string{"id"}, nil),
+		Input:       adminapi.Arguments("/api/v1/admin/provider-suppliers/:id", nil, nil),
 	}),
 	"provider_suppliers.keys.create": adminapi.Define(adminapi.Operation{
 		ID:          "provider_suppliers.keys.create",
@@ -506,7 +505,7 @@ var ManagementOperations = map[string]*adminapi.Operation{
 		Response:    adminapi.ResponseBrowser,
 		BrowserPath: "/admin/provider-suppliers",
 		Output:      adminapi.JSONResponse([]provider.SupplierKey(nil)),
-		Input:       adminapi.Arguments("/api/v1/admin/provider-suppliers/:id/keys", []string{"id"}, (*SupplierKeyBatchRequest)(nil)),
+		Input:       adminapi.Arguments("/api/v1/admin/provider-suppliers/:id/keys", nil, (*SupplierKeyBatchRequest)(nil)),
 	}),
 	"provider_suppliers.keys.update": adminapi.Define(adminapi.Operation{
 		ID:          "provider_suppliers.keys.update",
@@ -519,7 +518,7 @@ var ManagementOperations = map[string]*adminapi.Operation{
 		Response:    adminapi.ResponseBrowser,
 		BrowserPath: "/admin/provider-suppliers",
 		Output:      adminapi.JSONResponse((*provider.SupplierKey)(nil)),
-		Input:       adminapi.Arguments("/api/v1/admin/provider-suppliers/:id/keys/:key_id", []string{"id", "key_id"}, (*provider.SupplierKeyInput)(nil)),
+		Input:       adminapi.Arguments("/api/v1/admin/provider-suppliers/:id/keys/:key_id", nil, (*provider.SupplierKeyInput)(nil)),
 	}),
 	"provider_suppliers.keys.delete": adminapi.Define(adminapi.Operation{
 		ID:          "provider_suppliers.keys.delete",
@@ -530,7 +529,7 @@ var ManagementOperations = map[string]*adminapi.Operation{
 		Path:        "/api/v1/admin/provider-suppliers/:id/keys/:key_id",
 		Response:    "json",
 		BrowserPath: "/admin/provider-suppliers",
-		Input:       adminapi.Arguments("/api/v1/admin/provider-suppliers/:id/keys/:key_id", []string{"id", "key_id"}, nil),
+		Input:       adminapi.Arguments("/api/v1/admin/provider-suppliers/:id/keys/:key_id", nil, nil),
 	}),
 	"providers.batch_clear_error.create": adminapi.Define(adminapi.Operation{
 		ID:     "providers.batch_clear_error.create",
@@ -703,7 +702,7 @@ var ManagementOperations = map[string]*adminapi.Operation{
 		Response:    "json",
 		BrowserPath: "/admin/providers",
 		Idempotent:  true,
-		Output:      adminapi.JSONResponse((*dto.Provider)(nil)),
+		Output:      adminapi.JSONResponse((*ProviderWithConcurrency)(nil)),
 		Input:       adminapi.Arguments("/api/v1/admin/providers", []string{}, (*CreateProviderRequest)(nil)),
 	}),
 	"providers.data.create": adminapi.Define(adminapi.Operation{
@@ -836,7 +835,7 @@ var ManagementOperations = map[string]*adminapi.Operation{
 		ReadOnly:    true,
 		Response:    "json",
 		BrowserPath: "/admin/providers",
-		Output:      adminapi.JSONResponse((*dto.Provider)(nil)),
+		Output:      adminapi.JSONResponse((*ProviderWithConcurrency)(nil)),
 		Input:       adminapi.Arguments("/api/v1/admin/providers/:id", []string{}, nil),
 	}),
 	"providers.import.codex_session.create": adminapi.Define(adminapi.Operation{
@@ -850,6 +849,7 @@ var ManagementOperations = map[string]*adminapi.Operation{
 			"their documented meanings.",
 		Method:      "POST",
 		Path:        "/api/v1/admin/providers/import/codex-session",
+		Sensitive:   true,
 		Response:    "json",
 		BrowserPath: "/admin/providers",
 		Idempotent:  true,
@@ -897,7 +897,8 @@ var ManagementOperations = map[string]*adminapi.Operation{
 		Description: "SyncUpstreamModels loads provider credentials and requests a live supported-model list. " +
 			"Lookup failures map to 404, configuration or unsupported errors to 400, and other query " +
 			"failures to sanitized 502 responses. The query uses saved provider settings and rejects " +
-			"configuration overrides. OpenCode also returns catalogue protocol suggestions.",
+			"configuration overrides. OpenCode returns catalogue protocol suggestions, and Qoder returns " +
+			"synchronized desktop catalog sync_status.",
 		Method:      "POST",
 		Path:        "/api/v1/admin/providers/:id/models/sync-upstream",
 		Response:    "json",
@@ -914,6 +915,7 @@ var ManagementOperations = map[string]*adminapi.Operation{
 			"configuration write. Omitted body fields follow the HTTP handler defaults.",
 		Method:      "POST",
 		Path:        "/api/v1/admin/providers/models/sync-upstream-preview",
+		Sensitive:   true,
 		Response:    "json",
 		BrowserPath: "/admin/providers",
 		Input:       adminapi.Arguments("/api/v1/admin/providers/models/sync-upstream-preview", []string{}, (*ProviderModelsSyncPreviewRequest)(nil)),
@@ -987,7 +989,7 @@ var ManagementOperations = map[string]*adminapi.Operation{
 		Method:      "PUT",
 		Path:        "/api/v1/admin/providers/:id/ollama-cloud-usage/session",
 		Sensitive:   true,
-		Response:    "file",
+		Response:    adminapi.ResponseJSON,
 		BrowserPath: "/admin/providers",
 		Input:       adminapi.Arguments("/api/v1/admin/providers/:id/ollama-cloud-usage/session", []string{}, (*ollamaCloudUsageSessionRequest)(nil)),
 	}),
@@ -1163,6 +1165,7 @@ var ManagementOperations = map[string]*adminapi.Operation{
 			"null and empty collections retain their documented meanings.",
 		Method:      "POST",
 		Path:        "/api/v1/admin/providers/sync/crs",
+		Sensitive:   true,
 		Response:    "json",
 		BrowserPath: "/admin/providers",
 		Input:       adminapi.Arguments("/api/v1/admin/providers/sync/crs", []string{}, (*SyncFromCRSRequest)(nil)),
@@ -1177,6 +1180,7 @@ var ManagementOperations = map[string]*adminapi.Operation{
 			"explicit null and empty collections retain their documented meanings.",
 		Method:      "POST",
 		Path:        "/api/v1/admin/providers/sync/crs/preview",
+		Sensitive:   true,
 		Response:    "json",
 		BrowserPath: "/admin/providers",
 		Input:       adminapi.Arguments("/api/v1/admin/providers/sync/crs/preview", []string{}, (*PreviewFromCRSRequest)(nil)),
@@ -1213,14 +1217,16 @@ var ManagementOperations = map[string]*adminapi.Operation{
 		Module:  "providers",
 		Title:   "Test provider",
 		TitleZH: "测试提供商",
-		Description: "Test binds a decimal provider ID and optional JSON body before synchronous SSE execution. " +
-			"EOF admits platform defaults, malformed JSON returns 400, and a nonempty test_type takes " +
-			"precedence over test_mode. A failed test returns before recovery.  Successful tests can " +
-			"invoke the optional recovery callback with the HTTP context. Recovery errors are recorded on " +
-			"Gin after streaming has completed, so they do not replace already emitted test events. " +
-			"Protocol and test-kind eligibility, upstream execution and event failures remain with the " +
-			"shared test service. Omitted body fields follow the HTTP handler defaults; explicit null and " +
-			"empty collections retain their documented meanings.",
+		Description: "Test binds a decimal provider ID and optional JSON body (up to 16 MiB) before synchronous SSE " +
+			"execution. EOF admits platform defaults, malformed JSON returns 400, and a nonempty test_type " +
+			"(text, image, or decision) takes precedence over test_mode. Supports protocol selection " +
+			"(responses, chat_completions, anthropic, gemini, systemone, deepseek_search, deepseek_fetch, " +
+			"deepseek_ocr, deepseek_tts, deepseek_asr), group_id attribute profiles, systemone decision " +
+			"payloads, and deepseek_tool inputs. A failed test returns before recovery. Successful tests " +
+			"can invoke the optional recovery callback with the HTTP context. Recovery errors are recorded " +
+			"on Gin after streaming has completed, so they do not replace already emitted test events. " +
+			"Omitted body fields follow the HTTP handler defaults; explicit null and empty collections " +
+			"retain their documented meanings.",
 		Method:        "POST",
 		Path:          "/api/v1/admin/providers/:id/test",
 		Response:      "sse",
@@ -1277,7 +1283,7 @@ var ManagementOperations = map[string]*adminapi.Operation{
 		Path:        "/api/v1/admin/providers/:id",
 		Response:    "json",
 		BrowserPath: "/admin/providers",
-		Output:      adminapi.JSONResponse((*dto.Provider)(nil)),
+		Output:      adminapi.JSONResponse((*ProviderWithConcurrency)(nil)),
 		Input:       adminapi.Arguments("/api/v1/admin/providers/:id", []string{}, (*UpdateProviderRequest)(nil)),
 	}),
 	"providers.upstream_balance_alert.list": adminapi.Define(adminapi.Operation{
@@ -1403,7 +1409,7 @@ var ManagementOperations = map[string]*adminapi.Operation{
 		Method:      "POST",
 		Path:        "/api/v1/admin/scheduled-test-plans",
 		Response:    "json",
-		BrowserPath: "/admin/scheduled-test-plans",
+		BrowserPath: "/admin/providers",
 		Input:       adminapi.Arguments("/api/v1/admin/scheduled-test-plans", []string{}, (*createScheduledTestPlanRequest)(nil)),
 	}),
 	"scheduled_test_plans.delete": adminapi.Define(adminapi.Operation{
@@ -1417,7 +1423,7 @@ var ManagementOperations = map[string]*adminapi.Operation{
 		Method:      "DELETE",
 		Path:        "/api/v1/admin/scheduled-test-plans/:id",
 		Response:    "json",
-		BrowserPath: "/admin/scheduled-test-plans",
+		BrowserPath: "/admin/providers",
 		Input:       adminapi.Arguments("/api/v1/admin/scheduled-test-plans/:id", []string{}, nil),
 	}),
 	"scheduled_test_plans.results.list": adminapi.Define(adminapi.Operation{
@@ -1431,7 +1437,7 @@ var ManagementOperations = map[string]*adminapi.Operation{
 		Path:        "/api/v1/admin/scheduled-test-plans/:id/results",
 		ReadOnly:    true,
 		Response:    "json",
-		BrowserPath: "/admin/scheduled-test-plans",
+		BrowserPath: "/admin/providers",
 		Input:       adminapi.Arguments("/api/v1/admin/scheduled-test-plans/:id/results", []string{"limit"}, nil),
 	}),
 	"scheduled_test_plans.update": adminapi.Define(adminapi.Operation{
@@ -1446,13 +1452,13 @@ var ManagementOperations = map[string]*adminapi.Operation{
 		Method:      "PUT",
 		Path:        "/api/v1/admin/scheduled-test-plans/:id",
 		Response:    "json",
-		BrowserPath: "/admin/scheduled-test-plans",
+		BrowserPath: "/admin/providers",
 		Input:       adminapi.Arguments("/api/v1/admin/scheduled-test-plans/:id", []string{}, (*updateScheduledTestPlanRequest)(nil)),
 	}),
 	"settings.openai_403_cooldown.list": adminapi.Define(adminapi.Operation{
 		ID:     "settings.openai_403_cooldown.list",
 		Module: "settings",
-		Title:  "Get Open AI403 Cooldown Settings",
+		Title:  "Get OpenAI 403 Cooldown Settings",
 		Description: "GetOpenAI403CooldownSettings returns the effective forbidden-response cooldown and " +
 			"repeated-error escalation policy. Read failures use the common mapping; the returned " +
 			"settings retain minute-based durations and threshold counts. This operation is available " +
@@ -1467,7 +1473,7 @@ var ManagementOperations = map[string]*adminapi.Operation{
 	"settings.openai_403_cooldown.update": adminapi.Define(adminapi.Operation{
 		ID:     "settings.openai_403_cooldown.update",
 		Module: "settings",
-		Title:  "Update Open AI403 Cooldown Settings",
+		Title:  "Update OpenAI 403 Cooldown Settings",
 		Description: "UpdateOpenAI403CooldownSettings binds cooldown fields and defaults omitted threshold " +
 			"pointers before saving. Explicit pointer values override those defaults, and a failed " +
 			"readback reports an error after the validated write has completed. Omitted body fields " +
@@ -1483,7 +1489,7 @@ var ManagementOperations = map[string]*adminapi.Operation{
 	"settings.openai_images_oauth_unavailable_cooldown.list": adminapi.Define(adminapi.Operation{
 		ID:     "settings.openai_images_oauth_unavailable_cooldown.list",
 		Module: "settings",
-		Title:  "Get Open AI Images OAuth Unavailable Cooldown Settings",
+		Title:  "Get OpenAI Images OAuth Unavailable Cooldown Settings",
 		Description: "GetOpenAIImagesOAuthUnavailableCooldownSettings returns the effective image-unavailability " +
 			"cooldown duration in minutes. Configure the borrowed settings service before mounting this " +
 			"read endpoint. Read failures retain the common domain mapping, and success uses the " +
@@ -1498,7 +1504,7 @@ var ManagementOperations = map[string]*adminapi.Operation{
 	"settings.openai_images_oauth_unavailable_cooldown.update": adminapi.Define(adminapi.Operation{
 		ID:     "settings.openai_images_oauth_unavailable_cooldown.update",
 		Module: "settings",
-		Title:  "Update Open AI Images OAuth Unavailable Cooldown Settings",
+		Title:  "Update OpenAI Images OAuth Unavailable Cooldown Settings",
 		Description: "UpdateOpenAIImagesOAuthUnavailableCooldownSettings binds and saves the image-unavailability " +
 			"duration and returns its validated settings object. Binding and setter failures return 400; " +
 			"this endpoint sends the setter's object directly after success. Omitted body fields follow " +
@@ -1544,7 +1550,7 @@ var ManagementOperations = map[string]*adminapi.Operation{
 	"settings.rate_limit_429_cooldown.list": adminapi.Define(adminapi.Operation{
 		ID:     "settings.rate_limit_429_cooldown.list",
 		Module: "settings",
-		Title:  "Get Rate Limit429 Cooldown Settings",
+		Title:  "Get Rate Limit 429 Cooldown Settings",
 		Description: "GetRateLimit429CooldownSettings returns the effective default 429 avoidance policy from " +
 			"runtime settings. Read failures use the common domain mapping; the response encodes " +
 			"enablement and its duration in seconds. This operation is available through read_operation.",
@@ -1558,7 +1564,7 @@ var ManagementOperations = map[string]*adminapi.Operation{
 	"settings.rate_limit_429_cooldown.update": adminapi.Define(adminapi.Operation{
 		ID:     "settings.rate_limit_429_cooldown.update",
 		Module: "settings",
-		Title:  "Update Rate Limit429 Cooldown Settings",
+		Title:  "Update Rate Limit 429 Cooldown Settings",
 		Description: "UpdateRateLimit429CooldownSettings binds and validates default 429 avoidance settings before " +
 			"readback. Setter failures return 400, while readback failures use the shared mapping after " +
 			"the policy has already been saved. Omitted body fields follow the HTTP handler defaults; " +
@@ -1611,26 +1617,26 @@ type ProviderBatchCreateRequest struct {
 
 // ProviderBatchRefreshRequest carries the administrative request decoded by its existing HTTP handler.
 type ProviderBatchRefreshRequest struct {
-	ProviderIDs []int64 `json:"provider_ids"` // requested provider identifier list
+	ProviderIDs []int64 `json:"provider_ids" binding:"required,min=1"` // requested provider identifier list
 }
 
 // ProviderBatchDeleteRequest carries the administrative request decoded by its existing HTTP handler.
 type ProviderBatchDeleteRequest struct {
-	ProviderIDs []int64 `json:"provider_ids"` // requested provider identifier list
+	ProviderIDs []int64 `json:"provider_ids" binding:"required,min=1"` // requested provider identifier list
 }
 
 // ProviderBatchClearErrorRequest carries the administrative request decoded by its existing HTTP handler.
 type ProviderBatchClearErrorRequest struct {
-	ProviderIDs []int64 `json:"provider_ids"` // requested provider identifier list
+	ProviderIDs []int64 `json:"provider_ids" binding:"required,min=1"` // requested provider identifier list
 }
 
 // ProviderModelsSyncPreviewRequest selects temporary credentials or a saved supplier key for an unsaved model query.
 type ProviderModelsSyncPreviewRequest struct {
-	ProviderMode string                         `json:"provider_mode,omitempty"`     // selected OpenCode service mode
+	ProviderMode string                         `json:"provider_mode,omitempty"`     // selected provider service mode, such as payg, coding, or go
 	Platform     string                         `json:"platform" binding:"required"` // temporary upstream platform identifier
 	Type         string                         `json:"type" binding:"required"`     // temporary provider authentication kind
 	BaseURL      string                         `json:"base_url"`                    // temporary URL, omitted for a saved key
-	APIKey       string                         `json:"api_key"`                     // temporary API Key, required without a saved key
+	APIKey       string                         `json:"api_key"`                     // temporary API key, required without a saved key
 	SupplierKey  *provider.SupplierKeyReference `json:"supplier_key,omitempty"`      // saved supplier key resolved by the server
 }
 

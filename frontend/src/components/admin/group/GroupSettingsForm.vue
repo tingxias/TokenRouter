@@ -199,7 +199,7 @@
             <span
               v-for="groupId in form.copy_providers_from_group_ids"
               :key="groupId"
-              class="inline-flex max-w-full items-center gap-2 rounded-compact bg-primary-100 px-2 py-1 text-xs text-primary-700 dark:bg-primary-900/30 dark:text-primary-300"
+              class="inline-flex max-w-full items-center gap-2 rounded-compact border border-black/6 bg-surface-subtle px-2 py-1 text-xs text-gray-700 dark:border-dark-700 dark:text-dark-200"
             >
               <span class="min-w-0 break-all">{{ copyGroupLabel(groupId) }}</span>
               <button
@@ -259,10 +259,10 @@
           <p class="input-hint">{{ t('admin.groups.scheduler.hint') }}</p>
           <div
             v-if="form.scheduler_type === 'advanced'"
-            class="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-surface border border-gray-200 bg-gray-50/50 p-4 dark:border-dark-600 dark:bg-dark-800/40"
+            class="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-surface border border-gray-200 bg-surface-subtle p-4 dark:border-dark-600"
           >
             <div class="min-w-0">
-              <span class="text-sm font-medium text-primary-900 dark:text-dark-50">{{
+              <span class="text-sm font-medium text-ink-ui">{{
                 t('admin.groups.advancedSchedulerOverrides.label')
               }}</span>
               <p class="input-hint">{{ advancedSummary }}</p>
@@ -326,7 +326,7 @@
         />
         <div
           v-if="form.availability_probe_enabled"
-          class="grid gap-4 rounded-surface border border-gray-200 bg-gray-50/50 p-4 dark:border-dark-600 dark:bg-dark-800/40 md:grid-cols-2"
+          class="grid gap-4 rounded-surface border border-gray-200 bg-surface-subtle p-4 dark:border-dark-600 md:grid-cols-2"
         >
           <div data-group-field="probe-protocol">
             <label :for="`${idPrefix}-probe-protocol`" class="input-label">{{
@@ -510,7 +510,7 @@
           </div>
         </div>
         <div class="border-t border-gray-200 pt-4 dark:border-dark-600">
-          <p class="mb-2 text-sm font-medium text-primary-900 dark:text-dark-50">
+          <p class="mb-2 text-sm font-medium text-ink-ui">
             {{ t('admin.groups.openaiFast.allowedTiers') }}
           </p>
           <div class="space-y-3">
@@ -568,7 +568,57 @@
             />
             <p class="input-hint">{{ t('admin.groups.anthropicPolicy.context1mPolicyHint') }}</p>
           </div>
+          <div>
+            <label :for="`${idPrefix}-anthropic-cache-breakpoint-policy`" class="input-label">
+              {{ t('admin.groups.anthropicPolicy.cacheBreakpointPolicy') }}
+            </label>
+            <Select
+              :id="`${idPrefix}-anthropic-cache-breakpoint-policy`"
+              v-model="form.anthropic_cache_breakpoint_policy"
+              data-setting="anthropic_cache_breakpoint_policy"
+              :aria-label="t('admin.groups.anthropicPolicy.cacheBreakpointPolicy')"
+              :options="anthropicCacheBreakpointPolicyOptions"
+              :searchable="false"
+            />
+            <p class="input-hint">
+              {{ t('admin.groups.anthropicPolicy.cacheBreakpointPolicyHint') }}
+            </p>
+          </div>
+          <div>
+            <label :for="`${idPrefix}-anthropic-cache-ttl-policy`" class="input-label">
+              {{ t('admin.groups.anthropicPolicy.cacheTTLPolicy') }}
+            </label>
+            <Select
+              :id="`${idPrefix}-anthropic-cache-ttl-policy`"
+              v-model="form.anthropic_cache_ttl_policy"
+              data-setting="anthropic_cache_ttl_policy"
+              :aria-label="t('admin.groups.anthropicPolicy.cacheTTLPolicy')"
+              :options="anthropicCacheTTLPolicyOptions"
+              :searchable="false"
+            />
+            <p class="input-hint">{{ t('admin.groups.anthropicPolicy.cacheTTLPolicyHint') }}</p>
+          </div>
         </div>
+        <Collapse :open="form.anthropic_cache_breakpoint_policy !== 'passthrough'" unmount-on-hide>
+          <SettingsSubpanel>
+            <div>
+              <label :for="`${idPrefix}-anthropic-cache-breakpoint-mode`" class="input-label">
+                {{ t('admin.groups.anthropicPolicy.cacheBreakpointMode') }}
+              </label>
+              <Select
+                :id="`${idPrefix}-anthropic-cache-breakpoint-mode`"
+                v-model="form.anthropic_cache_breakpoint_mode"
+                data-setting="anthropic_cache_breakpoint_mode"
+                :aria-label="t('admin.groups.anthropicPolicy.cacheBreakpointMode')"
+                :options="anthropicCacheBreakpointModeOptions"
+                :searchable="false"
+              />
+              <p class="input-hint">
+                {{ t('admin.groups.anthropicPolicy.cacheBreakpointModeHint') }}
+              </p>
+            </div>
+          </SettingsSubpanel>
+        </Collapse>
       </SettingsSection>
       <SettingsSection :title="t('admin.groups.settings.reasoning')">
         <ReasoningEffortPolicyFields
@@ -896,8 +946,9 @@ const fastDisallowedActionOptions = computed(() => [
   { value: 'block', label: t('admin.groups.openaiFast.actionBlock') },
   { value: 'filter', label: t('admin.groups.openaiFast.actionFilter') },
 ])
-// anthropicFastPolicyOptions and anthropicContext1MPolicyOptions provide localized choices for
-// group-scoped Anthropic Fast Mode and 1M context handling.
+// anthropicFastPolicyOptions, anthropicContext1MPolicyOptions, and the three
+// anthropicCache* option lists provide localized choices for group-scoped Anthropic Fast Mode,
+// 1M context, and prompt-cache policies.
 const anthropicFastPolicyOptions = computed(() => [
   { value: 'follow_request', label: t('admin.groups.anthropicPolicy.fastFollowRequest') },
   { value: 'force_fast', label: t('admin.groups.anthropicPolicy.fastForceFast') },
@@ -908,6 +959,27 @@ const anthropicContext1MPolicyOptions = computed(() => [
   { value: 'pass', label: t('admin.groups.anthropicPolicy.context1mPass') },
   { value: 'filter', label: t('admin.groups.anthropicPolicy.context1mFilter') },
   { value: 'block', label: t('admin.groups.anthropicPolicy.context1mBlock') },
+])
+const anthropicCacheBreakpointPolicyOptions = computed(() => [
+  { value: 'passthrough', label: t('admin.groups.anthropicPolicy.cacheBreakpointPassthrough') },
+  {
+    value: 'converted_only',
+    label: t('admin.groups.anthropicPolicy.cacheBreakpointConvertedOnly'),
+  },
+  {
+    value: 'inject_if_missing',
+    label: t('admin.groups.anthropicPolicy.cacheBreakpointInjectIfMissing'),
+  },
+  { value: 'rewrite', label: t('admin.groups.anthropicPolicy.cacheBreakpointRewrite') },
+])
+const anthropicCacheBreakpointModeOptions = computed(() => [
+  { value: 'explicit', label: t('admin.groups.anthropicPolicy.cacheBreakpointModeExplicit') },
+  { value: 'top_level', label: t('admin.groups.anthropicPolicy.cacheBreakpointModeTopLevel') },
+])
+const anthropicCacheTTLPolicyOptions = computed(() => [
+  { value: 'follow_request', label: t('admin.groups.anthropicPolicy.cacheTTLFollowRequest') },
+  { value: '5m', label: t('admin.groups.anthropicPolicy.cacheTTL5m') },
+  { value: '1h', label: t('admin.groups.anthropicPolicy.cacheTTL1h') },
 ])
 // normalizedAllowedFastTiers, allowPriorityTier, allowUltrafastTier, priorityTierToggleDisabled,
 // ultrafastTierToggleDisabled, and fastDisallowedActionDisabled derive toggle values and disable

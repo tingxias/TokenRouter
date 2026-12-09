@@ -240,7 +240,7 @@
             <template #trigger>
               <button
                 type="button"
-                class="inline-flex h-7 w-7 items-center justify-center rounded-control text-gray-400 transition-colors hover:bg-gray-100 hover:text-primary-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary-500/40 dark:text-gray-500 dark:hover:bg-dark-800 dark:hover:text-primary-400"
+                class="inline-flex h-7 w-7 items-center justify-center rounded-control text-gray-400 transition-colors hover:bg-surface-hover hover:text-gray-900 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary-500/40 dark:text-gray-500 dark:hover:text-white"
                 :aria-label="t('admin.settings.scheduling.advancedHelp.trigger')"
                 :title="t('admin.settings.scheduling.advancedHelp.trigger')"
               >
@@ -503,18 +503,6 @@
         v-model="form.enable_metadata_passthrough"
         :label="t('admin.settings.gatewayForwarding.metadataPassthrough')"
         :hint="t('admin.settings.gatewayForwarding.metadataPassthroughHint')"
-      />
-      <SettingToggleRow
-        id="enable-anthropic-cache-ttl-1h-injection"
-        v-model="form.enable_anthropic_cache_ttl_1h_injection"
-        :label="t('admin.settings.gatewayForwarding.anthropicCacheTTL1hInjection')"
-        :hint="t('admin.settings.gatewayForwarding.anthropicCacheTTL1hInjectionHint')"
-      />
-      <SettingToggleRow
-        id="rewrite-message-cache-control"
-        v-model="form.rewrite_message_cache_control"
-        :label="t('admin.settings.gatewayForwarding.rewriteMessageCacheControl')"
-        :hint="t('admin.settings.gatewayForwarding.rewriteMessageCacheControlHint')"
       />
       <SettingToggleRow
         id="enable-client-dateline-normalization"
@@ -782,6 +770,77 @@
         :label="t('admin.settings.user_error_view.label')"
         :hint="t('admin.settings.user_error_view.description')"
       />
+    </SettingsSection>
+  </SettingsCard>
+
+  <!-- Pre-flight chat cost estimation and concurrent soft-hold controls. -->
+  <SettingsCard
+    v-show="activeGatewaySection === 'general'"
+    v-content-reveal="activeGatewaySection === 'general'"
+    data-testid="gateway-card-chat-cost-guard"
+    :title="t('admin.settings.chatCostGuard.title')"
+    :description="t('admin.settings.chatCostGuard.description')"
+  >
+    <SettingsSection>
+      <SettingToggleRow
+        id="chat-cost-guard-enabled"
+        v-model="form.chat_cost_guard_enabled"
+        :label="t('admin.settings.chatCostGuard.enabled')"
+        :hint="t('admin.settings.chatCostGuard.enabledHint')"
+        testid="chat-cost-guard-enabled"
+      />
+      <SettingRow
+        id="chat-cost-guard-max-request-cost"
+        field
+        label-for="chat-cost-guard-max-request-cost"
+        :label="t('admin.settings.chatCostGuard.maxRequestCost')"
+        :hint="t('admin.settings.chatCostGuard.maxRequestCostHint')"
+      >
+        <input
+          id="chat-cost-guard-max-request-cost"
+          v-model.number="form.chat_cost_guard_max_request_cost"
+          type="number"
+          min="0"
+          step="any"
+          class="input"
+          data-testid="chat-cost-guard-max-request-cost"
+        />
+      </SettingRow>
+      <SettingRow
+        id="chat-cost-guard-overdraft-tolerance"
+        field
+        label-for="chat-cost-guard-overdraft-tolerance"
+        :label="t('admin.settings.chatCostGuard.overdraftTolerance')"
+        :hint="t('admin.settings.chatCostGuard.overdraftToleranceHint')"
+      >
+        <input
+          id="chat-cost-guard-overdraft-tolerance"
+          v-model.number="form.chat_cost_guard_overdraft_tolerance"
+          type="number"
+          min="0"
+          step="any"
+          class="input"
+          data-testid="chat-cost-guard-overdraft-tolerance"
+        />
+      </SettingRow>
+      <SettingRow
+        id="chat-cost-guard-estimate-multiplier"
+        field
+        label-for="chat-cost-guard-estimate-multiplier"
+        :label="t('admin.settings.chatCostGuard.estimateMultiplier')"
+        :hint="t('admin.settings.chatCostGuard.estimateMultiplierHint')"
+      >
+        <input
+          id="chat-cost-guard-estimate-multiplier"
+          v-model.number="form.chat_cost_guard_estimate_multiplier"
+          type="number"
+          min="0.1"
+          max="5"
+          step="0.1"
+          class="input"
+          data-testid="chat-cost-guard-estimate-multiplier"
+        />
+      </SettingRow>
     </SettingsSection>
   </SettingsCard>
 </template>

@@ -201,3 +201,15 @@ describe('video marketplace prices', () => {
     expect(unsupportedStringComputed.value).toBe('1.234,50')
   })
 })
+
+// Marketplace image quotes remain usable through 1K or 2K prices; a 4K-only
+// provider quote does not create a customer-facing image price tier.
+it('ignores unsupported 4K-only image quotes', () => {
+  expect(
+    pricingKind({
+      pricing_mode: 'image',
+      price_status: 'priced',
+      image_price_4k: 0.1,
+    }),
+  ).toBe('unpriced')
+})

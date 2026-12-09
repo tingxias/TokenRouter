@@ -445,8 +445,6 @@ export interface SystemSettings extends AuthSourceDefaultFields {
   enable_claude_oauth_system_prompt_injection: boolean // Enable claude OAuth system prompt injection.
   claude_oauth_system_prompt: string // Claude OAuth system prompt.
   claude_oauth_system_prompt_blocks: string // Claude OAuth system prompt blocks.
-  enable_anthropic_cache_ttl_1h_injection: boolean // Enable anthropic cache ttl 1h injection.
-  rewrite_message_cache_control: boolean // Rewrite message cache control.
   enable_client_dateline_normalization: boolean // Enable client dateline normalization.
   antigravity_user_agent_version: string // Antigravity user agent version.
   openai_codex_user_agent: string // Openai codex user agent.
@@ -540,6 +538,10 @@ export interface SystemSettings extends AuthSourceDefaultFields {
   balance_low_notify_threshold: number // Balance low notify threshold.
   balance_low_notify_recharge_url: string // Balance low notify recharge URL.
   subscription_expiry_notify_enabled: boolean // Subscription expiry notify enabled.
+  chat_cost_guard_enabled: boolean // Enables pre-flight chat cost checks and holds.
+  chat_cost_guard_max_request_cost: number // Global single-request estimated cost cap, 0 disables.
+  chat_cost_guard_overdraft_tolerance: number // Allowed overdraft buffer for positive accounts.
+  chat_cost_guard_estimate_multiplier: number // Safety multiplier applied to estimated request cost.
   provider_quota_notify_enabled: boolean // Provider quota notify enabled.
   provider_quota_notify_emails: NotifyEmailEntry[] // Provider quota notify emails.
   allow_user_view_error_requests: boolean // Allow user view error requests.
@@ -740,8 +742,6 @@ export interface UpdateSettingsRequest extends AuthSourceDefaultFields {
   enable_claude_oauth_system_prompt_injection?: boolean // Enable claude OAuth system prompt injection.
   claude_oauth_system_prompt?: string // Claude OAuth system prompt.
   claude_oauth_system_prompt_blocks?: string // Claude OAuth system prompt blocks.
-  enable_anthropic_cache_ttl_1h_injection?: boolean // Enable anthropic cache ttl 1h injection.
-  rewrite_message_cache_control?: boolean // Rewrite message cache control.
   enable_client_dateline_normalization?: boolean // Enable client dateline normalization.
   antigravity_user_agent_version?: string // Antigravity user agent version.
   openai_codex_user_agent?: string // Openai codex user agent.
@@ -818,6 +818,10 @@ export interface UpdateSettingsRequest extends AuthSourceDefaultFields {
   balance_low_notify_threshold?: number // Balance low notify threshold.
   balance_low_notify_recharge_url?: string // Balance low notify recharge URL.
   subscription_expiry_notify_enabled?: boolean // Subscription expiry notify enabled.
+  chat_cost_guard_enabled?: boolean // Enables pre-flight chat cost checks and holds.
+  chat_cost_guard_max_request_cost?: number // Global single-request estimated cost cap, 0 disables.
+  chat_cost_guard_overdraft_tolerance?: number // Allowed overdraft buffer for positive accounts.
+  chat_cost_guard_estimate_multiplier?: number // Safety multiplier applied to estimated request cost.
   provider_quota_notify_enabled?: boolean // Provider quota notify enabled.
   provider_quota_notify_emails?: NotifyEmailEntry[] // Provider quota notify emails.
   allow_user_view_error_requests?: boolean // Allow user view error requests.

@@ -69,7 +69,7 @@ const emit = defineEmits<{
 const generatedId = useId()
 const panelId = computed(() => props.tooltipId ?? (props.interactive ? generatedId : undefined))
 
-// panelObserver follows interactive panel dimensions after mounting, while mounted
+// panelObserver follows tooltip panel dimensions after mounting, while mounted
 // and globalListenersAttached scope document and viewport listeners to visible
 // panels and guarantee teardown before unmount.
 let panelObserver: ResizeObserver | undefined
@@ -350,11 +350,12 @@ function updatePosition() {
   }
 }
 
-// Interactive content can resize independently of scrolling; observe its dimensions
-// when supported, and attach global listeners only if the tooltip mounts open.
+// Tooltip content can resize while visible, such as when dynamic copy hints or
+// interactive controls change its dimensions; observe panel size when supported,
+// and attach global listeners only if the tooltip mounts open.
 onMounted(() => {
   mounted = true
-  if (props.interactive && typeof ResizeObserver !== 'undefined' && tooltipRef.value) {
+  if (typeof ResizeObserver !== 'undefined' && tooltipRef.value) {
     panelObserver = new ResizeObserver(onViewportChange)
     panelObserver.observe(tooltipRef.value)
   }
@@ -390,7 +391,7 @@ onBeforeUnmount(() => {
       <Icon
         name="infoCircle"
         size="sm"
-        class="h-4 w-4 cursor-help text-gray-400 transition-colors hover:text-primary-600 dark:text-gray-500 dark:hover:text-primary-400"
+        class="h-4 w-4 cursor-help text-gray-400 transition-colors hover:text-gray-700 dark:text-gray-500 dark:hover:text-dark-200"
       />
     </slot>
 

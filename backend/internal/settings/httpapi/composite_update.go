@@ -1582,18 +1582,6 @@ func (h *Handler) UpdateSettings(c *gin.Context) {
 			}
 			return previousSettings.ClaudeOAuthSystemPromptBlocks
 		}(),
-		EnableAnthropicCacheTTL1hInjection: func() bool {
-			if req.EnableAnthropicCacheTTL1hInjection != nil {
-				return *req.EnableAnthropicCacheTTL1hInjection
-			}
-			return previousSettings.EnableAnthropicCacheTTL1hInjection
-		}(),
-		RewriteMessageCacheControl: func() bool {
-			if req.RewriteMessageCacheControl != nil {
-				return *req.RewriteMessageCacheControl
-			}
-			return previousSettings.RewriteMessageCacheControl
-		}(),
 		EnableClientDatelineNormalization: func() bool {
 			if req.EnableClientDatelineNormalization != nil {
 				return *req.EnableClientDatelineNormalization
@@ -1718,6 +1706,30 @@ func (h *Handler) UpdateSettings(c *gin.Context) {
 			}
 			return previousSettings.SubscriptionExpiryNotifyEnabled
 		}(),
+		ChatCostGuardEnabled: func() bool {
+			if req.ChatCostGuardEnabled != nil {
+				return *req.ChatCostGuardEnabled
+			}
+			return previousSettings.ChatCostGuardEnabled
+		}(),
+		ChatCostGuardMaxRequestCost: func() float64 {
+			if req.ChatCostGuardMaxRequestCost != nil {
+				return *req.ChatCostGuardMaxRequestCost
+			}
+			return previousSettings.ChatCostGuardMaxRequestCost
+		}(),
+		ChatCostGuardOverdraftTolerance: func() float64 {
+			if req.ChatCostGuardOverdraftTolerance != nil {
+				return *req.ChatCostGuardOverdraftTolerance
+			}
+			return previousSettings.ChatCostGuardOverdraftTolerance
+		}(),
+		ChatCostGuardEstimateMultiplier: func() float64 {
+			if req.ChatCostGuardEstimateMultiplier != nil {
+				return *req.ChatCostGuardEstimateMultiplier
+			}
+			return previousSettings.ChatCostGuardEstimateMultiplier
+		}(),
 		ProviderQuotaNotifyEnabled: func() bool {
 			if req.ProviderQuotaNotifyEnabled != nil {
 				return *req.ProviderQuotaNotifyEnabled
@@ -1730,6 +1742,22 @@ func (h *Handler) UpdateSettings(c *gin.Context) {
 			}
 			return previousSettings.ProviderQuotaNotifyEmails
 		}(),
+	}
+	if req.ChatCostGuardMaxRequestCost != nil || req.ChatCostGuardOverdraftTolerance != nil || req.ChatCostGuardEstimateMultiplier != nil {
+		toValidate := billing.DefaultChatCostGuardSettings()
+		if req.ChatCostGuardMaxRequestCost != nil {
+			toValidate.MaxRequestCost = *req.ChatCostGuardMaxRequestCost
+		}
+		if req.ChatCostGuardOverdraftTolerance != nil {
+			toValidate.OverdraftTolerance = *req.ChatCostGuardOverdraftTolerance
+		}
+		if req.ChatCostGuardEstimateMultiplier != nil {
+			toValidate.EstimateMultiplier = *req.ChatCostGuardEstimateMultiplier
+		}
+		if err := billing.ValidateChatCostGuardSettings(toValidate); err != nil {
+			httpx.ErrorFrom(c, err)
+			return
+		}
 	}
 
 	authSourceDefaults := &identity.AuthSourceDefaultSettings{

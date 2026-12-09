@@ -36,11 +36,12 @@ type UpdateSettingsRequest struct {
 	// ResponsesWS retains submitted JSON bytes, including null, while omission
 	// leaves a nil value. The registered WebSocket participant validates supplied
 	// objects and combines them with its deployment defaults.
-	ResponsesWS                      json.RawMessage `json:"responses_ws,omitempty"`              // raw Responses WebSocket override JSON
-	RegistrationEnabled              bool            `json:"registration_enabled"`                // new account registration switch
-	EmailVerifyEnabled               bool            `json:"email_verify_enabled"`                // registration email verification switch
-	RegistrationEmailSuffixWhitelist []string        `json:"registration_email_suffix_whitelist"` // allowed registration email domain suffixes
-	RegistrationEmailNormalization   bool            `json:"registration_email_normalization"`    // registration mailbox normalization switch
+	ResponsesWS json.RawMessage `json:"responses_ws,omitempty" jsonschema:"Optional Responses WebSocket runtime parameter overrides JSON object (merged with deployment defaults; pass null to reset)."` // raw Responses WebSocket override JSON
+
+	RegistrationEnabled              bool     `json:"registration_enabled"`                // new account registration switch
+	EmailVerifyEnabled               bool     `json:"email_verify_enabled"`                // registration email verification switch
+	RegistrationEmailSuffixWhitelist []string `json:"registration_email_suffix_whitelist"` // allowed registration email domain suffixes
+	RegistrationEmailNormalization   bool     `json:"registration_email_normalization"`    // registration mailbox normalization switch
 	// RegistrationEmailDomainQuotaEnabled and UserEmailChangeEnabled merge with
 	// the prior Snapshot when nil. A nonnil false is a supplied switch value,
 	// while non-pointer fields use the handler's raw-presence filtering.
@@ -316,8 +317,6 @@ type UpdateSettingsRequest struct {
 	EnableClaudeOAuthSystemPromptInjection *bool   `json:"enable_claude_oauth_system_prompt_injection"` // Claude OAuth system-block injection switch
 	ClaudeOAuthSystemPrompt                *string `json:"claude_oauth_system_prompt"`                  // source Claude OAuth extension prompt
 	ClaudeOAuthSystemPromptBlocks          *string `json:"claude_oauth_system_prompt_blocks"`           // configured Claude OAuth system-block JSON
-	EnableAnthropicCacheTTL1hInjection     *bool   `json:"enable_anthropic_cache_ttl_1h_injection"`     // Anthropic one-hour cache TTL switch
-	RewriteMessageCacheControl             *bool   `json:"rewrite_message_cache_control"`               // message cache-control rewriting switch
 	EnableClientDatelineNormalization      *bool   `json:"enable_client_dateline_normalization"`        // Anthropic dateline normalization switch
 	AntigravityUserAgentVersion            *string `json:"antigravity_user_agent_version"`              // configured Antigravity user-agent version
 	OpenAICodexUserAgent                   *string `json:"openai_codex_user_agent"`                     // configured full Codex user-agent text
@@ -355,12 +354,16 @@ type UpdateSettingsRequest struct {
 	// flag used for the wider Ops JSON merge.
 	OpenAIQuotaAutoPauseSettings *provider.QuotaAutoPauseSettings `json:"openai_provider_quota_auto_pause"` // global OpenAI quota pause thresholds
 
-	BalanceLowNotifyEnabled         *bool                           `json:"balance_low_notify_enabled"`         // low-balance mail notification switch
-	BalanceLowNotifyThreshold       *float64                        `json:"balance_low_notify_threshold"`       // low-balance mail trigger amount
-	BalanceLowNotifyRechargeURL     *string                         `json:"balance_low_notify_recharge_url"`    // source low-balance recharge destination
-	SubscriptionExpiryNotifyEnabled *bool                           `json:"subscription_expiry_notify_enabled"` // subscription expiry mail notification switch
-	ProviderQuotaNotifyEnabled      *bool                           `json:"provider_quota_notify_enabled"`      // provider quota mail notification switch
-	ProviderQuotaNotifyEmails       *[]identitydto.NotifyEmailEntry `json:"provider_quota_notify_emails"`       // provider quota mail recipient records
+	BalanceLowNotifyEnabled         *bool                           `json:"balance_low_notify_enabled"`          // low-balance mail notification switch
+	BalanceLowNotifyThreshold       *float64                        `json:"balance_low_notify_threshold"`        // low-balance mail trigger amount
+	BalanceLowNotifyRechargeURL     *string                         `json:"balance_low_notify_recharge_url"`     // source low-balance recharge destination
+	SubscriptionExpiryNotifyEnabled *bool                           `json:"subscription_expiry_notify_enabled"`  // subscription expiry mail notification switch
+	ChatCostGuardEnabled            *bool                           `json:"chat_cost_guard_enabled"`             // enables chat cost precheck and holds
+	ChatCostGuardMaxRequestCost     *float64                        `json:"chat_cost_guard_max_request_cost"`    // global single-request cap, 0 disables
+	ChatCostGuardOverdraftTolerance *float64                        `json:"chat_cost_guard_overdraft_tolerance"` // allowed overdraft buffer for positive accounts
+	ChatCostGuardEstimateMultiplier *float64                        `json:"chat_cost_guard_estimate_multiplier"` // safety multiplier applied to base estimate
+	ProviderQuotaNotifyEnabled      *bool                           `json:"provider_quota_notify_enabled"`       // provider quota mail notification switch
+	ProviderQuotaNotifyEmails       *[]identitydto.NotifyEmailEntry `json:"provider_quota_notify_emails"`        // provider quota mail recipient records
 
 	// Payment pointer fields use nil for omitted or null input. The payment
 	// participant skips literal null before preparing its partial configuration;

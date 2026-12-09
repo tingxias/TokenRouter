@@ -39,10 +39,10 @@ export interface RequestPriceEntry {
 }
 
 /**
- * hasImagePricing reports an available finite nonnegative image unit price.
+ * hasImagePricing reports an available finite nonnegative 1K or 2K image price.
  */
 function hasImagePricing(pricing: MarketplaceModelPricing): boolean {
-  return [pricing.image_price_1k, pricing.image_price_2k, pricing.image_price_4k].some(isUnitPrice)
+  return [pricing.image_price_1k, pricing.image_price_2k].some(isUnitPrice)
 }
 
 /**

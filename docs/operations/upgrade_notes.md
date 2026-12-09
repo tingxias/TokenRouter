@@ -5,7 +5,7 @@
 ## 章节导航
 
 - [通用升级与回退规则](#通用升级与回退规则)：所有跨版本升级的共同步骤与停机边界。
-- [未发布与近期升级](#未发布与近期升级)：当前待发布变更及迁移 292 到 335 的详细步骤。
+- [未发布与近期升级](#未发布与近期升级)：当前待发布变更及迁移 292 到 336 的详细步骤。
 - [关键破坏性历史升级](#关键破坏性历史升级)：迁移 282 到 291 中涉及停机或结构大改的专题。
 - [更早历史迁移速查表](#更早历史迁移速查表)：迁移 234 到 281 的快速索引与已取代状态。
 
@@ -17,6 +17,18 @@
 4. 需要撤销数据库变更的回退必须停止新版本并恢复升级前备份（含对应的 Redis、配置与前端资源）；仅回退二进制或删除迁移记录不会撤销表结构变更。
 
 ## 未发布与近期升级
+
+### 运行行为：聊天成本预检查
+
+- 聊天成本预检查默认启用，在请求转发前估算成本并为并发请求临时预留余额或订阅额度。余额或订阅额度不足时请求会收到 `403`，并发预留容量饱和时会收到 `429`。
+- 单请求费用上限默认关闭。可在「管理设置 -> 网关设置 -> 通用 -> Chat Cost Guard」调整预检查、容差、估算倍率和单请求上限。
+
+### 迁移 336：分组级 Anthropic 提示词缓存策略并移除全局与提供商 TTL 覆写
+
+- `336_group_anthropic_cache_policy.sql` 为 `groups` 新增 `anthropic_cache_breakpoint_policy`、`anthropic_cache_breakpoint_mode` 和 `anthropic_cache_ttl_policy`，并删除系统设置中的 `enable_anthropic_cache_ttl_1h_injection`、`rewrite_message_cache_control`，清理 `providers.extra` 中的 `cache_ttl_override_enabled` 与 `cache_ttl_override_target`。
+- 原有全局配置和提供商 TTL 覆写不会自动转换为分组策略。升级后各分组默认使用 `passthrough`、`explicit`、`follow_request`，可按需在「分组编辑 -> 请求策略 -> Anthropic 特性策略」配置。
+- 新请求按上游实际返回的 5m/1h 缓存写入用量结算。若要以 5m 费率结算强制 1h 写入，为对应分组关联的共享价格配置设置 `cache_write_1h_price`。历史 `usage_logs.cache_ttl_overridden` 只读保留，新请求固定为 `false`。
+- 迁移自动执行。若需恢复已删除配置或撤销表结构，按通用规则恢复升级前的数据库备份。
 
 ### 迁移 335：分组模型广场运行指标
 

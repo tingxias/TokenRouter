@@ -99,8 +99,8 @@ function tokenQuote(pricing: MarketplaceModelPricing): PricedQuote {
 }
 
 // quoteFor reduces one group's pricing to a comparable quote, or null when the group
-// has no usable public price. Per-request, image, and video quotes select their cheapest
-// listed entry, which is the "from" price a row displays.
+// has no usable public price. Per-request and video quotes select their cheapest listed
+// entry. Image quotes compare only the displayed 1K and 2K tiers.
 function quoteFor(pricing: MarketplaceModelPricing): PricedQuote | null {
   const kind = pricingKind(pricing)
   if (kind === 'token') {
@@ -119,9 +119,7 @@ function quoteFor(pricing: MarketplaceModelPricing): PricedQuote | null {
     }
   }
   if (kind === 'image') {
-    const amounts = [pricing.image_price_1k, pricing.image_price_2k, pricing.image_price_4k].filter(
-      isQuoteAmount,
-    )
+    const amounts = [pricing.image_price_1k, pricing.image_price_2k].filter(isQuoteAmount)
     const amount = Math.min(...amounts)
     return { kind, amount, primary: amount }
   }

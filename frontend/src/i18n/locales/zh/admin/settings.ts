@@ -728,12 +728,6 @@ export default {
       claudeOAuthSystemPromptBlocksPlaceholder: `{'{"blocks":[{"type":"text","text":"{billing_header}"},{"type":"text","text":"{claude_code_system_prompt}"},{"type":"text","text":"{claude_code_expansion_prompt}","cache_control":true}]}'}`,
       claudeOAuthSystemPromptBlocksHint:
         "支持变量 {'{'}billing_header{'}'}、{'{'}cc_version{'}'}、{'{'}fp{'}'}、{'{'}claude_code_system_prompt{'}'}、{'{'}claude_code_expansion_prompt{'}'}；留空使用内置三段 blocks。",
-      anthropicCacheTTL1hInjection: 'Anthropic 缓存 TTL 注入',
-      anthropicCacheTTL1hInjectionHint:
-        '开启后，对 Anthropic OAuth/Setup Token 请求体中已有的 ephemeral 缓存块强制写入 1h；响应 usage 默认按 5m 回写计费，提供商级 TTL 计费设置优先。',
-      rewriteMessageCacheControl: '改写消息缓存断点',
-      rewriteMessageCacheControlHint:
-        '默认关闭，保留客户端在 messages 内容块中的 cache_control。开启后会清除客户端断点并注入代理断点，适合不自行管理缓存策略的客户端。',
       clientDatelineNormalization: '客户端 dateline 归一化',
       clientDatelineNormalizationHint:
         '默认开启。将 Anthropic OAuth/Setup Token 请求体中 "Today\'s date is …" 语句里的撇号与日期分隔符还原为 ASCII 撇号 + 短横线 (2026-07-01) 的规范形态，抹除某些客户端在检测到非官方 base URL 时注入的隐写指纹位。仅作用于 system prompt 与 <system-reminder> 块内，API Key 提供商不受影响。',
@@ -1566,6 +1560,23 @@ export default {
     usageRecords: {
       title: '使用记录',
       description: '与终端用户可见的用量及失败请求记录相关的设置。',
+    },
+    chatCostGuard: {
+      title: '对话费用保护',
+      description: '在转发对话请求前估算预期费用，并在请求执行期间通过 Redis 软预占控制并发透支。',
+      enabled: '启用对话费用保护',
+      enabledHint:
+        '开启后，文本和 Gemini 生成请求会在转发前校验单次费用上限，并在请求运行期间预占估算费用。',
+      maxRequestCost: '单次请求费用上限',
+      maxRequestCostHint: '拒绝预估费用超过该上限的请求。设为 0 表示不限制单次请求费用。',
+      overdraftTolerance: '小额透支容忍度',
+      overdraftToleranceHint: '并发预占时允许的额外余额缓冲额度，超过后拒绝新请求。默认为 10。',
+      estimateMultiplier: '估算倍率系数',
+      estimateMultiplierHint:
+        '应用于转发前费用估算的缩放系数（范围 0.1 至 5.0，默认 1.0）。数值越大预占越保守。',
+      maxRequestCostError: '单次请求费用上限必须为非负数',
+      overdraftToleranceError: '小额透支容忍度必须为非负数',
+      estimateMultiplierError: '估算倍率系数必须在 0.1 至 5.0 之间',
     },
     user_error_view: {
       label: '允许用户查看自己的错误请求',

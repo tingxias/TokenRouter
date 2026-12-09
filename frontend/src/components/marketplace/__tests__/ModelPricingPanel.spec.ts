@@ -565,14 +565,15 @@ describe('ModelPricingPanel', () => {
   })
 })
 
-// A priced image quote explicitly sets one resolution to zero and omits the others.
-// Expanding the panel renders the declared free resolution without unpriced size labels.
+// A priced image quote includes a free supported resolution and an unsupported 4K value.
+// Expanding the panel renders the free tier and omits missing or unsupported sizes.
 it('显示明确免费的图片尺寸，省略未定价尺寸', async () => {
   const wrapper = mountPanel(
     marketplaceModel('free-image-size', {
       pricing_mode: 'image',
       price_status: 'priced',
       image_price_1k: 0,
+      image_price_4k: 0.1,
     }),
   )
   expect(wrapper.find('[data-testid="pricing-rows"]').exists()).toBe(false)
