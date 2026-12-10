@@ -453,13 +453,19 @@ function videoPricingRows(pricing: MarketplaceModelPricing): PricingRow[] {
   }))
 }
 
-// imagePricingRows emits finite, nonnegative 1K and 2K image prices. Explicit zero
-// values remain visible as free tiers, while the unsupported 4K quote is omitted.
-function imagePricingRows(pricing: MarketplaceModelPricing): PricingRow[] {
+// imagePricingRows emits finite, nonnegative image prices. Explicit zero values
+// remain visible as free tiers, while 4K is shown only when the resolved model
+// attributes declare it as a supported size.
+function imagePricingRows(model: MarketplaceModel): PricingRow[] {
+  const pricing = model.pricing
+  const supportedSizes = model.attributes?.media?.image_sizes ?? []
   const values = [
     { key: '1k', label: '1K', price: pricing.image_price_1k },
     { key: '2k', label: '2K', price: pricing.image_price_2k },
   ]
+  if (supportedSizes.includes('4K')) {
+    values.push({ key: '4k', label: '4K', price: pricing.image_price_4k })
+  }
 
   return values.flatMap((item) => {
     if (typeof item.price !== 'number' || !Number.isFinite(item.price) || item.price < 0) {
@@ -512,7 +518,7 @@ const standardRows = computed<PricingRow[]>(() => {
     return videoPricingRows(props.model.pricing)
   }
   if (pricingKind(props.model.pricing) === 'image') {
-    return imagePricingRows(props.model.pricing)
+    return imagePricingRows(props.model)
   }
 
   const rows = tokenPricingRowsFromValues(activeSource.value)

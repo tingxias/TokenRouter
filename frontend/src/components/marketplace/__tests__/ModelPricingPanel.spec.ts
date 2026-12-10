@@ -584,6 +584,28 @@ it('显示明确免费的图片尺寸，省略未定价尺寸', async () => {
   expect(wrapper.text()).not.toContain('marketplace.unpriced')
 })
 
+it('模型声明支持 4K 时展示 4K 图片价格', async () => {
+  const wrapper = mountPanel({
+    ...marketplaceModel('supported-image-size', {
+      pricing_mode: 'image',
+      price_status: 'priced',
+      image_price_1k: 0.1,
+      image_price_2k: 0.2,
+      image_price_4k: 0.3,
+    }),
+    attributes: {
+      media: {
+        image_sizes: ['1K', '2K', '4K'],
+      },
+    },
+  })
+
+  await wrapper.get('[data-testid="model-pricing-toggle"]').trigger('click')
+  expect(wrapper.text()).toContain('1K')
+  expect(wrapper.text()).toContain('2K')
+  expect(wrapper.text()).toContain('4K')
+})
+
 // Video rows retain their declared units, including free custom dimensions.
 // Token mode controls must remain absent from this per-second price view.
 it('shows custom video resolutions and the explicit default per second', async () => {
