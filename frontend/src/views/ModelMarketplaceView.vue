@@ -496,12 +496,12 @@ interface VisibleMarketplaceGroup {
   cards: readonly MarketplaceCardItem[] // Visible model cards and summary rows.
 }
 
-// CompactPricingMemo pairs a serialized locale and balance-unit key with per-quote
+// CompactPricingMemo pairs a serialized locale and balance-unit key with per-model
 // cached rows so compact summaries invalidate when UI locale, balance unit, or
 // default number locale changes while remaining reusable across search keystrokes.
 interface CompactPricingMemo {
   key: string // JSON tuple of UI locale, balance unit, and default number locale.
-  rowsByPricing: WeakMap<MarketplaceModelPricing, readonly PricingRow[]> // Per-quote row cache.
+  rowsByModel: WeakMap<MarketplaceGroup['models'][number], readonly PricingRow[]> // Per-model row cache.
 }
 
 // Display services provide translations, balance units, cached branding, account
@@ -705,31 +705,31 @@ let compactPricingMemo: CompactPricingMemo | null = null
 // replaces the map so stale formatted strings cannot survive.
 function resolveCompactPricingCache(
   defaultNumberLocale: string,
-): WeakMap<MarketplaceModelPricing, readonly PricingRow[]> {
+): WeakMap<MarketplaceGroup['models'][number], readonly PricingRow[]> {
   const key = JSON.stringify([locale.value, balanceUnitName.value, defaultNumberLocale])
   if (!compactPricingMemo || compactPricingMemo.key !== key) {
     // Replace the WeakMap whenever UI locale, balance unit, or default number locale changes so cards format fresh summaries.
     compactPricingMemo = {
       key,
-      rowsByPricing: new WeakMap<MarketplaceModelPricing, readonly PricingRow[]>(),
+      rowsByModel: new WeakMap<MarketplaceGroup['models'][number], readonly PricingRow[]>(),
     }
   }
-  return compactPricingMemo.rowsByPricing
+  return compactPricingMemo.rowsByModel
 }
 
-// getCompactPricingRows returns memoized summary rows for pricing in pricingCache.
+// getCompactPricingRows returns memoized summary rows for a model in pricingCache.
 // Cache misses compute and store the formatted rows once so repeated search keystrokes
-// reuse the same array for unchanged quote objects.
+// reuse the same array for unchanged model objects.
 function getCompactPricingRows(
-  pricingCache: WeakMap<MarketplaceModelPricing, readonly PricingRow[]>,
-  pricing: MarketplaceModelPricing,
+  pricingCache: WeakMap<MarketplaceGroup['models'][number], readonly PricingRow[]>,
+  model: MarketplaceGroup['models'][number],
 ): readonly PricingRow[] {
-  const cached = pricingCache.get(pricing)
+  const cached = pricingCache.get(model)
   if (cached) {
     return cached
   }
-  const rows = compactPricingRows(pricing)
-  pricingCache.set(pricing, rows)
+  const rows = compactPricingRows(model)
+  pricingCache.set(model, rows)
   return rows
 }
 
@@ -772,7 +772,7 @@ const filteredGroups = computed<VisibleMarketplaceGroup[]>(() => {
       cards.push({
         model: item.model,
         hasAttributeDetails: item.hasAttributeDetails,
-        compactRows: getCompactPricingRows(pricingCache, item.model.pricing),
+        compactRows: getCompactPricingRows(pricingCache, item.model),
       })
     }
 
@@ -1218,7 +1218,8 @@ function compactIntervalTokenPricingRows(pricing: MarketplacePricingInterval): P
  * Unpriced models return no rows. Token context ranges use compact summaries,
  * while per-request, image, and video models expose their available unit prices.
  */
-function compactPricingRows(pricing: MarketplaceModelPricing): PricingRow[] {
+function compactPricingRows(model: MarketplaceGroup['models'][number]): PricingRow[] {
+  const pricing = model.pricing
   const kind = pricingKind(pricing)
   if (kind === 'token' && hasContextIntervalPricing(pricing)) {
     return compactContextIntervalRows(pricing)
@@ -1230,7 +1231,7 @@ function compactPricingRows(pricing: MarketplaceModelPricing): PricingRow[] {
     return requestPricingRows(pricing)
   }
   if (kind === 'image') {
-    return imagePricingRows(pricing)
+    return imagePricingRows(model)
   }
   if (kind === 'video') {
     return videoPricingRows(pricing)
@@ -1263,13 +1264,19 @@ function videoPricingRows(pricing: MarketplaceModelPricing): PricingRow[] {
   }))
 }
 
-// imagePricingRows emits finite, nonnegative 1K and 2K image prices. Explicit zero
-// values remain visible as free tiers, while the unsupported 4K quote is omitted.
-function imagePricingRows(pricing: MarketplaceModelPricing): PricingRow[] {
+// imagePricingRows emits finite, nonnegative image prices. Explicit zero values
+// remain visible as free tiers, while 4K is shown only when the resolved model
+// attributes declare it as a supported size.
+function imagePricingRows(model: MarketplaceGroup['models'][number]): PricingRow[] {
+  const pricing = model.pricing
+  const supportedSizes = model.attributes?.media?.image_sizes ?? []
   const values = [
     { key: '1k', label: '1K', price: pricing.image_price_1k },
     { key: '2k', label: '2K', price: pricing.image_price_2k },
   ]
+  if (supportedSizes.includes('4K')) {
+    values.push({ key: '4k', label: '4K', price: pricing.image_price_4k })
+  }
 
   return values.flatMap((item) => {
     if (typeof item.price !== 'number' || !Number.isFinite(item.price) || item.price < 0) {

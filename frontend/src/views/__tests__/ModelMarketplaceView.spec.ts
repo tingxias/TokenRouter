@@ -1055,6 +1055,33 @@ it('omits unsupported 4K image prices from public cards', async () => {
   expect(card.get('[data-testid="pricing-rows"]').text()).not.toContain('4K')
 })
 
+it('shows supported 4K image prices in the public card summary', async () => {
+  getAvailableMarketplaceModels.mockResolvedValueOnce([
+    marketplaceGroup(1, 'Images', [
+      {
+        ...marketplaceModel('image-model-4k', 'Image Model 4K', {
+          pricing_mode: 'image',
+          price_status: 'priced',
+          image_price_1k: 0.5,
+          image_price_2k: 0.25,
+          image_price_4k: 0.1,
+        }),
+        attributes: {
+          media: {
+            image_sizes: ['1K', '2K', '4K'],
+          },
+        },
+      },
+    ]),
+  ])
+
+  const wrapper = await mountMarketplace()
+  const card = wrapper.get('[data-model-id="image-model-4k"]')
+
+  expect(card.get('dl').text()).toContain('4K')
+  expect(card.get('dl').text()).toContain('0.1')
+})
+
 // Public model cards display DeepSeek standalone tool quotes alongside token models.
 // Selecting the per_request pricing filter must retain the DeepSeek OCR card and hide
 // token-priced chat models.
