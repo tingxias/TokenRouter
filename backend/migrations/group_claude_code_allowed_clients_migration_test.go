@@ -7,7 +7,7 @@ import (
 )
 
 // group_claude_code_allowed_clients_migration_test.go verifies the SQL column
-// addition and default allowlist of migration 337 from the embedded migration
+// addition and default allowlist of migration 340 from the embedded migration
 // filesystem. Checking the embedded DDL in unit tests ensures existing
 // claude_code_only groups inherit all five official surfaces without requiring
 // a live PostgreSQL instance.

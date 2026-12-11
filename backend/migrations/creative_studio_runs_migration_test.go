@@ -60,7 +60,7 @@ func TestCreativeStudioRunsMigration(t *testing.T) {
 	}
 }
 
-// TestCreativeOutputDimensionsAndImageTier512Migration verifies migration 335
+// TestCreativeOutputDimensionsAndImageTier512Migration verifies migration 338
 // adds pixel dimension columns to creative_run_outputs, widens creative_runs
 // image_size capacity, and allows the 512 billing tier in usage_logs.
 func TestCreativeOutputDimensionsAndImageTier512Migration(t *testing.T) {
@@ -75,7 +75,7 @@ func TestCreativeOutputDimensionsAndImageTier512Migration(t *testing.T) {
 	require.Contains(t, sql, "image_size in ('512', '1k', '2k', '4k', 'mixed')")
 }
 
-// TestImageBillingSize8KMigration verifies migration 336 extends the usage_logs
+// TestImageBillingSize8KMigration verifies migration 339 extends the usage_logs
 // image billing size check constraint to accept the 8K tier alongside 512..4K.
 func TestImageBillingSize8KMigration(t *testing.T) {
 	content, err := FS.ReadFile("339_image_billing_size_8k.sql")
