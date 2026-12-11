@@ -4,14 +4,14 @@
   </p>
 
   <p>
-    <a href="https://github.com/TokenFlux/TokenRouter/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/TokenFlux/TokenRouter/ci.yml?branch=main&style=flat-square&label=CI&logo=githubactions&logoColor=white&labelColor=27272A" alt="CI" /></a>
-    <a href="https://github.com/TokenFlux/TokenRouter/releases"><img src="https://img.shields.io/github/v/release/TokenFlux/TokenRouter?display_name=tag&style=flat-square&label=release&labelColor=27272A&color=3F3F46" alt="Release" /></a>
-    <a href="https://github.com/TokenFlux/TokenRouter/pkgs/container/tokenrouter"><img src="https://img.shields.io/badge/container-ghcr.io-3F3F46?style=flat-square&logo=docker&logoColor=white&labelColor=27272A" alt="Container: ghcr.io/tokenflux/tokenrouter" /></a>
+    <a href="https://github.com/tingxias/TokenRouter/actions/workflows/verification.yml"><img src="https://img.shields.io/github/actions/workflow/status/tingxias/TokenRouter/verification.yml?branch=main&style=flat-square&label=CI&logo=githubactions&logoColor=white&labelColor=27272A" alt="Verification" /></a>
+    <a href="https://github.com/tingxias/TokenRouter/releases"><img src="https://img.shields.io/github/v/release/tingxias/TokenRouter?display_name=tag&style=flat-square&label=release&labelColor=27272A&color=3F3F46" alt="Release" /></a>
+    <a href="https://github.com/tingxias/TokenRouter/pkgs/container/tokenrouter"><img src="https://img.shields.io/badge/container-ghcr.io%2Ftingxias%2Ftokenrouter-3F3F46?style=flat-square&logo=docker&logoColor=white&labelColor=27272A" alt="Container: ghcr.io/tingxias/tokenrouter" /></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-LGPL--3.0--or--later-3F3F46?style=flat-square&labelColor=27272A" alt="License: LGPL-3.0-or-later" /></a>
     <a href="https://discord.com/invite/7XZzukhX4E"><img src="https://img.shields.io/badge/Discord-join-5865F2?style=flat-square&logo=discord&logoColor=white&labelColor=27272A" alt="Discord" /></a>
   </p>
 
-  <p><strong>简体中文</strong> · <a href="README.md">English</a> · <a href="#插件系统">插件系统</a> · <a href="#快速开始">快速开始</a> · <a href="#文档">文档</a></p>
+  <p><strong>简体中文</strong> · <a href="README.md">English</a> · <a href="#本分支特性">本分支特性</a> · <a href="#插件系统">插件系统</a> · <a href="#快速开始">快速开始</a> · <a href="#文档">文档</a></p>
 </div>
 
 ## 简介
@@ -20,6 +20,10 @@ TokenRouter 是一个开源的大模型统一网关。它把 Anthropic、OpenAI�
 
 > [!WARNING]
 > 本项目允许在遵守开源许可证的前提下用于商业中转服务，但不得冒充 TokenFlux 官方站点，或通过名称、Logo、域名、界面及宣传造成官方运营、授权、合作或背书关系的混淆。建议商业运营者定制前端并清晰标明实际运营主体；对于侵权或造成上述混淆的行为，相关权利人保留依法要求整改的权利。详见[商业使用与品牌声明](BRANDING.md)。
+
+## 关于本分支
+
+本仓库是 [TokenFlux/TokenRouter](https://github.com/TokenFlux/TokenRouter) 的独立维护分支，会按自己的节奏合并上游更新，并维护供应商、媒体、计费和运维相关功能。本分支的版本号和发布时间独立于上游。使用本分支构建时，请查看本仓库的 [Releases](https://github.com/tingxias/TokenRouter/releases)和容器镜像。
 
 ## 界面预览
 
@@ -59,6 +63,16 @@ TokenFlux 官方运营站点：[tokenflux.com](https://tokenflux.com)。
 | 管理后台  | 查看用量日志和统计、配置监控告警和邮件报表、在线升级和回滚，网页创作台可以生成和编辑图片。界面支持简体中文和英语                                                        |
 | 插件扩展  | 添加用户页面、管理页面、HTTP 接口和定时任务，在后台安装、配置、更新和回滚插件 |
 
+## 本分支特性
+
+| 方向 | 维护的功能 |
+| --- | --- |
+| 提供商管理 | 供应商预设、命名和批量 API Key、单 Key 用量、凭据轮换和模型同步。详见[提供商维护](docs/operations/provider_maintenance.md)。 |
+| 运维通知 | 通过邮件和飞书发送告警、计划报表、上游余额与额度提醒，以及支付和退款生命周期通知。发给客户的支付邮件仍按原有流程发送。详见[运维监控与告警](docs/operations/ops_monitoring_and_alerting.md)。 |
+| 图片与价格 | 网页创作台支持图片生成和编辑、队列任务以及已支持输出选项的市场价卡。详见[创作台](docs/domains/creative_studio.md)和[路由与计费](docs/domains/routing_and_billing.md)。 |
+| 视频 | 支持 Grok 视频任务和通过 OpenAI API Key 提供商接入的 Seedance 任务，完成后按输出时长计费。详见[上游提供商能力矩阵](docs/interfaces/upstream_provider_matrix.md)。 |
+| API Key 使用 | 可将兼容的 API Key 导入 Magpie 桌面端。详见[模型目录与市场](docs/interfaces/model_catalog_and_marketplace.md#magpie_key_import)。 |
+
 ### 协议与接口
 
 | 接口类型                    | 常用入口                                                                                              |
@@ -90,24 +104,42 @@ Go 和 Web SDK 使用 MIT 许可证，支持后端进程和 Vue 页面开发。�
 
 ## 快速开始
 
-使用 Docker Compose 部署：
+本分支在自己的 [Releases](https://github.com/tingxias/TokenRouter/releases) 发布多架构容器镜像和各平台二进制包。GHCR 镜像为 `ghcr.io/tingxias/tokenrouter`，`latest` 指向最近一次完整发布。
 
 ```bash
-mkdir -p tokenrouter-deploy && cd tokenrouter-deploy
-
-# 下载 Compose 文件和 .env，并生成数据库密码和密钥
-curl -sSL https://raw.githubusercontent.com/TokenFlux/TokenRouter/main/deploy/docker-deploy.sh | bash
-
-docker compose up -d
+docker pull ghcr.io/tingxias/tokenrouter:latest
 ```
 
-启动后打开 `http://localhost:8080`。管理员密码可以在 `.env` 的 `ADMIN_PASSWORD` 里设置，没有设置时会随机生成并打印到日志：
+使用本仓库的 Compose 服务时，先克隆 fork，并创建 `deploy/docker-compose.fork.yml` 覆盖应用镜像：
+
+```yaml
+services:
+  tokenrouter:
+    image: ghcr.io/tingxias/tokenrouter:latest
+```
+
+复制环境变量模板并设置独立的 `POSTGRES_PASSWORD`，然后启动服务：
 
 ```bash
-docker compose logs tokenrouter | grep "admin password"
+git clone https://github.com/tingxias/TokenRouter.git
+cd TokenRouter
+cp deploy/.env.example deploy/.env
+docker compose --env-file deploy/.env \
+  -f deploy/docker-compose.yml \
+  -f deploy/docker-compose.fork.yml up -d
 ```
 
-更多部署方式，见[部署指南](docs/guides/deployment/index.md)。
+启动后打开 `http://localhost:8080`。如果 `ADMIN_PASSWORD` 留空，首次启动会自动生成密码，可从日志中查看：
+
+```bash
+docker compose --env-file deploy/.env \
+  -f deploy/docker-compose.yml \
+  -f deploy/docker-compose.fork.yml logs tokenrouter | grep "Generated admin password"
+```
+
+生产环境可将镜像配置里的 `latest` 替换为 Releases 页面中的具体版本。
+
+仓库内的 `deploy/install.sh` 和 `deploy/docker-deploy.sh` 仍会获取 TokenFlux 上游的发布包和文件。本分支请使用上面的 Compose 镜像覆盖方式。[部署指南](docs/guides/deployment/index.md)介绍了配置、备份和升级。
 
 ## 本地开发
 
@@ -135,9 +167,9 @@ Copyright (c) 2026 Wesley Liddick & TokenFlux
 
 ## Star 趋势
 
-<a href="https://star-history.com/#TokenFlux/TokenRouter&Date">
+<a href="https://star-history.com/#tingxias/TokenRouter&Date">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=TokenFlux/TokenRouter&type=Date&theme=dark" />
-    <img src="https://api.star-history.com/svg?repos=TokenFlux/TokenRouter&type=Date" alt="Star History Chart" />
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=tingxias/TokenRouter&type=Date&theme=dark" />
+    <img src="https://api.star-history.com/svg?repos=tingxias/TokenRouter&type=Date" alt="Star History Chart" />
   </picture>
 </a>

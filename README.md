@@ -4,14 +4,14 @@
   </p>
 
   <p>
-    <a href="https://github.com/TokenFlux/TokenRouter/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/TokenFlux/TokenRouter/ci.yml?branch=main&style=flat-square&label=CI&logo=githubactions&logoColor=white&labelColor=27272A" alt="CI" /></a>
-    <a href="https://github.com/TokenFlux/TokenRouter/releases"><img src="https://img.shields.io/github/v/release/TokenFlux/TokenRouter?display_name=tag&style=flat-square&label=release&labelColor=27272A&color=3F3F46" alt="Release" /></a>
-    <a href="https://github.com/TokenFlux/TokenRouter/pkgs/container/tokenrouter"><img src="https://img.shields.io/badge/container-ghcr.io-3F3F46?style=flat-square&logo=docker&logoColor=white&labelColor=27272A" alt="Container: ghcr.io/tokenflux/tokenrouter" /></a>
+    <a href="https://github.com/tingxias/TokenRouter/actions/workflows/verification.yml"><img src="https://img.shields.io/github/actions/workflow/status/tingxias/TokenRouter/verification.yml?branch=main&style=flat-square&label=CI&logo=githubactions&logoColor=white&labelColor=27272A" alt="Verification" /></a>
+    <a href="https://github.com/tingxias/TokenRouter/releases"><img src="https://img.shields.io/github/v/release/tingxias/TokenRouter?display_name=tag&style=flat-square&label=release&labelColor=27272A&color=3F3F46" alt="Release" /></a>
+    <a href="https://github.com/tingxias/TokenRouter/pkgs/container/tokenrouter"><img src="https://img.shields.io/badge/container-ghcr.io%2Ftingxias%2Ftokenrouter-3F3F46?style=flat-square&logo=docker&logoColor=white&labelColor=27272A" alt="Container: ghcr.io/tingxias/tokenrouter" /></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-LGPL--3.0--or--later-3F3F46?style=flat-square&labelColor=27272A" alt="License: LGPL-3.0-or-later" /></a>
     <a href="https://discord.com/invite/7XZzukhX4E"><img src="https://img.shields.io/badge/Discord-join-5865F2?style=flat-square&logo=discord&logoColor=white&labelColor=27272A" alt="Discord" /></a>
   </p>
 
-  <p><strong>English</strong> · <a href="README_ZH.md">简体中文</a> · <a href="#plugins">Plugins</a> · <a href="#quick-start">Quick Start</a> · <a href="#documentation">Documentation</a></p>
+  <p><strong>English</strong> · <a href="README_ZH.md">简体中文</a> · <a href="#fork-highlights">Fork highlights</a> · <a href="#plugins">Plugins</a> · <a href="#quick-start">Quick Start</a> · <a href="#documentation">Documentation</a></p>
 </div>
 
 ## Overview
@@ -20,6 +20,10 @@ TokenRouter is an open source unified LLM gateway. It puts model services from A
 
 > [!WARNING]
 > Commercial API gateway services are permitted under the applicable open-source licenses. You must not impersonate the official TokenFlux service or use names, logos, domains, interfaces, or promotional materials that misleadingly suggest official operation, authorization, partnership, or endorsement by TokenFlux. Commercial operators are encouraged to customize the frontend and clearly identify the actual operator. The relevant rights holders reserve the right to seek corrective action under applicable law for infringement or such confusion. See the [Commercial Use and Branding Notice](BRANDING_EN.md).
+
+## About this fork
+
+This repository is an independently maintained fork of [TokenFlux/TokenRouter](https://github.com/TokenFlux/TokenRouter). It imports upstream updates on its own schedule and maintains additional provider, media, billing, and operations work. Fork versions and release timing are managed separately from upstream. Use this repository's [Releases](https://github.com/tingxias/TokenRouter/releases) and container images for this build.
 
 ## Screenshots
 
@@ -59,6 +63,16 @@ Visit the service officially operated by TokenFlux at [tokenflux.com](https://to
 | Admin dashboard | Browse usage logs and statistics, set up alerts and email reports, and upgrade or roll back online. The creative studio generates and edits images in the browser. The UI is available in Simplified Chinese and English |
 | Plugins | Add user and admin pages, HTTP APIs, and scheduled tasks. Install, configure, update, and roll back plugins from the admin dashboard |
 
+## Fork highlights
+
+| Area | Maintained features |
+| --- | --- |
+| Provider management | Supplier presets, named and batched API keys, per-key usage, credential rotation, and model synchronization. See [provider maintenance](docs/operations/provider_maintenance.md). |
+| Operations notifications | Email and Feishu delivery for alerts, scheduled reports, provider balance and quota warnings, and payment or refund lifecycle events. Customer-facing payment emails keep their existing flow. See [monitoring and alerts](docs/operations/ops_monitoring_and_alerting.md). |
+| Images and pricing | Browser-based image generation and editing, queued image jobs, and marketplace pricing for supported output options. See [creative studio](docs/domains/creative_studio.md) and [routing and billing](docs/domains/routing_and_billing.md). |
+| Video | Grok video tasks and Seedance tasks through OpenAI API-key providers, with completed video usage billed by output duration. See the [provider capability matrix](docs/interfaces/upstream_provider_matrix.md). |
+| API key workflow | Import compatible API keys into the Magpie desktop app. See [model catalog and marketplace](docs/interfaces/model_catalog_and_marketplace.md#magpie_key_import). |
+
 ### Protocols and Endpoints
 
 | Type | Common endpoints |
@@ -90,24 +104,42 @@ Plugins run as administrator-trusted code, without an OS or browser sandbox. Cus
 
 ## Quick Start
 
-Deploy with Docker Compose:
+This fork publishes multi-architecture container images and platform-specific binaries from its [Releases](https://github.com/tingxias/TokenRouter/releases). The GHCR image is `ghcr.io/tingxias/tokenrouter`; the `latest` tag follows the most recent full release.
 
 ```bash
-mkdir -p tokenrouter-deploy && cd tokenrouter-deploy
-
-# Download the Compose file and .env, and generate the database password and secrets
-curl -sSL https://raw.githubusercontent.com/TokenFlux/TokenRouter/main/deploy/docker-deploy.sh | bash
-
-docker compose up -d
+docker pull ghcr.io/tingxias/tokenrouter:latest
 ```
 
-Then open `http://localhost:8080`. You can set the admin password with `ADMIN_PASSWORD` in `.env`. If it is not set, TokenRouter generates a random password and prints it to the log:
+To use the Compose stack in this repository, clone the fork and create `deploy/docker-compose.fork.yml` with this image override:
+
+```yaml
+services:
+  tokenrouter:
+    image: ghcr.io/tingxias/tokenrouter:latest
+```
+
+Copy the environment template, set a unique `POSTGRES_PASSWORD`, then start the stack:
 
 ```bash
-docker compose logs tokenrouter | grep "admin password"
+git clone https://github.com/tingxias/TokenRouter.git
+cd TokenRouter
+cp deploy/.env.example deploy/.env
+docker compose --env-file deploy/.env \
+  -f deploy/docker-compose.yml \
+  -f deploy/docker-compose.fork.yml up -d
 ```
 
-The [deployment guide (Chinese)](docs/guides/deployment/index.md) covers other options such as the install script and standalone containers.
+Open `http://localhost:8080` after startup. If `ADMIN_PASSWORD` is blank, retrieve the generated password from the first-start logs:
+
+```bash
+docker compose --env-file deploy/.env \
+  -f deploy/docker-compose.yml \
+  -f deploy/docker-compose.fork.yml logs tokenrouter | grep "Generated admin password"
+```
+
+To pin a release, replace `latest` in the image override with a version listed on the Releases page.
+
+The included `deploy/install.sh` and `deploy/docker-deploy.sh` still fetch TokenFlux upstream releases and files. Use the Compose override above for this fork. The [deployment guide](docs/guides/deployment/index.md) covers configuration, backups, and upgrades.
 
 ## Development
 
@@ -135,9 +167,9 @@ Copyright (c) 2026 Wesley Liddick & TokenFlux
 
 ## Star History
 
-<a href="https://star-history.com/#TokenFlux/TokenRouter&Date">
+<a href="https://star-history.com/#tingxias/TokenRouter&Date">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=TokenFlux/TokenRouter&type=Date&theme=dark" />
-    <img src="https://api.star-history.com/svg?repos=TokenFlux/TokenRouter&type=Date" alt="Star History Chart" />
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=tingxias/TokenRouter&type=Date&theme=dark" />
+    <img src="https://api.star-history.com/svg?repos=tingxias/TokenRouter&type=Date" alt="Star History Chart" />
   </picture>
 </a>
