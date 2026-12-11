@@ -50,6 +50,8 @@ This repository is an independently maintained fork of [TokenFlux/TokenRouter](h
 
 Visit the service officially operated by TokenFlux at [tokenflux.com](https://tokenflux.com).
 
+Service operated by lhchengAI: [sub.lhcheng.com](https://sub.lhcheng.com).
+
 ## Capabilities
 
 | Area | What you can do |
