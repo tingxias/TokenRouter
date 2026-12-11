@@ -21,14 +21,14 @@ import (
 //
 // Each channel owns its event subscriptions and private credentials, while
 // source services continue to decide when an alert, report, quota threshold,
-// or provider-balance event exists. The center projects existing alert,
-// report, quota, and provider-balance destinations on read until an
-// administrator saves an explicit channel list. During that compatibility
-// period, legacy alert rules may still limit delivery by channel type. Once a
-// channel list is saved, its event subscriptions and channel settings determine
-// destinations; rule-level notification flags only enable or disable the alert
-// event. Feishu messages carry static cards, with no inbound event or action
-// path.
+// provider-balance event, or payment/refund lifecycle event exists. The center
+// projects existing alert, report, quota, and provider-balance destinations
+// on read until an administrator saves an explicit channel list. During that
+// compatibility period, legacy alert rules may still limit delivery by
+// channel type. Once a channel list is saved, its event subscriptions and
+// channel settings determine destinations; rule-level notification flags only
+// enable or disable the alert event. Feishu messages carry static cards, with
+// no inbound event or action path.
 
 const (
 	// SettingKeyOpsNotificationCenterConfig identifies saved operations
@@ -43,6 +43,8 @@ const (
 	OpsNotificationEventProviderQuota OpsNotificationEvent = "provider.quota_alert"
 	// OpsNotificationEventUpstreamBalance selects provider wallet-balance notices.
 	OpsNotificationEventUpstreamBalance OpsNotificationEvent = "provider.upstream_balance_low"
+	// OpsNotificationEventPaymentLifecycle selects payment and refund state events.
+	OpsNotificationEventPaymentLifecycle OpsNotificationEvent = "payment.lifecycle"
 
 	// OpsNotificationChannelEmail routes events to administrator email recipients.
 	OpsNotificationChannelEmail OpsNotificationChannelType = "email"
@@ -621,12 +623,15 @@ func validateOpsNotificationCenterConfig(config *OpsNotificationCenterConfig) er
 	return nil
 }
 
-// normalizeOpsNotificationEvents trims and deduplicates selected event names.
+// normalizeOpsNotificationEvents trims aliases and deduplicates selected event names.
 func normalizeOpsNotificationEvents(events []OpsNotificationEvent) []OpsNotificationEvent {
 	normalized := make([]OpsNotificationEvent, 0, len(events))
 	seen := make(map[OpsNotificationEvent]struct{}, len(events))
 	for _, event := range events {
 		event = OpsNotificationEvent(strings.TrimSpace(string(event)))
+		if event == "payment.order_paid" {
+			event = OpsNotificationEventPaymentLifecycle
+		}
 		if event == "" {
 			continue
 		}
@@ -698,7 +703,8 @@ func isValidOpsNotificationEmail(address string) bool {
 func isSupportedOpsNotificationEvent(event OpsNotificationEvent) bool {
 	switch event {
 	case OpsNotificationEventAlert, OpsNotificationEventReport,
-		OpsNotificationEventProviderQuota, OpsNotificationEventUpstreamBalance:
+		OpsNotificationEventProviderQuota, OpsNotificationEventUpstreamBalance,
+		OpsNotificationEventPaymentLifecycle:
 		return true
 	default:
 		return false

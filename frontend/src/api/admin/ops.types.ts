@@ -750,7 +750,11 @@ export interface FeishuNotificationConfigUpdate {
  * the administrator channel center.
  */
 export type OpsNotificationEvent =
-  'ops.alert' | 'ops.report' | 'provider.quota_alert' | 'provider.upstream_balance_low'
+  | 'ops.alert'
+  | 'ops.report'
+  | 'provider.quota_alert'
+  | 'provider.upstream_balance_low'
+  | 'payment.lifecycle'
 
 /**
  * OpsNotificationChannelView contains editable routing fields and presence-only

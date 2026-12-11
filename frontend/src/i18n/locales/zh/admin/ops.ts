@@ -704,6 +704,7 @@ export default {
           report: '评估报告',
           quota: '提供商额度预警',
           balance: '上游余额预警',
+          paymentLifecycle: '支付与退款状态变化',
         },
         recipients: '收件人',
         recipientsPlaceholder: '每行一个邮箱，也可使用逗号分隔',

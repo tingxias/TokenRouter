@@ -183,3 +183,38 @@ func TestOpsNotificationCenterContinuesAfterDeliveryFailure(t *testing.T) {
 	require.True(t, result.FeishuDelivered)
 	require.Equal(t, []string{"feishu"}, sender.feishuChannels)
 }
+
+// TestOpsNotificationCenterRoutesPaymentLifecycle accepts the selectable
+// payment lifecycle event and sends it to a subscribed Feishu channel.
+func TestOpsNotificationCenterRoutesPaymentLifecycle(t *testing.T) {
+	settings := newRuntimeSettingRepoStub()
+	sender := &opsNotificationSenderStub{}
+	service := &OpsService{settingRepo: settings}
+	service.SetOpsNotificationCenter(NewOpsNotificationCenter(settings, sender))
+	_, err := service.UpdateOpsNotificationCenterConfig(context.Background(), &OpsNotificationCenterConfigUpdateRequest{
+		Channels: []OpsNotificationChannelUpdate{{
+			ID: "payment-feishu", Name: "Payment Feishu", Type: OpsNotificationChannelFeishu,
+			Enabled: true, Events: []OpsNotificationEvent{OpsNotificationEventPaymentLifecycle},
+			WebhookURL: "https://open.feishu.cn/open-apis/bot/v2/hook/test-token",
+		}},
+	})
+	require.NoError(t, err)
+
+	result, handled, err := service.DispatchOpsNotification(context.Background(), OpsNotificationMessage{
+		Event: OpsNotificationEventPaymentLifecycle,
+		Title: "用户支付成功",
+	})
+	require.NoError(t, err)
+	require.True(t, handled)
+	require.Equal(t, 1, result.Attempted)
+	require.Equal(t, []string{"payment-feishu"}, sender.feishuChannels)
+}
+
+// TestNormalizeOpsNotificationEventsMigratesPaidSubscription retains channels
+// that were subscribed to the original payment-success event.
+func TestNormalizeOpsNotificationEventsMigratesPaidSubscription(t *testing.T) {
+	require.Equal(t, []OpsNotificationEvent{OpsNotificationEventPaymentLifecycle}, normalizeOpsNotificationEvents([]OpsNotificationEvent{
+		"payment.order_paid",
+		OpsNotificationEventPaymentLifecycle,
+	}))
+}

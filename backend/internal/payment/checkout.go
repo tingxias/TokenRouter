@@ -206,12 +206,39 @@ func (s *Checkout) CreateOrder(ctx context.Context, req CreateOrderRequest) (*Cr
 			})
 		}
 		// Provider initiation or response persistence failed after local creation.
-		// Attempt FAILED marking and discard its error, retaining the original
-		// failure even when upstream payment has already progressed.
-		_ = s.store.FailCheckout(ctx, order.ID)
+		// Only an order still pending can become FAILED. A competing payment
+		// transition wins and retains its own state and notifications.
+		if updated, failErr := s.store.FailCheckout(ctx, order.ID); failErr == nil && updated > 0 {
+			s.notifyCheckoutFailed(order)
+		}
 		return nil, err
 	}
 	return resp, nil
+}
+
+// notifyCheckoutFailed submits an operations event after the store marks the
+// pending checkout failed.
+func (s *Checkout) notifyCheckoutFailed(order *Order) {
+	if s.runtime.PaymentLifecycle == nil {
+		return
+	}
+	now := s.runtime.Now()
+	s.runtime.PaymentLifecycle(PaymentLifecycleEvent{
+		Type:           PaymentLifecycleEventCheckoutFailed,
+		OrderID:        order.ID,
+		UserID:         order.UserID,
+		OutTradeNo:     order.OutTradeNo,
+		TradeNo:        order.PaymentTradeNo,
+		OrderType:      order.OrderType,
+		PaymentType:    GetBasePaymentType(order.PaymentType),
+		Status:         OrderStatusFailed,
+		PreviousStatus: OrderStatusPending,
+		Reason:         "payment provider initiation failed",
+		Actor:          GetBasePaymentType(order.PaymentType),
+		Amount:         order.PayAmount,
+		Currency:       PaymentOrderCurrency(order),
+		OccurredAt:     now,
+	})
 }
 
 // GetBalanceRechargeRates reads the authenticated buyer's current recharge

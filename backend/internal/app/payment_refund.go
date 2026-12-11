@@ -44,9 +44,10 @@ type paymentRefundRights struct {
 // payment resume using shared dependencies. Refund participants receive the
 // selected Ent transaction and application calendar; notifications and
 // fulfillment background effects use the supplied services and task tracker.
-// The configured signing key and configured encryption key are resolved into
-// payment resume keys.
-func providePaymentRuntime(client *dbent.Client, registry *payment.Registry, balancer payment.LoadBalancer, redeem *billing.RedeemService, subscriptions *billing.SubscriptionService, affiliate *promotion.AffiliateService, notification *notificationcore.NotificationEmailService, instances *paymentpostgres.InstanceStore, routingGroups *routingpostgres.GroupStore, identityUsers *identitypostgres.UserStore, coreConfig *payment.ConfigService, key payment.EncryptionKey, settings *identity.OAuthSettings, tasks *lifecycle.Tasks, calendar timezone.Calendar, cfg *config.Config) *payment.Runtime {
+// Payment and refund state events route through the administrator Ops center,
+// while customer fulfillment emails keep their existing sender. The configured
+// signing key and encryption key are resolved into payment resume keys.
+func providePaymentRuntime(client *dbent.Client, registry *payment.Registry, balancer payment.LoadBalancer, redeem *billing.RedeemService, subscriptions *billing.SubscriptionService, affiliate *promotion.AffiliateService, notification *notificationcore.NotificationEmailService, instances *paymentpostgres.InstanceStore, routingGroups *routingpostgres.GroupStore, identityUsers *identitypostgres.UserStore, coreConfig *payment.ConfigService, key payment.EncryptionKey, settings *identity.OAuthSettings, tasks *lifecycle.Tasks, lifecycleNotifier payment.PaymentLifecycleNotifier, calendar timezone.Calendar, cfg *config.Config) *payment.Runtime {
 	bindings := payment.NewProviderBindings(instances, registry, balancer, payment.BindingRuntime{Factory: paymentadapter.CreateProvider, RegistryFactory: paymentadapter.CreateProvider, Warn: slog.Warn}, false)
 	store := paymentpostgres.NewRefundStore(client, func(tx *dbent.Tx) payment.RefundRights {
 		return newPaymentRefundRights(tx, billingGroups{Repository: routingGroups}, billing.DateRuntime{Now: time.Now, Calendar: &calendar})
@@ -61,7 +62,7 @@ func providePaymentRuntime(client *dbent.Client, registry *payment.Registry, bal
 	orders := paymentpostgres.NewOrderStore(client, paymentpostgres.OrderStoreRuntime{Rebates: func(*dbent.Tx) paymentpostgres.OrderRebates { return affiliate }, Audit: audit})
 	queries := payment.NewOrderQueries(orders, time.Now, bindings.GetOrderProvider)
 
-	workflow := payment.NewRefundWorkflow(store, payment.RefundRuntime{Instance: bindings.GetRefundOrderProviderInstance, User: func(ctx context.Context, id int64) (*payment.RefundUser, error) {
+	workflow := payment.NewRefundWorkflow(store, payment.RefundRuntime{Instance: bindings.GetRefundOrderProviderInstance, PaymentLifecycle: lifecycleNotifier, User: func(ctx context.Context, id int64) (*payment.RefundUser, error) {
 		u, e := identityUsers.GetByID(ctx, id)
 		if u == nil {
 			return nil, e
@@ -102,7 +103,8 @@ func providePaymentRuntime(client *dbent.Client, registry *payment.Registry, bal
 			return appID, secret, nil
 		},
 		CreateProvider: paymentadapter.CreateProvider, RememberLocale: notification.RememberRecipientLocale,
-		Observe: func(ctx context.Context) func() { return timing.ObserveDependency(ctx, "payment") }, Error: slog.Error,
+		PaymentLifecycle: lifecycleNotifier,
+		Observe:          func(ctx context.Context) func() { return timing.ObserveDependency(ctx, "payment") }, Error: slog.Error,
 		Audit: func(ctx context.Context, id int64, action, operator string, detail map[string]any) {
 			// Checkout audit is observational: record a failure in logs while the
 			// checkout callback returns no audit error to replace the order operation's result.
@@ -113,7 +115,7 @@ func providePaymentRuntime(client *dbent.Client, registry *payment.Registry, bal
 	})
 
 	fulfillment := payment.NewFulfillment(orders, bindings, registry, redeem, subscriptions, payment.FulfillmentRuntime{
-		Audit: audit, Now: time.Now, RebateEnabled: affiliate.IsEnabled,
+		Audit: audit, Now: time.Now, RebateEnabled: affiliate.IsEnabled, PaymentLifecycle: lifecycleNotifier,
 		Log: func(level, message string, args ...any) {
 			switch level {
 			case "warn":

@@ -4,6 +4,7 @@ import (
 	"context"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -53,6 +54,62 @@ func TestBuildPaymentOrderProviderSnapshot_ExcludesSensitiveConfig(t *testing.T)
 	require.NotContains(t, snapshot, "supported_types")
 	require.NotContains(t, snapshot, "instance_name")
 	require.NotContains(t, snapshot, "merchant_id")
+}
+
+// TestFailCheckoutOnlyUpdatesPendingOrders protects a confirmed or terminal
+// order from checkout cleanup after a concurrent payment-state transition.
+func TestFailCheckoutOnlyUpdatesPendingOrders(t *testing.T) {
+	ctx := context.Background()
+	client := sqlitetest.NewClient(t)
+
+	user, err := client.User.Create().
+		SetEmail("checkout-failure@example.com").
+		SetPasswordHash("hash").
+		SetUsername("checkout-failure-user").
+		Save(ctx)
+	require.NoError(t, err)
+
+	order, err := client.PaymentOrder.Create().
+		SetUserID(user.ID).
+		SetUserEmail(user.Email).
+		SetUserName(user.Username).
+		SetAmount(25).
+		SetPayAmount(25).
+		SetFeeRate(0).
+		SetRechargeCode("CHECKOUT-FAILURE-ORDER").
+		SetOutTradeNo("tr_checkout_failure_order").
+		SetPaymentType(payment.TypeStripe).
+		SetPaymentTradeNo("stripe-checkout-failure-order").
+		SetOrderType(payment.OrderTypeBalance).
+		SetStatus(payment.OrderStatusPending).
+		SetExpiresAt(time.Now().Add(time.Hour)).
+		SetClientIP("127.0.0.1").
+		SetSrcHost("api.example.com").
+		Save(ctx)
+	require.NoError(t, err)
+
+	store := NewOrderStore(client, OrderStoreRuntime{})
+	updated, err := store.FailCheckout(ctx, order.ID)
+	require.NoError(t, err)
+	require.Equal(t, 1, updated)
+
+	failedOrder, err := client.PaymentOrder.Get(ctx, order.ID)
+	require.NoError(t, err)
+	require.Equal(t, payment.OrderStatusFailed, failedOrder.Status)
+
+	updated, err = store.FailCheckout(ctx, order.ID)
+	require.NoError(t, err)
+	require.Zero(t, updated)
+
+	_, err = client.PaymentOrder.UpdateOneID(order.ID).SetStatus(payment.OrderStatusPaid).Save(ctx)
+	require.NoError(t, err)
+	updated, err = store.FailCheckout(ctx, order.ID)
+	require.NoError(t, err)
+	require.Zero(t, updated)
+
+	preservedOrder, err := client.PaymentOrder.Get(ctx, order.ID)
+	require.NoError(t, err)
+	require.Equal(t, payment.OrderStatusPaid, preservedOrder.Status)
 }
 
 // TestCreateOrderInTx_WritesProviderSnapshot creates a local Alipay instance

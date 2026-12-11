@@ -65,10 +65,10 @@ type CheckoutStore interface {
 	// provider response is an error, and these writes occur after external
 	// initiation.
 	PersistCheckoutResponse(context.Context, int64, *InstanceSelection, *CreatePaymentResponse) (*Order, error)
-	// FailCheckout marks the addressed order FAILED after initiation or response
-	// persistence fails. The adapter update is unconditional on prior status; the
-	// caller treats its error as best-effort cleanup.
-	FailCheckout(context.Context, int64) error
+	// FailCheckout marks a still-pending order FAILED after initiation or
+	// response persistence fails. It returns the affected-row count so
+	// notification and race handling follow only an actual transition.
+	FailCheckout(context.Context, int64) (int, error)
 	// CancelledCount counts ORDER_CANCELLED audit rows for an exact operator
 	// since the inclusive time threshold. Checkout uses this history to limit
 	// future creation, and query failure permits creation to continue.
@@ -103,6 +103,9 @@ type CheckoutRuntime struct {
 	Observe func(context.Context) func()
 	Error   func(string, ...any) // checkout failure logger
 	Now     func() time.Time     // cancel-limit observation clock
+	// PaymentLifecycle submits payment-state events through operations routing.
+	// Customer-facing notifications use their existing services.
+	PaymentLifecycle PaymentLifecycleNotifier
 }
 
 // Checkout validates purchase inputs and coordinates local order and provider

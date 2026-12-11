@@ -57,6 +57,8 @@ func (s *RefundWorkflow) RequestRefund(ctx context.Context, oid, uid int64, reas
 		return infraerrors.Conflict("CONFLICT", "order status changed")
 	}
 	s.runtime.Audit(ctx, oid, "REFUND_REQUESTED", fmt.Sprintf("user:%d", uid), map[string]any{"amount": o.Amount, "reason": nr})
+	refundAmount := CalculateGatewayRefundAmount(o.Amount, o.PayAmount, o.Amount, PaymentOrderCurrency(o))
+	s.notifyRefundLifecycle(o, PaymentLifecycleEventRefundRequested, OrderStatusRefundRequested, OrderStatusCompleted, fmt.Sprintf("user:%d", uid), nr, refundAmount)
 	return nil
 }
 

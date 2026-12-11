@@ -236,6 +236,6 @@ func (s paymentOAuthSettingsFixture) GetMultiple(_ context.Context, keys []strin
 // remain nil.
 func newWeChatPaymentCheckout(values map[string]string, key []byte) *payment.Checkout {
 	settings := identity.NewOAuthSettings(paymentOAuthSettingsFixture(values), nil, nil)
-	runtime := providePaymentRuntime(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, payment.EncryptionKey(key), settings, nil, timezone.NewCalendar(time.UTC), &config.Config{})
+	runtime := providePaymentRuntime(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, payment.EncryptionKey(key), settings, nil, nil, timezone.NewCalendar(time.UTC), &config.Config{})
 	return runtime.Checkout
 }

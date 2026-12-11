@@ -82,13 +82,20 @@ describe('运维通知渠道设置', () => {
 
     expect(getConfig).toHaveBeenCalledOnce()
     expect(wrapper.findAll('[data-testid^="notification-channel-"]')).toHaveLength(2)
-    expect(wrapper.findAll('fieldset input[type="checkbox"]')).toHaveLength(4)
+    expect(wrapper.findAll('fieldset input[type="checkbox"]')).toHaveLength(5)
+    expect(wrapper.text()).toContain('admin.ops.settings.channels.events.paymentLifecycle')
     expect(wrapper.findAll('input[aria-label="admin.ops.settings.channels.name"]')).toHaveLength(0)
     expect(wrapper.get('[data-testid="notification-channel-feishu"]').text()).toContain(
       'admin.ops.settings.channels.feishuDefault',
     )
     expect(wrapper.get('input[type="url"]').element).toHaveProperty('value', '')
     expect(wrapper.findAll('input[autocomplete="off"]')[1].element).toHaveProperty('value', '')
+
+    const paymentEventOption = wrapper
+      .findAll('fieldset label')
+      .find((label) => label.text().includes('admin.ops.settings.channels.events.paymentLifecycle'))
+    expect(paymentEventOption).toBeDefined()
+    await paymentEventOption!.get('input').setValue(true)
 
     await wrapper
       .get('[data-testid="notification-channel-email"] textarea')
@@ -103,7 +110,7 @@ describe('运维通知渠道设置', () => {
           id: 'ops-email',
           type: 'email',
           enabled: false,
-          events: ['ops.alert', 'ops.report'],
+          events: ['ops.alert', 'ops.report', 'payment.lifecycle'],
           recipients: ['ops@example.com'],
           min_severity: 'warning',
         }),
@@ -112,7 +119,7 @@ describe('运维通知渠道设置', () => {
           name: 'admin.ops.settings.channels.feishuDefault',
           type: 'feishu',
           enabled: true,
-          events: ['ops.alert', 'ops.report'],
+          events: ['ops.alert', 'ops.report', 'payment.lifecycle'],
           recipients: [],
           min_severity: 'warning',
           rate_limit_per_hour: 0,

@@ -201,13 +201,14 @@ func (s *OrderStore) PersistCheckoutResponse(ctx context.Context, orderID int64,
 	return OrderFromEntity(order), nil
 }
 
-// FailCheckout writes FAILED on the addressed order without a prior-status
-// condition. CreateOrder invokes it best-effort after initiation or response
-// persistence failure; this operation retains other payment and timestamp
-// columns according to Ent updates.
-func (s *OrderStore) FailCheckout(ctx context.Context, id int64) error {
-	_, err := s.client.PaymentOrder.UpdateOneID(id).SetStatus(payment.OrderStatusFailed).Save(ctx)
-	return err
+// FailCheckout writes FAILED only while the addressed order remains pending.
+// It returns the affected-row count so a concurrent payment callback keeps its
+// newer state instead of being overwritten by initiation cleanup.
+func (s *OrderStore) FailCheckout(ctx context.Context, id int64) (int, error) {
+	return s.client.PaymentOrder.Update().
+		Where(paymentorder.IDEQ(id), paymentorder.StatusEQ(payment.OrderStatusPending)).
+		SetStatus(payment.OrderStatusFailed).
+		Save(ctx)
 }
 
 // CancelledCount counts ORDER_CANCELLED audits for an exact operator at or

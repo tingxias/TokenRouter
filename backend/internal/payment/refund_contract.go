@@ -284,6 +284,8 @@ type RefundUser struct {
 // RefundRuntime supplies current rights observations, historical provider
 // resolution, audit, and timing.
 type RefundRuntime struct {
+	// PaymentLifecycle submits committed refund state changes to operations.
+	PaymentLifecycle PaymentLifecycleNotifier
 	// User supplies a nonnil successful balance observation for request and
 	// deduction preparation. Forced preparation can continue after a failed read,
 	// leaving its deduction plan unchanged.

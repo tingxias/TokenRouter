@@ -26,6 +26,7 @@ var (
 		providePaymentAdminHTTP,
 		providePaymentWebhookHTTP,
 		providePaymentConfigCore,
+		providePaymentLifecycleNotifier,
 		providePaymentRuntime,
 		paymentProviders,
 	)

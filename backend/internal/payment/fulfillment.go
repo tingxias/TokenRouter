@@ -283,12 +283,13 @@ func (s *Fulfillment) ConfirmPayment(ctx context.Context, o *Order, tradeNo stri
 // For Stripe, a nonblank cs_-prefixed checkout_session_id replaces the general
 // trade reference so later processing queries address the hosted session. The
 // store rechecks pending at update time; zero affected rows produces no
-// processing audit, while success records an ordinary observation. No
+// processing audit or operations event, while success records both. No
 // fulfillment grant or paid timestamp is performed by this progress step.
 func (s *Fulfillment) MarkPaymentProcessing(ctx context.Context, o *Order, tradeNo, pk string, metadata map[string]string) error {
 	if o.Status != OrderStatusPending {
 		return nil
 	}
+	previousStatus := o.Status
 
 	// Keep Stripe processing associated with its cs_ checkout session when
 	// metadata supplies one. Query recovery needs that hosted-session identity
@@ -313,8 +314,24 @@ func (s *Fulfillment) MarkPaymentProcessing(ctx context.Context, o *Order, trade
 	}
 	if updated > 0 {
 		s.runtime.Audit(ctx, o.ID, "PAYMENT_PROCESSING", pk, map[string]any{
-			"previous_status": o.Status,
+			"previous_status": previousStatus,
 			"tradeNo":         processingTradeNo,
+		})
+		s.notifyPaymentLifecycle(PaymentLifecycleEvent{
+			Type:           PaymentLifecycleEventProcessing,
+			OrderID:        o.ID,
+			UserID:         o.UserID,
+			OutTradeNo:     o.OutTradeNo,
+			TradeNo:        processingTradeNo,
+			OrderType:      o.OrderType,
+			PaymentType:    GetBasePaymentType(o.PaymentType),
+			Status:         OrderStatusProcessing,
+			PreviousStatus: previousStatus,
+			Reason:         "provider reports payment processing",
+			Actor:          pk,
+			Amount:         o.PayAmount,
+			Currency:       PaymentOrderCurrency(o),
+			OccurredAt:     s.runtime.Now(),
 		})
 	}
 	return nil
@@ -326,10 +343,10 @@ func (s *Fulfillment) MarkPaymentProcessing(ctx context.Context, o *Order, trade
 //
 // A status outside those accepted states returns nil, so later
 // completion/refund work is not overwritten by this payment-failure path.
-// Successful update records PAYMENT_FAILED, storage/read errors return, and
-// repeated races exhaust with an error. HandlePaymentNotification invokes this
-// for Stripe failed observations, while direct callers remain responsible for
-// choosing a valid reported failure.
+// Successful update records PAYMENT_FAILED and submits an operations event.
+// Storage/read errors return, and repeated races exhaust with an error.
+// HandlePaymentNotification invokes this for Stripe failed observations, while
+// direct callers remain responsible for choosing a valid reported failure.
 func (s *Fulfillment) MarkPaymentFailed(ctx context.Context, o *Order, tradeNo, pk string) error {
 	// Retry at most three observed status races, rereading only after a zero
 	// affected count. This lets a concurrent terminal change end failure
@@ -357,6 +374,22 @@ func (s *Fulfillment) MarkPaymentFailed(ctx context.Context, o *Order, tradeNo, 
 				"previous_status": previousStatus,
 				"tradeNo":         tradeNo,
 			})
+			s.notifyPaymentLifecycle(PaymentLifecycleEvent{
+				Type:           PaymentLifecycleEventFailed,
+				OrderID:        o.ID,
+				UserID:         o.UserID,
+				OutTradeNo:     o.OutTradeNo,
+				TradeNo:        strings.TrimSpace(tradeNo),
+				OrderType:      o.OrderType,
+				PaymentType:    GetBasePaymentType(o.PaymentType),
+				Status:         OrderStatusExpired,
+				PreviousStatus: previousStatus,
+				Reason:         "provider reported payment failure",
+				Actor:          pk,
+				Amount:         o.PayAmount,
+				Currency:       PaymentOrderCurrency(o),
+				OccurredAt:     now,
+			})
 			return nil
 		}
 		o, err = s.store.Order(ctx, o.ID)
@@ -365,6 +398,14 @@ func (s *Fulfillment) MarkPaymentFailed(ctx context.Context, o *Order, tradeNo, 
 		}
 	}
 	return fmt.Errorf("payment order %d status kept changing while recording failure", o.ID)
+}
+
+// notifyPaymentLifecycle submits a committed payment outcome through the
+// optional operations callback.
+func (s *Fulfillment) notifyPaymentLifecycle(event PaymentLifecycleEvent) {
+	if s.runtime.PaymentLifecycle != nil {
+		s.runtime.PaymentLifecycle(event)
+	}
 }
 
 // IsValidProviderAmount reports finite strictly positive gateway quantities
@@ -413,10 +454,12 @@ func ExpectedNotificationProviderKey(registry *Registry, orderPaymentType string
 // Before retries, Stripe invoice progress retains the supplied observation's
 // pi_ reference when incoming trade is in_. Pending, processing, expired and
 // cancelled can transition to paid with the local observation time and cleared
-// failure fields; zero affected count rereads before another attempt. Failed,
-// paid and recharging delegate fulfillment directly, so that branch does not
-// rewrite payment time/trade. Completed/refunded and other unhandled states
-// return nil. Grants still use their own replay and completion conditions.
+// failure fields; zero affected count rereads before another attempt. The
+// winning transition emits one operations payment event before fulfillment.
+// Failed, paid and recharging delegate fulfillment directly, so that branch
+// does not rewrite payment time/trade or emit another event. Completed/refunded
+// and other unhandled states return nil. Grants still use their own replay and
+// completion conditions.
 // EasyPay transaction identity is checked again after each order reread, so a
 // concurrent paid transition cannot make a conflicting reference acceptable.
 func (s *Fulfillment) ToPaid(ctx context.Context, o *Order, tradeNo string, paid float64, pk string, metadata map[string]string) error {
@@ -479,6 +522,21 @@ func (s *Fulfillment) ToPaid(ctx context.Context, o *Order, tradeNo string, paid
 				})
 			}
 			s.runtime.Audit(ctx, o.ID, "ORDER_PAID", pk, map[string]any{"tradeNo": tradeNo, "paidAmount": paid})
+			s.notifyPaymentLifecycle(PaymentLifecycleEvent{
+				Type:           PaymentLifecycleEventPaid,
+				OrderID:        o.ID,
+				UserID:         o.UserID,
+				OutTradeNo:     o.OutTradeNo,
+				TradeNo:        strings.TrimSpace(tradeNo),
+				OrderType:      o.OrderType,
+				PaymentType:    GetBasePaymentType(o.PaymentType),
+				Status:         OrderStatusPaid,
+				PreviousStatus: previousStatus,
+				Actor:          pk,
+				Amount:         paid,
+				Currency:       PaymentOrderCurrency(o),
+				OccurredAt:     now,
+			})
 			return s.ExecuteFulfillment(ctx, o.ID)
 		case OrderStatusFailed, OrderStatusPaid, OrderStatusRecharging:
 			return s.ExecuteFulfillment(ctx, o.ID)
@@ -533,7 +591,7 @@ func (s *Fulfillment) ExecuteBalanceFulfillment(ctx context.Context, oid int64) 
 		return nil
 	}
 	if err := s.DoBalance(ctx, o, lease); err != nil {
-		s.MarkFailed(ctx, oid, lease, err)
+		s.MarkFailed(ctx, o, lease, err)
 		return err
 	}
 	return nil
@@ -691,6 +749,21 @@ func (s *Fulfillment) MarkCompleted(ctx context.Context, o *Order, lease *Fulfil
 		}
 		return infraerrors.Conflict("CONFLICT", "fulfillment lease was lost before completion")
 	}
+	s.notifyPaymentLifecycle(PaymentLifecycleEvent{
+		Type:           PaymentLifecycleEventCompleted,
+		OrderID:        o.ID,
+		UserID:         o.UserID,
+		OutTradeNo:     o.OutTradeNo,
+		TradeNo:        o.PaymentTradeNo,
+		OrderType:      o.OrderType,
+		PaymentType:    GetBasePaymentType(o.PaymentType),
+		Status:         OrderStatusCompleted,
+		PreviousStatus: OrderStatusRecharging,
+		Actor:          "system",
+		Amount:         o.PayAmount,
+		Currency:       PaymentOrderCurrency(o),
+		OccurredAt:     now,
+	})
 	if !s.HasAuditLog(ctx, o.ID, auditAction) {
 		s.runtime.Audit(ctx, o.ID, auditAction, "system", map[string]any{
 			"rechargeCode":   o.RechargeCode,
@@ -848,7 +921,7 @@ func (s *Fulfillment) ExecuteSubscriptionFulfillment(ctx context.Context, oid in
 		return nil
 	}
 	if err := s.DoSub(ctx, o, lease); err != nil {
-		s.MarkFailed(ctx, oid, lease, err)
+		s.MarkFailed(ctx, o, lease, err)
 		return err
 	}
 	return nil
@@ -977,11 +1050,16 @@ func AffiliateRebateBasePoints(o *Order) float64 {
 // status/time has advanced. Persistence errors are logged and not returned to
 // the grant caller, while positive affected count records FULFILLMENT_FAILED.
 // Earlier grant/rebate operations remain independent, so marking failure
-// preserves their recovery evidence rather than undoing entitlement work. The
-// original executor error remains the caller's result.
-func (s *Fulfillment) MarkFailed(ctx context.Context, oid int64, lease *FulfillmentLease, cause error) {
+// preserves their recovery evidence rather than undoing entitlement work. A
+// successful transition submits a separate operations event, and the original
+// executor error remains the caller's result.
+func (s *Fulfillment) MarkFailed(ctx context.Context, o *Order, lease *FulfillmentLease, cause error) {
+	if o == nil {
+		s.runtime.Log("error", "mark FAILED without payment order")
+		return
+	}
 	if lease == nil {
-		s.runtime.Log("error", "mark FAILED without fulfillment lease", "orderID", oid)
+		s.runtime.Log("error", "mark FAILED without fulfillment lease", "orderID", o.ID)
 		return
 	}
 	now := s.runtime.Now()
@@ -991,7 +1069,7 @@ func (s *Fulfillment) MarkFailed(ctx context.Context, oid int64, lease *Fulfillm
 	// operations remain persisted independently of this best-effort failure
 	// observation.
 	c, e := s.store.TransitionOrder(ctx, OrderTransition{
-		ID:           oid,
+		ID:           o.ID,
 		From:         []string{OrderStatusRecharging},
 		Version:      &lease.Version,
 		Status:       OrderStatusFailed,
@@ -999,10 +1077,26 @@ func (s *Fulfillment) MarkFailed(ctx context.Context, oid int64, lease *Fulfillm
 		FailedReason: &r,
 	})
 	if e != nil {
-		s.runtime.Log("error", "mark FAILED", "orderID", oid, "error", e)
+		s.runtime.Log("error", "mark FAILED", "orderID", o.ID, "error", e)
 	}
 	if c > 0 {
-		s.runtime.Audit(ctx, oid, "FULFILLMENT_FAILED", "system", map[string]any{"reason": r})
+		s.runtime.Audit(ctx, o.ID, "FULFILLMENT_FAILED", "system", map[string]any{"reason": r})
+		s.notifyPaymentLifecycle(PaymentLifecycleEvent{
+			Type:           PaymentLifecycleEventFulfillmentFailed,
+			OrderID:        o.ID,
+			UserID:         o.UserID,
+			OutTradeNo:     o.OutTradeNo,
+			TradeNo:        o.PaymentTradeNo,
+			OrderType:      o.OrderType,
+			PaymentType:    GetBasePaymentType(o.PaymentType),
+			Status:         OrderStatusFailed,
+			PreviousStatus: OrderStatusRecharging,
+			Reason:         "payment received but entitlement fulfillment failed",
+			Actor:          "system",
+			Amount:         o.PayAmount,
+			Currency:       PaymentOrderCurrency(o),
+			OccurredAt:     now,
+		})
 	}
 }
 

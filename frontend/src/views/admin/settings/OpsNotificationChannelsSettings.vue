@@ -94,6 +94,10 @@ const eventOptions: Array<{ value: OpsNotificationEvent; label: string }> = [
     value: 'provider.upstream_balance_low',
     label: t('admin.ops.settings.channels.events.balance'),
   },
+  {
+    value: 'payment.lifecycle',
+    label: t('admin.ops.settings.channels.events.paymentLifecycle'),
+  },
 ]
 
 // validationErrors reports malformed email recipients and missing enabled Feishu webhooks.

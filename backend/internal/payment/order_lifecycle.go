@@ -102,7 +102,30 @@ func (s *OrderLifecycle) ForceExpireOrder(ctx context.Context, orderID int64, re
 		return infraerrors.BadRequest("INVALID_FORCE_EXPIRE_REASON", "force expiration reason is invalid")
 	}
 
-	return s.store.ForceExpire(ctx, orderID, reason)
+	order, readErr := s.store.Order(ctx, orderID)
+	if err := s.store.ForceExpire(ctx, orderID, reason); err != nil {
+		return err
+	}
+	if readErr != nil || order == nil {
+		order = &Order{ID: orderID}
+	}
+	s.notifyPaymentLifecycle(PaymentLifecycleEvent{
+		Type:           PaymentLifecycleEventExpired,
+		OrderID:        order.ID,
+		UserID:         order.UserID,
+		OutTradeNo:     order.OutTradeNo,
+		TradeNo:        order.PaymentTradeNo,
+		OrderType:      order.OrderType,
+		PaymentType:    GetBasePaymentType(order.PaymentType),
+		Status:         OrderStatusExpired,
+		PreviousStatus: OrderStatusPending,
+		Reason:         reason,
+		Actor:          "admin",
+		Amount:         order.PayAmount,
+		Currency:       PaymentOrderCurrency(order),
+		OccurredAt:     s.runtime.Now(),
+	})
+	return nil
 }
 
 // CancelCore resolves/query-checks a nonnil pending observation before
@@ -140,7 +163,7 @@ func (s *OrderLifecycle) CancelCore(ctx context.Context, o *Order, fs, op, ad st
 			s.RecordPaymentCancelFailure(ctx, o, prov, queryRef, err, resp)
 			return "", err
 		case LifecycleCheckPaidResultFailed:
-			return s.FinalizePendingOrder(ctx, o, fs, op, ad)
+			return s.finalizePendingOrder(ctx, o, fs, op, ad, PaymentLifecycleEventFailed, "provider", "provider reported payment failure")
 		}
 
 		if cp, ok := prov.(CancelableProvider); ok {
@@ -163,7 +186,7 @@ func (s *OrderLifecycle) CancelCore(ctx context.Context, o *Order, fs, op, ad st
 					case LifecycleCheckPaidResultProcessing:
 						return s.ProcessingCancellationResult(fs)
 					case LifecycleCheckPaidResultFailed:
-						return s.FinalizePendingOrder(ctx, o, fs, op, ad)
+						return s.finalizePendingOrder(ctx, o, fs, op, ad, PaymentLifecycleEventFailed, "provider", "provider reported payment failure")
 					}
 				}
 				s.RecordPaymentCancelFailure(ctx, o, prov, queryRef, cancelErr, retryResp)
@@ -200,6 +223,12 @@ func (s *OrderLifecycle) ProcessingCancellationResult(finalStatus string) (strin
 // changed state. The store update and ordinary audit are separate operations,
 // and verified late success remains eligible through fulfillment.
 func (s *OrderLifecycle) FinalizePendingOrder(ctx context.Context, o *Order, fs, op, ad string) (string, error) {
+	return s.finalizePendingOrder(ctx, o, fs, op, ad, "", "", "")
+}
+
+// finalizePendingOrder conditionally closes a pending order and optionally
+// records a more specific provider outcome for operations routing.
+func (s *OrderLifecycle) finalizePendingOrder(ctx context.Context, o *Order, fs, op, ad string, eventType PaymentLifecycleEventType, actor, reason string) (string, error) {
 	c, err := s.store.TransitionOrder(ctx, OrderTransition{ID: o.ID, From: []string{OrderStatusPending}, Status: fs})
 	if err != nil {
 		return "", fmt.Errorf("update order status: %w", err)
@@ -210,6 +239,30 @@ func (s *OrderLifecycle) FinalizePendingOrder(ctx context.Context, o *Order, fs,
 			auditAction = "ORDER_EXPIRED"
 		}
 		s.runtime.Audit(ctx, o.ID, auditAction, op, map[string]any{"detail": ad})
+		if eventType == "" {
+			eventType = PaymentLifecycleEventCancelled
+			if fs == OrderStatusExpired {
+				eventType = PaymentLifecycleEventExpired
+			}
+			actor = op
+			reason = ad
+		}
+		s.notifyPaymentLifecycle(PaymentLifecycleEvent{
+			Type:           eventType,
+			OrderID:        o.ID,
+			UserID:         o.UserID,
+			OutTradeNo:     o.OutTradeNo,
+			TradeNo:        o.PaymentTradeNo,
+			OrderType:      o.OrderType,
+			PaymentType:    GetBasePaymentType(o.PaymentType),
+			Status:         fs,
+			PreviousStatus: OrderStatusPending,
+			Reason:         reason,
+			Actor:          actor,
+			Amount:         o.PayAmount,
+			Currency:       PaymentOrderCurrency(o),
+			OccurredAt:     s.runtime.Now(),
+		})
 	}
 	if c > 0 {
 		return LifecycleCheckPaidResultCancelled, nil
@@ -256,6 +309,22 @@ func (s *OrderLifecycle) RecordPaymentCancelFailure(ctx context.Context, o *Orde
 			detail["tradeNo"] = resp.TradeNo
 		}
 		s.runtime.Audit(ctx, o.ID, "PAYMENT_CANCEL_FAILED", providerKey, detail)
+		s.notifyPaymentLifecycle(PaymentLifecycleEvent{
+			Type:           PaymentLifecycleEventCancelFailed,
+			OrderID:        o.ID,
+			UserID:         o.UserID,
+			OutTradeNo:     o.OutTradeNo,
+			TradeNo:        o.PaymentTradeNo,
+			OrderType:      o.OrderType,
+			PaymentType:    GetBasePaymentType(o.PaymentType),
+			Status:         o.Status,
+			PreviousStatus: o.Status,
+			Reason:         "upstream payment cancellation failed",
+			Actor:          providerKey,
+			Amount:         o.PayAmount,
+			Currency:       PaymentOrderCurrency(o),
+			OccurredAt:     s.runtime.Now(),
+		})
 	}
 
 	// Refresh retry time after every failure even when prior history suppressed

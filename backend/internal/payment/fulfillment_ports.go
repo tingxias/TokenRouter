@@ -7,6 +7,37 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/billing"
 )
 
+const (
+	// PaymentLifecycleEventPaid records first-time payment confirmation.
+	PaymentLifecycleEventPaid PaymentLifecycleEventType = "paid"
+	// PaymentLifecycleEventProcessing records first-time provider processing.
+	PaymentLifecycleEventProcessing PaymentLifecycleEventType = "processing"
+	// PaymentLifecycleEventCancelled records a local order cancellation.
+	PaymentLifecycleEventCancelled PaymentLifecycleEventType = "cancelled"
+	// PaymentLifecycleEventExpired records local expiration after payment failure or timeout.
+	PaymentLifecycleEventExpired PaymentLifecycleEventType = "expired"
+	// PaymentLifecycleEventFailed records an upstream payment failure.
+	PaymentLifecycleEventFailed PaymentLifecycleEventType = "failed"
+	// PaymentLifecycleEventCancelFailed records a failed upstream cancellation attempt.
+	PaymentLifecycleEventCancelFailed PaymentLifecycleEventType = "cancel_failed"
+	// PaymentLifecycleEventCheckoutFailed records failed provider initiation.
+	PaymentLifecycleEventCheckoutFailed PaymentLifecycleEventType = "checkout_failed"
+	// PaymentLifecycleEventFulfillmentFailed records failed entitlement delivery after payment.
+	PaymentLifecycleEventFulfillmentFailed PaymentLifecycleEventType = "fulfillment_failed"
+	// PaymentLifecycleEventRefundRequested records a committed refund request.
+	PaymentLifecycleEventRefundRequested PaymentLifecycleEventType = "refund_requested"
+	// PaymentLifecycleEventRefunding records refund preparation before submission.
+	PaymentLifecycleEventRefunding PaymentLifecycleEventType = "refunding"
+	// PaymentLifecycleEventRefundPending records a provider-pending refund result.
+	PaymentLifecycleEventRefundPending PaymentLifecycleEventType = "refund_pending"
+	// PaymentLifecycleEventRefunded records a confirmed full or partial refund.
+	PaymentLifecycleEventRefunded PaymentLifecycleEventType = "refunded"
+	// PaymentLifecycleEventRefundFailed records a definitive provider refund failure.
+	PaymentLifecycleEventRefundFailed PaymentLifecycleEventType = "refund_failed"
+	// PaymentLifecycleEventCompleted records successful entitlement fulfillment.
+	PaymentLifecycleEventCompleted PaymentLifecycleEventType = "completed"
+)
+
 // fulfillment_ports.go defines conditional order persistence and entitlement
 // operations and binds fulfillment runtime callbacks.
 // Verified payment observations can be replayed by callbacks, queries, or
@@ -20,9 +51,10 @@ import (
 // invoked operations, so an error can leave a previously completed grant for
 // the next attempt to recognize. Runtime auditing records ordinary
 // observations, while transaction-critical rebate records stay with their
-// persistence operation. Completion notifications use the injected scheduler
-// and sender after publication; optional enrichment reads can leave individual
-// email variables empty.
+// persistence operation. Operations events follow successful payment-state
+// transitions and remain independent of entitlement completion. Completion
+// notifications use the injected scheduler and sender after publication;
+// optional enrichment reads can leave individual email variables empty.
 
 type (
 	// FulfillmentLease carries the stored timestamp used to condition final
@@ -172,8 +204,33 @@ type PaymentNotice struct {
 	Variables map[string]string
 }
 
-// FulfillmentRuntime supplies audit, logging, notification dispatch, user
-// reads, and the clock.
+// PaymentLifecycleEventType identifies a committed payment, fulfillment, or refund outcome.
+type PaymentLifecycleEventType string
+
+// PaymentLifecycleEvent carries a committed order outcome to operations.
+type PaymentLifecycleEvent struct {
+	Type           PaymentLifecycleEventType // payment, fulfillment, or refund outcome kind
+	OrderID        int64                     // local payment order ID
+	UserID         int64                     // purchasing account ID
+	OutTradeNo     string                    // merchant order number
+	TradeNo        string                    // provider transaction number
+	OrderType      string                    // purchased entitlement category
+	PaymentType    string                    // configured payment method
+	Status         string                    // resulting stored order status
+	PreviousStatus string                    // stored order status before transition
+	Reason         string                    // concise cause or operator-provided reason
+	Actor          string                    // user, administrator, provider, or system
+	Amount         float64                   // payment order amount
+	RefundAmount   float64                   // requested or confirmed gateway refund amount
+	Currency       string                    // payment order currency
+	OccurredAt     time.Time                 // local state observation time
+}
+
+// PaymentLifecycleNotifier submits a committed lifecycle outcome to operations routing.
+type PaymentLifecycleNotifier func(PaymentLifecycleEvent)
+
+// FulfillmentRuntime supplies audit, logging, payment and fulfillment
+// notifications, user reads, and the clock.
 type FulfillmentRuntime struct {
 	Now func() time.Time // payment state observation clock
 	// Audit records ordinary payment events through an errorless callback.
@@ -186,6 +243,10 @@ type FulfillmentRuntime struct {
 	// Dispatch calls it when Notify is configured, so callers provide the
 	// scheduler before enabling that notification path.
 	Background func(string, func())
+	// PaymentLifecycle submits administrator events after payment state
+	// transitions. It is independent of entitlement completion and user email
+	// delivery.
+	PaymentLifecycle PaymentLifecycleNotifier
 	// Notify sends a payment event using its order source and locale. It receives
 	// an independent timed context during dispatch, and its errors are logged
 	// after completion remains persisted.

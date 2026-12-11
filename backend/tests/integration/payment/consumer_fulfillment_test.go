@@ -515,7 +515,7 @@ func TestFulfillmentLeaseVersionRejectsStaleWorker(t *testing.T) {
 	err = svc.MarkCompleted(ctx, paymentpostgres.OrderFromEntity(order), firstLease, "SUBSCRIPTION_SUCCESS")
 	require.Error(t, err)
 	require.Equal(t, "CONFLICT", apperror.Reason(err))
-	svc.MarkFailed(ctx, order.ID, firstLease, errors.New("stale worker failure"))
+	svc.MarkFailed(ctx, paymentpostgres.OrderFromEntity(order), firstLease, errors.New("stale worker failure"))
 
 	reloaded, err := client.PaymentOrder.Get(ctx, order.ID)
 	require.NoError(t, err)

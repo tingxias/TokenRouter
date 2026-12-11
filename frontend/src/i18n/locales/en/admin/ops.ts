@@ -717,6 +717,7 @@ export default {
           report: 'Evaluation reports',
           quota: 'Provider quota alerts',
           balance: 'Upstream balance alerts',
+          paymentLifecycle: 'Payment and refund status changes',
         },
         recipients: 'Recipients',
         recipientsPlaceholder: 'One email per line, or separate addresses with commas',
