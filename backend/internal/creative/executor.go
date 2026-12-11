@@ -17,8 +17,8 @@ import (
 // reads current group permissions. Preparation applies one group mapping, then
 // resolves the selected provider model and rechecks the upstream restriction
 // before fixing the model used by the execution target. A stored platform
-// confines the attempt to that platform; an unset platform tries OpenAI,
-// Gemini, then Grok.
+// confines the attempt to that platform; an unset platform orders candidate
+// platforms by model family across OpenAI, Gemini, and Grok.
 //
 // Provider capacity belongs to the selected execution returned to the worker.
 // Preparation releases acquired capacity when route validation fails, while
@@ -72,6 +72,11 @@ type Selection struct {
 	// It receives the execution timeout context and returns candidate image bytes
 	// for NormalizeCreativeOutputs before success feedback.
 	Execute func(context.Context, CreativeRun, CreativeRunPayload, string) ([]CreativeOutput, error)
+	// ExecuteAttempt optionally drives multi-provider failover execution directly
+	// and returns normalized outputs, final provider attribution, and observed
+	// multimodal token usage. When set, it supersedes Execute and Report because
+	// the failover runner owns per-attempt slot release and scheduler feedback.
+	ExecuteAttempt func(context.Context, CreativeRun, CreativeRunPayload, string) (*CreativeExecuteResult, error)
 	// Report optionally receives the fixed model and normalized execution success.
 	// Local validation failures before transport return without invoking
 	// this callback.
@@ -89,7 +94,10 @@ type Executor struct {
 	// Nil callbacks omit that platform, while acquired selections transfer their
 	// Release obligation to a returned CreativeExecution or a rejected-route cleanup.
 	OpenAI, Grok, Gemini func(context.Context, CreativeRun) (*Selection, error)
-	Timeout              time.Duration // per-attempt execution time budget
+	// AllowMixedPlatforms permits Prepare to fall back across remaining group
+	// platforms when a saved Platform hint has no schedulable candidate.
+	AllowMixedPlatforms bool
+	Timeout             time.Duration // per-attempt execution time budget
 }
 
 // preparedExecution retains a selected provider and fixed upstream model for
@@ -133,9 +141,19 @@ func (e *Executor) Prepare(ctx context.Context, run CreativeRun) (*CreativeExecu
 	if !allowed {
 		return nil, CreativeNonRetryableError("creative model %s is restricted by group %d", run.Model, run.GroupID)
 	}
-	platforms := []string{PlatformOpenAI, PlatformGemini, PlatformGrok}
+	platforms := PreferredPlatformsForModel(groupModel, "")
 	if run.Platform != "" {
-		platforms = []string{run.Platform}
+		if e.AllowMixedPlatforms {
+			ordered := []string{run.Platform}
+			for _, candidate := range platforms {
+				if candidate != run.Platform {
+					ordered = append(ordered, candidate)
+				}
+			}
+			platforms = ordered
+		} else {
+			platforms = []string{run.Platform}
+		}
 	}
 	var lastErr error
 	for _, platform := range platforms {
@@ -215,6 +233,27 @@ func (e *Executor) Prepare(ctx context.Context, run CreativeRun) (*CreativeExecu
 // supplied execution error.
 func (e *Executor) IsRetryable(err error) bool { return IsRetryableCreativeError(err) }
 
+// PreferredPlatformsForModel orders candidate execution platforms so mixed
+// groups try a model family's native protocol first (such as Gemini
+// GenerateContent for Gemini and Nano Banana models) before cross-protocol
+// OpenAI relays.
+func PreferredPlatformsForModel(model, thinkingLevel string) []string {
+	lower := strings.ToLower(strings.TrimSpace(model))
+	lower = strings.TrimPrefix(lower, "models/")
+	switch {
+	case strings.TrimSpace(thinkingLevel) != "",
+		strings.HasPrefix(lower, "gemini-"),
+		strings.HasPrefix(lower, "google/"),
+		strings.Contains(lower, "nano-banana"):
+		return []string{PlatformGemini, PlatformOpenAI, PlatformGrok}
+	case strings.HasPrefix(lower, "grok-"),
+		strings.HasPrefix(lower, "xai/"):
+		return []string{PlatformGrok, PlatformOpenAI, PlatformGemini}
+	default:
+		return []string{PlatformOpenAI, PlatformGemini, PlatformGrok}
+	}
+}
+
 // NewExecutionTarget retains selection and model for a prepared execution
 // attempt. Nonpositive timeouts select five minutes; callers keep the
 // selection callbacks and captured attributes stable until execution
@@ -255,7 +294,9 @@ func (t *preparedExecution) Execute(ctx context.Context, run CreativeRun, payloa
 	if t.selection.configureContext != nil {
 		ctx = t.selection.configureContext(ctx)
 	}
-	if resolved := t.selection.attributes; resolved != nil {
+	if resolved := t.selection.attributes; resolved != nil && t.selection.ExecuteAttempt == nil {
+		// Legacy single-target execution lacks Runner's per-candidate capability
+		// filter, so validate the sole target here before invoking Execute.
 		if media := resolved.Attributes.Media; media != nil {
 			if run.FrameCount > 0 && !slices.Contains(media.OutputFormats, "gif") {
 				return nil, CreativeNonRetryableError("GIF output is not supported by the selected model")
@@ -264,7 +305,7 @@ func (t *preparedExecution) Execute(ctx context.Context, run CreativeRun, payloa
 			if imageSize == "" {
 				imageSize = run.ImageSize
 			}
-			if imageSize != "" && media.ImageSizes != nil && !slices.Contains(media.ImageSizes, imageSize) {
+			if !ExecutionRouteSupportsImageSize(media, imageSize) {
 				return nil, CreativeNonRetryableError("image size is not supported by the selected route")
 			}
 			if media.MaxReferenceImages != nil && len(payload.Sources) > *media.MaxReferenceImages {
@@ -273,7 +314,14 @@ func (t *preparedExecution) Execute(ctx context.Context, run CreativeRun, payloa
 			for _, item := range []struct {
 				value   string   // submitted optional media parameter
 				allowed []string // selected route parameter options
-			}{{payload.Quality, media.Qualities}, {payload.Background, media.BackgroundOptions}, {payload.AspectRatio, media.AspectRatios}} {
+			}{
+				{payload.Quality, media.Qualities},
+				{payload.Complexity, media.Complexities},
+				{payload.Background, media.BackgroundOptions},
+				{payload.AspectRatio, media.AspectRatios},
+				{payload.Style, media.Styles},
+				{payload.InputFidelity, media.InputFidelities},
+			} {
 				if item.value != "" && item.allowed != nil && !slices.Contains(item.allowed, item.value) {
 					return nil, CreativeNonRetryableError("image parameter is not supported by the selected route")
 				}
@@ -296,6 +344,36 @@ func (t *preparedExecution) Execute(ctx context.Context, run CreativeRun, payloa
 	default:
 		return nil, CreativeNonRetryableError("creative executor unsupported provider platform %s", s.Platform)
 	}
+	if s.ExecuteAttempt != nil {
+		attemptResult, err := s.ExecuteAttempt(ctx, run, payload, model)
+		if err != nil {
+			return nil, err
+		}
+		if attemptResult == nil {
+			return nil, CreativeNonRetryableError("creative executor returned no result")
+		}
+		outputs, normErr := NormalizeCreativeOutputs(attemptResult.Outputs)
+		if normErr != nil {
+			return nil, normErr
+		}
+		if run.FrameCount > 0 && (len(outputs) != 1 || outputs[0].Mime != "image/gif") {
+			return nil, CreativeImageResultError("INVALID_IMAGE_RESPONSE", "platform did not return GIF output")
+		}
+		attemptResult.Outputs = outputs
+		if attemptResult.ProviderID <= 0 {
+			attemptResult.ProviderID = s.ProviderID
+		}
+		if attemptResult.Platform == "" {
+			attemptResult.Platform = s.Platform
+		}
+		if attemptResult.UpstreamModel == "" {
+			attemptResult.UpstreamModel = model
+		}
+		return attemptResult, nil
+	}
+	if s.Execute == nil {
+		return nil, errors.New("creative execution handler is not configured")
+	}
 	outputs, err := s.Execute(ctx, run, payload, model)
 	if err == nil {
 		outputs, err = NormalizeCreativeOutputs(outputs)
@@ -309,5 +387,10 @@ func (t *preparedExecution) Execute(ctx context.Context, run CreativeRun, payloa
 	if err != nil {
 		return nil, err
 	}
-	return &CreativeExecuteResult{Outputs: outputs, ProviderID: s.ProviderID}, nil
+	return &CreativeExecuteResult{
+		Outputs:       outputs,
+		ProviderID:    s.ProviderID,
+		Platform:      s.Platform,
+		UpstreamModel: model,
+	}, nil
 }

@@ -35,8 +35,8 @@ import (
 // Provider selection shares feedback, group policies, quota gates, containment,
 // and sticky-session statistics across execution paths. Assembly captures
 // startup scheduling options but binds dynamic readers for platform policy,
-// while diagnostic functions distinguish general, compatible, and already-
-// resolved routing models.
+// while diagnostic functions distinguish general, compatible, and
+// already-resolved routing models.
 
 // gatewayModelAvailability holds diagnostic readers for three gateway model-
 // resolution cases.
@@ -191,7 +191,7 @@ func provideGenericSelection(reads selection.Reads, shared selection.Shared, cfg
 // health and sticky state. state and gates provide required fields; options
 // capture startup policy while quota, response state, and runtime blocks remain
 // shared dependencies.
-func provideCompatibleSelection(generic *selection.Generic, gemini *selection.Gemini, reads selection.Reads, shared selection.Shared, cfg *config.Config, responses session.OpenAIWSStateStore, quota *provider.QuotaSettingsCache, blocks *provider.RuntimeBlockState, transient *provider.ModelTransientState, proxy *egress.ProxyStreamCircuit, state *schedulerSharedState, gates *selectionFreeQuotaGates) *selection.Compatible {
+func provideCompatibleSelection(generic *selection.Generic, gemini *selection.Gemini, reads selection.Reads, shared selection.Shared, cfg *config.Config, responses *session.OpenAIWSStateStore, quota *provider.QuotaSettingsCache, blocks *provider.RuntimeBlockState, transient *provider.ModelTransientState, proxy *egress.ProxyStreamCircuit, state *schedulerSharedState, gates *selectionFreeQuotaGates) *selection.Compatible {
 	return selection.NewCompatible(selection.CompatibleDependencies{
 		Generic: generic, Gemini: gemini,
 		Reads:                reads,

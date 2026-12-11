@@ -21,10 +21,10 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/upstream"
 )
 
-// Client-group resolution changes the key, subscription, and route that later
-// HTTP phases consume. These scenarios check that text and extended-protocol
-// entries plan with the resolved group, keep the authenticated actor and forced
-// platform, and stop before execution when resolution fails.
+// client_group_fallback_test.go verifies client-group fallback across text and
+// extended-protocol routes while preserving authenticated actor identity and
+// forced platform restrictions. Client-group resolution changes the key,
+// subscription, and route that later HTTP phases consume.
 
 // clientFallbackExecutor records execution input after the handler finishes group resolution.
 type clientFallbackExecutor struct {
@@ -187,7 +187,7 @@ func TestRouteGuardClientFallbackCoversNonMessageProtocols(t *testing.T) {
 	for _, spec := range []struct {
 		method, path string // method: request verb; path: guarded endpoint
 	}{
-		{"POST", "/v1/images/batches"}, {"POST", "/v1/web_search"}, {"POST", "/v1/x_search"}, {"POST", "/v1/images/generations"}, {"POST", "/v1/videos"}, {"POST", "/v1/tts"}, {"GET", "/v1/realtime"}, {"GET", "/v1/responses"}, {"POST", "/v1/live"}, {"POST", "/v1/systemone"}, {"POST", "/v1/embeddings"}, {"POST", "/v1/alpha/search"}, {"POST", "/v1/responses/input_tokens"},
+		{"POST", "/v1/web_search"}, {"POST", "/v1/x_search"}, {"POST", "/v1/images/generations"}, {"POST", "/v1/videos"}, {"POST", "/v1/tts"}, {"GET", "/v1/realtime"}, {"GET", "/v1/responses"}, {"POST", "/v1/live"}, {"POST", "/v1/systemone"}, {"POST", "/v1/embeddings"}, {"POST", "/v1/alpha/search"}, {"POST", "/v1/responses/input_tokens"},
 	} {
 		t.Run(spec.method+spec.path, func(t *testing.T) {
 			source := ExtendedRouteProtocol(spec.method, spec.path)
@@ -297,4 +297,50 @@ func TestRouteGuardClientFallbackRejectsBeforeHandler(t *testing.T) {
 	require.Equal(t, http.StatusForbidden, response.Code)
 	effective, _ := keyhttp.GetAPIKeyFromContext(c)
 	require.Same(t, key, effective)
+}
+
+// TestClientGroupFallbackRoutesDisallowedSurfaceToMatchingRestrictedTarget
+// sends a Claude Code Desktop Messages request to a CLI-only group whose
+// fallback points to a Desktop-only group. Ingress group resolution must
+// invoke the fallback resolver and accept the restricted target group because
+// its surface allowlist admits Desktop traffic.
+func TestClientGroupFallbackRoutesDisallowedSurfaceToMatchingRestrictedTarget(t *testing.T) {
+	sourceID, targetID := int64(10), int64(20)
+	c, _ := prefaceContext("")
+	c.Request = c.Request.WithContext(
+		requeststate.SetClaudeCodeClientType(c.Request.Context(), protocol.ClaudeCodeClientDesktop),
+	)
+
+	key := &apikey.APIKey{
+		ID:      77,
+		GroupID: &sourceID,
+		Group: &routing.Group{
+			ID:                       sourceID,
+			Status:                   routing.StatusActive,
+			ClaudeCodeOnly:           true,
+			ClaudeCodeAllowedClients: []protocol.ClaudeCodeClientType{protocol.ClaudeCodeClientCLI},
+			FallbackGroupID:          &targetID,
+			AllowedProtocols:         []protocol.ProtocolID{protocol.ProtocolAnthropicMessages},
+		},
+	}
+
+	backend := MessagesBindings{
+		ClientGroupFallback: func(_ context.Context, current *apikey.APIKey, source protocol.ProtocolID) (*apikey.APIKey, *billing.UserSubscription, error) {
+			resolved := apikey.CopyAPIKey(current)
+			resolved.GroupID = &targetID
+			resolved.Group = &routing.Group{
+				ID:                       targetID,
+				Status:                   routing.StatusActive,
+				ClaudeCodeOnly:           true,
+				ClaudeCodeAllowedClients: []protocol.ClaudeCodeClientType{protocol.ClaudeCodeClientDesktop},
+				AllowedProtocols:         []protocol.ProtocolID{source},
+			}
+			return resolved, nil, nil
+		},
+	}
+
+	resolved, err := resolveClientGroupForRequest(c, backend, key, protocol.ProtocolAnthropicMessages)
+	require.NoError(t, err)
+	require.NotNil(t, resolved)
+	require.Equal(t, targetID, resolved.Group.ID)
 }

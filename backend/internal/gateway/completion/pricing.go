@@ -164,9 +164,12 @@ func (s *Recorder) CalculateImageCost(
 	}
 	if resolved != nil {
 		tokens := UsageTokens{
-			InputTokens:       result.Usage.InputTokens,
-			OutputTokens:      result.Usage.OutputTokens,
-			ImageOutputTokens: result.Usage.ImageOutputTokens,
+			InputTokens:          result.Usage.InputTokens,
+			ImageInputTokens:     result.Usage.ImageInputTokens,
+			CacheReadTokens:      result.Usage.CacheReadInputTokens,
+			ImageCacheReadTokens: result.Usage.ImageCacheReadTokens,
+			OutputTokens:         result.Usage.OutputTokens,
+			ImageOutputTokens:    result.Usage.ImageOutputTokens,
 		}
 		gid := apiKey.Group.ID
 		cost, err := s.billingService.CalculateCostUnified(CostInput{
@@ -226,11 +229,13 @@ func (s *Recorder) CalculateTokenCost(
 	serviceTier := ForwardServiceTier(result)
 	tokens := UsageTokens{
 		InputTokens:            result.Usage.InputTokens,
+		ImageInputTokens:       result.Usage.ImageInputTokens,
 		OutputTokens:           result.Usage.OutputTokens,
 		CacheCreationTokens:    result.Usage.CacheCreationInputTokens,
 		CacheCreation30mTokens: result.Usage.CacheCreation30mTokens,
 		CacheCreation12hTokens: result.Usage.CacheCreation12hTokens,
 		CacheReadTokens:        result.Usage.CacheReadInputTokens,
+		ImageCacheReadTokens:   result.Usage.ImageCacheReadTokens,
 		CacheCreation5mTokens:  result.Usage.CacheCreation5mTokens,
 		CacheCreation1hTokens:  result.Usage.CacheCreation1hTokens,
 		ImageOutputTokens:      result.Usage.ImageOutputTokens,
@@ -744,12 +749,13 @@ func IsClaudeModelAlias(model string) bool {
 // routing evidence. Nil result returns empty; a nonblank explicit BillingModel
 // replaces the initial logical/outbound candidate before configured source rules.
 //
-// Upstream source retains that explicit identity when positive image usage can
-// name an image model distinct from the outbound text model. Changed nonblank
-// group mapping and nonblank requested-source evidence can override it. An
-// unchanged group mapping leaves the explicit candidate available, while unknown
-// source values retain the initial choice. Display and raw response model metadata
-// remain separate from this returned pricing identity.
+// Positive image output whose explicit BillingModel differs from UpstreamModel
+// keeps that distinct image pricing identity under upstream source and under an
+// unmapped group source. Otherwise group-mapped source selects GroupMappedModel
+// even when no group-level remap occurred, preventing provider-level mappings
+// from overriding group pricing. Requested source selects OriginalModel, while
+// unknown or blank sources retain the initial choice. Display and raw response
+// model metadata remain separate from this returned pricing identity.
 func OpenAIUsageBillingModel(result *Result, fields PricingUsageFields) string {
 	if result == nil {
 		return ""
@@ -759,17 +765,27 @@ func OpenAIUsageBillingModel(result *Result, fields PricingUsageFields) string {
 	if explicitBillingModel != "" {
 		billingModel = explicitBillingModel
 	}
+	upstreamModel := strings.TrimSpace(result.UpstreamModel)
+	// Image-generation tool turns attach a distinct image model to BillingModel
+	// while UpstreamModel names the text model; direct image routes use the same
+	// mapped model for both and must still follow configured billing sources.
+	preserveImageBillingModel := result.ImageCount > 0 &&
+		explicitBillingModel != "" &&
+		explicitBillingModel != upstreamModel
 
 	switch fields.BillingModelSource {
 	case BillingModelSourceUpstream:
 		// Image output can have a distinct explicit pricing identity from the sent
 		// text model, so positive image usage keeps that candidate under upstream source.
-		if upstreamModel := strings.TrimSpace(result.UpstreamModel); upstreamModel != "" && (result.ImageCount <= 0 || explicitBillingModel == "") {
+		if upstreamModel != "" && !preserveImageBillingModel {
 			billingModel = upstreamModel
 		}
 	case BillingModelSourceGroupMapped:
 		mappedModel := strings.TrimSpace(fields.GroupMappedModel)
-		if mappedModel != "" && mappedModel != strings.TrimSpace(fields.OriginalModel) {
+		// Group-mapped billing honors the group-stage model even when no group
+		// remap changed OriginalModel, unless an unmapped image-tool turn needs
+		// to keep its distinct image billing identity.
+		if mappedModel != "" && (!preserveImageBillingModel || mappedModel != strings.TrimSpace(fields.OriginalModel)) {
 			billingModel = mappedModel
 		}
 	case BillingModelSourceRequested:

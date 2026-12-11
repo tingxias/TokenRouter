@@ -100,8 +100,9 @@ function tokenQuote(pricing: MarketplaceModelPricing): PricedQuote {
 
 // quoteFor reduces one group's pricing to a comparable quote, or null when the group
 // has no usable public price. Per-request and video quotes select their cheapest listed
-// entry. Image quotes compare only the displayed 1K and 2K tiers.
-function quoteFor(pricing: MarketplaceModelPricing): PricedQuote | null {
+// entry. Image quotes include 4K and 8K only when model capabilities declare them.
+function quoteFor(model: MarketplaceModel): PricedQuote | null {
+  const pricing = model.pricing
   const kind = pricingKind(pricing)
   if (kind === 'token') {
     return tokenQuote(pricing)
@@ -119,8 +120,19 @@ function quoteFor(pricing: MarketplaceModelPricing): PricedQuote | null {
     }
   }
   if (kind === 'image') {
-    const amounts = [pricing.image_price_1k, pricing.image_price_2k].filter(isQuoteAmount)
-    const amount = Math.min(...amounts)
+    const sizes = model.attributes?.media?.image_sizes ?? []
+    const amounts = [pricing.image_price_1k, pricing.image_price_2k]
+    if (sizes.includes('4K')) {
+      amounts.push(pricing.image_price_4k)
+    }
+    if (sizes.includes('8K')) {
+      amounts.push(pricing.image_price_8k)
+    }
+    const validAmounts = amounts.filter(isQuoteAmount)
+    if (validAmounts.length === 0) {
+      return null
+    }
+    const amount = Math.min(...validAmounts)
     return { kind, amount, primary: amount }
   }
   if (kind === 'video') {
@@ -204,7 +216,7 @@ export function buildModelIndex(groups: readonly MarketplaceGroup[]): ModelSearc
         entry.searchTerms.add(term)
       }
       entry.groupCount++
-      const quote = quoteFor(model.pricing)
+      const quote = quoteFor(model)
       if (quote) {
         entry.quotes.push(quote)
       }

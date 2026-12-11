@@ -65,6 +65,7 @@
     <SettingsSection>
       <RuleListEditor
         :items="form.creative_model_settings"
+        reorderable
         title-style="section"
         :title="t('admin.settings.features.creative.modelSettings.title')"
         :hint="t('admin.settings.features.creative.modelSettings.description')"
@@ -83,6 +84,7 @@
         test-id="creative-model-settings"
         @add="addCreativeModelSetting"
         @remove="removeCreativeModelSetting"
+        @move="moveCreativeModelSetting"
       >
         <template #header-extra>
           <p v-if="creativeModelCandidatesLoading" class="input-hint">
@@ -100,7 +102,11 @@
                 t('admin.settings.features.creative.modelSettings.operationsColumn')
               }}</span>
             </div>
-            <span class="w-9" aria-hidden="true"></span>
+            <span class="flex items-center gap-1" aria-hidden="true">
+              <span class="w-9"></span>
+              <span class="w-9"></span>
+              <span class="w-9"></span>
+            </span>
           </div>
         </template>
         <template #row="{ item, index }">
@@ -116,7 +122,11 @@
                 @change="onCreativeModelSelected(index, $event)"
               />
               <p
-                v-if="!creativeCandidateForSetting(item)"
+                v-if="
+                  !creativeModelCandidatesLoading &&
+                  !creativeModelCandidatesError &&
+                  !creativeCandidateForSetting(item)
+                "
                 class="input-hint text-amber-600 dark:text-amber-400"
               >
                 {{ t('admin.settings.features.creative.modelSettings.unavailableHint') }}
@@ -432,6 +442,7 @@ const {
   onCreativeModelSelected,
   addCreativeModelSetting,
   removeCreativeModelSetting,
+  moveCreativeModelSetting,
   toggleCreativeOperation,
 } = props.controller
 // The draft alias keeps nested v-model writes on the parent-owned reactive

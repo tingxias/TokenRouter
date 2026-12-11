@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 	"unicode/utf8"
 
 	"github.com/TokenFlux/TokenRouter/internal/billing"
+	"github.com/TokenFlux/TokenRouter/internal/billing/pricing"
 	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry"
 	"github.com/TokenFlux/TokenRouter/internal/pkg/apperror"
 	"github.com/TokenFlux/TokenRouter/internal/usage"
@@ -75,6 +77,16 @@ type Results struct {
 	// callback provides no persistence confirmation, so Results cannot retry a
 	// rejected row using a returned storage error.
 	RecordUsage func(context.Context, *usage.UsageLog)
+	// ResolveActualBaseCost optionally computes the unmultiplied base USD amount
+	// for a completed token-priced run before RecordProviderOutcome persists it.
+	ResolveActualBaseCost func(ctx context.Context, run *CreativeRun, upstreamModel, serviceTier, thinkingLevel string, usage CreativeTokenUsage, outputCount int) (float64, bool)
+	// ResolveActualImageUnitPrice optionally resolves the unmultiplied per-image
+	// USD price for an observed output billing tier when an image-priced run
+	// submitted an unresolved size hint such as auto.
+	ResolveActualImageUnitPrice func(ctx context.Context, run *CreativeRun, billingSize string) (float64, bool)
+	// EnrichUsageLog optionally populates token component costs, ProviderStatsCost,
+	// and ProviderRateMultiplier on the completed usage_logs row before WriteUsage.
+	EnrichUsageLog func(ctx context.Context, run *CreativeRun, row *usage.UsageLog)
 	// optional user auth cache invalidator
 	InvalidateAuth func(context.Context, int64)
 	Observe        func(string, ...any) // optional result diagnostic callback
@@ -405,7 +417,7 @@ func (s *Results) MarkRunning(ctx context.Context, runID string, providerID int6
 // otherwise a caller or queued recovery completes capture. Returning
 // provider_succeeded metadata therefore does not by itself mean
 // client-deliverable success.
-func (s *Results) SucceedRun(ctx context.Context, runID string, providerID int64, results []ProviderOutput) (*CreativeRunPublic, error) {
+func (s *Results) SucceedRun(ctx context.Context, runID string, providerID int64, results []ProviderOutput, outcome ...CreativeOutcomeMetadata) (*CreativeRunPublic, error) {
 	if s == nil || s.Repo == nil {
 		return nil, errors.New("creative service is not configured")
 	}
@@ -420,7 +432,7 @@ func (s *Results) SucceedRun(ctx context.Context, runID string, providerID int64
 	for _, result := range results {
 		outputs = append(outputs, ProviderOutput{Index: result.Index, Success: result.Success, Bytes: result.Bytes, Mime: result.Mime, ErrorCode: result.ErrorCode, ErrorMessage: SanitizeCreativeMessage(result.ErrorMessage)})
 	}
-	if err := s.CreativeDelivery().Record(ctx, runID, providerID, outputs); err != nil {
+	if err := s.CreativeDelivery().Record(ctx, runID, providerID, outputs, outcome...); err != nil {
 		return nil, err
 	}
 	if s.Outbox == nil {
@@ -488,7 +500,7 @@ func (s *Results) SettleRun(ctx context.Context, runID string) error {
 	successCount := 0
 	run.ActualFrameCount = 0
 	for _, output := range outputs {
-		if output != nil && output.Status == CreativeRunOutputStatusSucceeded {
+		if output != nil && (output.Status == CreativeRunOutputStatusSucceeded || output.Status == CreativeRunOutputStatusAcked) {
 			successCount++
 			run.ActualFrameCount += output.FrameCount
 		}
@@ -530,7 +542,7 @@ func (s *Results) SettleRun(ctx context.Context, runID string) error {
 	// The completion implementation can retain cancelled status for recorded
 	// provider work. Submit its usage after completion handling so that in-flight
 	// cancellation does not erase the observed image count and captured cost.
-	s.RecordCreativeUsageLog(ctx, run, actualCost, successCount, billingResult, s.now())
+	s.RecordCreativeUsageLog(ctx, run, actualCost, successCount, billingResult, s.now(), outputs...)
 	return nil
 }
 
@@ -726,18 +738,29 @@ func (s *Results) MarkResultLost(ctx context.Context, runID string, providerSucc
 // The billing key is creative_settle for the task, while RequestID is its
 // derived stable UUID. Billing-result allocations are copied; absent
 // allocation details fall back to a balance allocation for positive actual
-// cost. Subscription amounts choose the subscription billing type, and
-// nonpositive saved balance multipliers display as one. The callback receives
-// the constructed row outside funds capture and metadata completion
-// transactions, so this method does not report whether storage accepted it.
-// GroupID points into the supplied run; callers keep that field stable while
-// a callback retaining the row still consumes it.
-func (s *Results) RecordCreativeUsageLog(ctx context.Context, run *CreativeRun, actualCost float64, successCount int, billingResult *billing.TaskFundsResult, createdAt time.Time) {
+// cost. Subscription amounts choose the subscription billing type, TotalCost
+// records unmultiplied base USD cost, and RateMultiplier reflects the effective
+// charged-to-base ratio across subscription, balance, or zero-rate runs. The
+// callback receives the constructed row outside funds capture and metadata
+// completion transactions, so this method does not report whether storage
+// accepted it. GroupID points into the supplied run; callers keep that field
+// stable while a callback retaining the row still consumes it.
+func (s *Results) RecordCreativeUsageLog(ctx context.Context, run *CreativeRun, actualCost float64, successCount int, billingResult *billing.TaskFundsResult, createdAt time.Time, outputs ...*CreativeRunOutput) {
 	if s == nil || s.RecordUsage == nil || run == nil || run.ProviderID == nil || successCount <= 0 {
 		return
 	}
-	billingMode := "image"
-	imageSize := run.ImageSize
+	billingMode := NormalizeCreativePricingMode(run.PricingMode)
+	outputSizes := make([]string, 0, len(outputs))
+	for _, out := range outputs {
+		if out == nil || (out.Status != CreativeRunOutputStatusSucceeded && out.Status != CreativeRunOutputStatusAcked) {
+			continue
+		}
+		if out.Width > 0 && out.Height > 0 {
+			outputSizes = append(outputSizes, FormatPixelDimensions(out.Width, out.Height))
+		}
+	}
+	sizeRes := pricing.ResolveImageBillingSize(run.ImageSize, outputSizes)
+	imageSize := sizeRes.BillingSize
 	inboundEndpoint := "/v1/creative/runs"
 	upstreamEndpoint := "creative:" + run.Operation
 	subscriptionAmount := 0.0
@@ -760,27 +783,97 @@ func (s *Results) RecordCreativeUsageLog(ctx context.Context, run *CreativeRun, 
 		// a funding source instead of carrying an empty allocation breakdown.
 		allocations = []billing.BillingAllocation{{Type: billing.BillingAllocationTypeBalance, AmountUSD: actualCost}}
 	}
-	rateMultiplier := run.BalanceRateMultiplier
-	if rateMultiplier <= 0 {
-		rateMultiplier = 1
+	configuredMult := math.Max(run.BalanceRateMultiplier, 0)
+	if subscriptionAmount > 0 && run.SubscriptionRateMultiplier >= 0 {
+		configuredMult = run.SubscriptionRateMultiplier
 	}
+	fallbackBaseFromActual := func() float64 {
+		if actualCost <= 0 {
+			return 0
+		}
+		if configuredMult > 0 {
+			return actualCost / configuredMult
+		}
+		return actualCost
+	}
+	totalCost := 0.0
+	switch billingMode {
+	case CreativePricingModeToken:
+		if run.ActualBaseAmountUSD != nil && *run.ActualBaseAmountUSD >= 0 {
+			totalCost = *run.ActualBaseAmountUSD
+		} else if run.BaseUnitPrice > 0 {
+			totalCost = run.BaseUnitPrice
+		} else {
+			totalCost = fallbackBaseFromActual()
+		}
+	case CreativePricingModePerRequest:
+		if run.BaseUnitPrice > 0 {
+			totalCost = run.BaseUnitPrice
+		} else {
+			totalCost = fallbackBaseFromActual()
+		}
+	default:
+		if run.ActualBaseAmountUSD != nil && *run.ActualBaseAmountUSD >= 0 {
+			totalCost = *run.ActualBaseAmountUSD
+		} else if run.BaseUnitPrice > 0 {
+			units := successCount
+			if run.FrameCount > 0 || run.ActualFrameCount > 0 {
+				units = run.ActualFrameCount
+			}
+			totalCost = run.BaseUnitPrice * float64(max(units, 0))
+		} else {
+			totalCost = fallbackBaseFromActual()
+		}
+	}
+	var rateMultiplier float64
+	switch {
+	case totalCost > 0 && actualCost >= 0:
+		rateMultiplier = actualCost / totalCost
+	case subscriptionAmount > 0:
+		rateMultiplier = math.Max(run.SubscriptionRateMultiplier, 0)
+	default:
+		rateMultiplier = math.Max(run.BalanceRateMultiplier, 0)
+	}
+	var upstreamModelPtr *string
+	if trimmed := TruncateCreativeUTF8Bytes(strings.TrimSpace(run.UpstreamModel), 100); trimmed != "" {
+		upstreamModelPtr = &trimmed
+	}
+	var serviceTierPtr *string
+	if trimmed := TruncateCreativeUTF8Bytes(strings.TrimSpace(run.ServiceTier), 16); trimmed != "" {
+		serviceTierPtr = &trimmed
+	}
+	modelName := run.Model
+	if trimmed := strings.TrimSpace(run.BillingModel); trimmed != "" {
+		modelName = trimmed
+	}
+	modelName = TruncateCreativeUTF8Bytes(strings.TrimSpace(modelName), 100)
+	requestedModel := TruncateCreativeUTF8Bytes(strings.TrimSpace(run.RequestedModel), 100)
+	platformName := TruncateCreativeUTF8Bytes(strings.TrimSpace(run.Platform), 32)
 	usageLog := &usage.UsageLog{
 		UserID:                run.UserID,
 		BillingUserID:         run.UserID,
 		APIKeyID:              run.APIKeyID,
 		ProviderID:            *run.ProviderID,
-		Platform:              run.Platform,
+		Platform:              platformName,
 		RequestID:             telemetry.StableRequestID(CreativeSettlementRequestID(run.RunID)),
 		BillingKey:            CreativeSettlementRequestID(run.RunID),
-		Model:                 run.Model,
-		RequestedModel:        run.RequestedModel,
+		Model:                 modelName,
+		RequestedModel:        requestedModel,
+		UpstreamModel:         upstreamModelPtr,
+		ServiceTier:           serviceTierPtr,
 		InboundEndpoint:       &inboundEndpoint,
 		UpstreamEndpoint:      &upstreamEndpoint,
 		GroupID:               &run.GroupID,
+		InputTokens:           run.InputTokens,
+		OutputTokens:          run.OutputTokens,
+		CacheReadTokens:       run.CacheReadTokens,
+		ImageInputTokens:      run.ImageInputTokens,
+		ImageOutputTokens:     run.ImageOutputTokens,
+		ImageCacheReadTokens:  run.ImageCacheReadTokens,
 		ImageCount:            successCount,
 		ImageFrameCount:       run.ActualFrameCount,
-		ImageOutputCost:       actualCost,
-		TotalCost:             actualCost,
+		ImageOutputCost:       0,
+		TotalCost:             totalCost,
 		ActualCost:            actualCost,
 		SubscriptionAmountUSD: subscriptionAmount,
 		BalanceAmountUSD:      balanceAmount,
@@ -791,9 +884,34 @@ func (s *Results) RecordCreativeUsageLog(ctx context.Context, run *CreativeRun, 
 		RequestType:           usage.RequestTypeSync,
 		BillingMode:           &billingMode,
 		ImageSize:             &imageSize,
+		ImageInputSize:        CreativeStringPtr(sizeRes.InputSize),
+		ImageOutputSize:       CreativeStringPtr(sizeRes.OutputSize),
+		ImageSizeSource:       CreativeStringPtr(sizeRes.Source),
+		ImageSizeBreakdown:    sizeRes.Breakdown,
 		CreatedAt:             createdAt,
 	}
+	if s.EnrichUsageLog != nil {
+		s.EnrichUsageLog(ctx, run, usageLog)
+	}
 	s.RecordUsage(ctx, usageLog)
+}
+
+// TruncateCreativeUTF8Bytes sanitizes invalid UTF-8 sequences and bounds s to
+// at most maxBytes without splitting a multi-byte rune. Nonpositive maxBytes
+// returns empty text so database VARCHAR columns never reject oversized echoes.
+func TruncateCreativeUTF8Bytes(s string, maxBytes int) string {
+	if maxBytes <= 0 {
+		return ""
+	}
+	clean := strings.ToValidUTF8(s, "")
+	if len(clean) <= maxBytes {
+		return clean
+	}
+	cut := maxBytes
+	for cut > 0 && !utf8.ValidString(clean[:cut]) {
+		cut--
+	}
+	return clean[:cut]
 }
 
 // now returns the configured result clock value, or current system time

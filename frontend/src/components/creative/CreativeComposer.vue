@@ -22,7 +22,7 @@
         <span class="whitespace-nowrap font-medium">{{ statusLine.text }}</span>
         <span
           v-if="statusLine.detail"
-          class="min-w-0 truncate text-gray-500 dark:text-dark-400"
+          class="min-w-0 flex-1 truncate text-gray-500 dark:text-dark-400"
           :title="statusLine.detail"
           >{{ statusLine.detail }}</span
         >
@@ -31,6 +31,31 @@
           class="ml-auto flex-shrink-0 tabular-nums text-gray-400 dark:text-dark-400"
           >{{ statusLine.elapsed }}</span
         >
+        <div
+          v-if="statusLine.runId || statusLine.dismissable"
+          class="ml-auto flex flex-shrink-0 items-center gap-1.5"
+        >
+          <button
+            v-if="statusLine.runId"
+            type="button"
+            class="rounded-compact px-1.5 py-0.5 font-medium text-ink-ui transition-colors hover:bg-surface-hover hover:text-ink"
+            data-testid="creative-status-inspect"
+            @click="emit('inspect-run', statusLine.runId)"
+          >
+            {{ t('creative.composer.viewRunDetails') }}
+          </button>
+          <button
+            v-if="statusLine.dismissable"
+            type="button"
+            class="inline-flex h-5 w-5 items-center justify-center rounded-compact text-gray-400 transition-colors hover:bg-surface-hover hover:text-gray-700 dark:text-dark-400 dark:hover:text-white"
+            :title="t('creative.composer.dismissStatus')"
+            :aria-label="t('creative.composer.dismissStatus')"
+            data-testid="creative-status-dismiss"
+            @click="dismissStatusLine"
+          >
+            <Icon name="x" size="xs" :animate-on-hover="false" />
+          </button>
+        </div>
       </div>
     </Collapse>
 
@@ -93,10 +118,16 @@
               >
                 <ModelIcon :model="option.model" size="16px" class="flex-shrink-0" />
                 <span class="min-w-0 flex-1">
-                  <span class="block truncate text-sm font-medium">{{ option.model }}</span>
+                  <span class="block truncate text-sm font-medium">{{
+                    option.display_name || option.model
+                  }}</span>
                   <span
                     class="block truncate text-xs font-normal text-gray-400 dark:text-dark-400"
-                    >{{ option.group_name }}</span
+                    >{{
+                      option.display_name && option.display_name !== option.model
+                        ? `${option.model} · ${option.group_name}`
+                        : option.group_name
+                    }}</span
                   >
                 </span>
                 <Icon
@@ -133,25 +164,152 @@
         </button>
         <MotionTransition name="pop-float">
           <div v-if="openPanel === 'params'" class="chip-popover" :style="popoverStyle">
-            <div class="max-h-[min(70vh,32rem)] space-y-4 overflow-y-auto p-1.5">
+            <div class="max-h-[min(70vh,32rem)] space-y-4 overflow-y-auto px-1 py-0.5">
               <div
                 v-if="!studio.selectedOption.value"
                 class="text-xs text-gray-500 dark:text-dark-400"
               >
                 {{ t('creative.composer.selectModelFirst') }}
               </div>
-              <template v-for="group in leadingParamGroups" :key="group.key">
+              <div v-if="studio.sizeMode.value === 'custom_dimensions'" class="space-y-2.5">
+                <p class="param-label">{{ t('creative.panel.quickDimensions') }}</p>
+                <div class="flex flex-wrap gap-1.5">
+                  <button
+                    v-for="preset in studio.pixelPresetOptions.value"
+                    :key="preset"
+                    type="button"
+                    class="param-chip"
+                    :class="studio.imageSize.value === preset && 'param-chip-active'"
+                    @click="studio.selectSizePreset(preset)"
+                  >
+                    <Icon
+                      v-if="preset.toLowerCase() === 'auto'"
+                      name="sparkles"
+                      size="xs"
+                      class="opacity-70"
+                      aria-hidden="true"
+                    />
+                    <span
+                      v-else
+                      class="ratio-preview"
+                      :style="pixelRatioPreviewStyle(preset)"
+                    ></span>
+                    {{
+                      preset.toLowerCase() === 'auto'
+                        ? t('creative.composer.autoSize')
+                        : formatPixelPresetLabel(preset, false)
+                    }}
+                  </button>
+                </div>
+                <div
+                  class="grid grid-cols-[1fr_auto_1fr] items-end gap-2"
+                  data-testid="creative-custom-dimensions"
+                >
+                  <label class="text-xs font-medium text-gray-500 dark:text-dark-400">
+                    {{ t('creative.panel.customWidth') }}
+                    <input
+                      :value="studio.customWidth.value"
+                      type="number"
+                      class="input mt-1 tabular-nums"
+                      :class="
+                        studio.imageSize.value.toLowerCase() !== 'auto' &&
+                        !studio.customDimensionValidation.value.valid &&
+                        'input-error'
+                      "
+                      :min="customSpec.min_width"
+                      :max="customSpec.max_width"
+                      :step="customSpec.step"
+                      @input="onCustomWidthInput"
+                      @blur="snapCustomInputs"
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    class="btn-icon-sm mb-0.5 text-gray-500 hover:bg-surface-hover hover:text-ink dark:text-dark-300 dark:hover:text-white"
+                    :title="t('creative.panel.swapDimensions')"
+                    :aria-label="t('creative.panel.swapDimensions')"
+                    @click="studio.swapCustomDimensions()"
+                  >
+                    <Icon name="swap" size="sm" />
+                  </button>
+                  <label class="text-xs font-medium text-gray-500 dark:text-dark-400">
+                    {{ t('creative.panel.customHeight') }}
+                    <input
+                      :value="studio.customHeight.value"
+                      type="number"
+                      class="input mt-1 tabular-nums"
+                      :class="
+                        studio.imageSize.value.toLowerCase() !== 'auto' &&
+                        !studio.customDimensionValidation.value.valid &&
+                        'input-error'
+                      "
+                      :min="customSpec.min_height"
+                      :max="customSpec.max_height"
+                      :step="customSpec.step"
+                      @input="onCustomHeightInput"
+                      @blur="snapCustomInputs"
+                    />
+                  </label>
+                </div>
+                <p
+                  v-if="dimensionValidationMessage"
+                  class="text-xs text-red-600 dark:text-red-400"
+                  data-testid="creative-dimension-error"
+                >
+                  {{ dimensionValidationMessage }}
+                </p>
+                <p
+                  v-else-if="studio.imageSize.value.toLowerCase() !== 'auto'"
+                  class="text-xs tabular-nums text-gray-400 dark:text-dark-400"
+                >
+                  {{
+                    formatPixelPresetLabel(
+                      `${studio.customWidth.value}x${studio.customHeight.value}`,
+                      true,
+                    )
+                  }}
+                </p>
+              </div>
+              <div
+                v-else-if="
+                  studio.sizeMode.value === 'pixel_presets' &&
+                  studio.pixelPresetOptions.value.length
+                "
+              >
+                <p class="param-label">{{ t('creative.panel.imageSize') }}</p>
+                <div class="flex flex-wrap gap-1.5">
+                  <button
+                    v-for="preset in studio.pixelPresetOptions.value"
+                    :key="preset"
+                    type="button"
+                    class="param-chip"
+                    :class="studio.imageSize.value === preset && 'param-chip-active'"
+                    @click="studio.selectSizePreset(preset)"
+                  >
+                    <Icon
+                      v-if="preset.toLowerCase() === 'auto'"
+                      name="sparkles"
+                      size="xs"
+                      class="opacity-70"
+                      aria-hidden="true"
+                    />
+                    <span
+                      v-else
+                      class="ratio-preview"
+                      :style="pixelRatioPreviewStyle(preset)"
+                    ></span>
+                    {{
+                      preset.toLowerCase() === 'auto'
+                        ? t('creative.composer.autoSize')
+                        : formatPixelPresetLabel(preset, true)
+                    }}
+                  </button>
+                </div>
+              </div>
+              <template v-for="group in leadingParamGroups" v-else :key="group.key">
                 <div>
                   <p class="param-label">{{ group.label }}</p>
-                  <SettingsSegmented
-                    v-if="group.options.length <= SEGMENTED_MAX_OPTIONS"
-                    :model-value="group.value"
-                    :options="group.options"
-                    :ariaLabel="group.label"
-                    block
-                    @update:model-value="(value) => selectParam(group, value)"
-                  />
-                  <div v-else class="flex flex-wrap gap-1.5">
+                  <div class="flex flex-wrap gap-1.5">
                     <button
                       v-for="option in group.options"
                       :key="option.value"
@@ -160,6 +318,13 @@
                       :class="group.value === option.value && 'param-chip-active'"
                       @click="group.select(option.value)"
                     >
+                      <Icon
+                        :name="option.icon"
+                        size="xs"
+                        class="flex-shrink-0 opacity-70"
+                        :animate-on-hover="false"
+                        aria-hidden="true"
+                      />
                       {{ option.label }}
                     </button>
                   </div>
@@ -167,17 +332,40 @@
               </template>
               <div v-if="studio.outputFormatOptions.value.length > 1">
                 <p class="param-label">{{ t('creative.panel.outputFormat') }}</p>
-                <SettingsSegmented
-                  v-model="studio.outputFormat.value"
-                  :options="
-                    studio.outputFormatOptions.value.map((value) => ({
-                      value,
-                      label: value.toUpperCase(),
-                    }))
-                  "
-                  :ariaLabel="t('creative.panel.outputFormat')"
-                  block
-                />
+                <div class="flex flex-wrap gap-1.5">
+                  <button
+                    v-for="format in studio.outputFormatOptions.value"
+                    :key="format"
+                    type="button"
+                    class="param-chip"
+                    :class="studio.outputFormat.value === format && 'param-chip-active'"
+                    @click="studio.outputFormat.value = format"
+                  >
+                    <Icon
+                      :name="resolveOutputFormatIcon(format)"
+                      size="xs"
+                      class="flex-shrink-0 opacity-70"
+                      :animate-on-hover="false"
+                      aria-hidden="true"
+                    />
+                    {{ format.toUpperCase() }}
+                  </button>
+                </div>
+              </div>
+              <div v-if="studio.supportsCompression.value">
+                <label class="param-label block">
+                  {{ t('creative.panel.outputCompression') }}
+                  <input
+                    :value="studio.outputCompression.value ?? ''"
+                    type="number"
+                    class="input mt-1 tabular-nums"
+                    min="0"
+                    max="100"
+                    step="1"
+                    :placeholder="t('creative.panel.outputCompressionPlaceholder')"
+                    @input="onCompressionInput"
+                  />
+                </label>
               </div>
               <div v-if="studio.outputFormat.value === 'gif'" class="grid grid-cols-2 gap-3">
                 <label class="param-label">
@@ -226,18 +414,46 @@
                   </button>
                 </div>
               </div>
+              <div v-if="studio.backgroundOptions.value.length">
+                <p class="param-label">{{ t('creative.panel.background') }}</p>
+                <div class="flex flex-wrap gap-1.5">
+                  <button
+                    v-for="bg in studio.backgroundOptions.value"
+                    :key="bg"
+                    type="button"
+                    class="param-chip disabled:cursor-not-allowed disabled:opacity-45"
+                    :class="studio.background.value === bg && 'param-chip-active'"
+                    :disabled="!studio.supportsTransparentBackground.value && bg === 'transparent'"
+                    @click="studio.background.value = bg"
+                  >
+                    <Icon
+                      :name="resolveBackgroundIcon(bg)"
+                      size="xs"
+                      class="flex-shrink-0 opacity-70"
+                      :animate-on-hover="false"
+                      aria-hidden="true"
+                    />
+                    {{ t(`creative.backgrounds.${bg}`, bg) }}
+                  </button>
+                </div>
+                <p
+                  v-if="
+                    !studio.supportsTransparentBackground.value &&
+                    studio.backgroundOptions.value.includes('transparent')
+                  "
+                  class="mt-1.5 text-xs text-gray-400 dark:text-dark-400"
+                >
+                  {{
+                    studio.outputFormat.value === 'gif'
+                      ? t('creative.panel.gifOpaqueOnly')
+                      : t('creative.panel.jpegOpaqueOnly')
+                  }}
+                </p>
+              </div>
               <template v-for="group in trailingParamGroups" :key="group.key">
                 <div>
                   <p class="param-label">{{ group.label }}</p>
-                  <SettingsSegmented
-                    v-if="group.options.length <= SEGMENTED_MAX_OPTIONS"
-                    :model-value="group.value"
-                    :options="group.options"
-                    :ariaLabel="group.label"
-                    block
-                    @update:model-value="(value) => selectParam(group, value)"
-                  />
-                  <div v-else class="flex flex-wrap gap-1.5">
+                  <div class="flex flex-wrap gap-1.5">
                     <button
                       v-for="option in group.options"
                       :key="option.value"
@@ -246,6 +462,13 @@
                       :class="group.value === option.value && 'param-chip-active'"
                       @click="group.select(option.value)"
                     >
+                      <Icon
+                        :name="option.icon"
+                        size="xs"
+                        class="flex-shrink-0 opacity-70"
+                        :animate-on-hover="false"
+                        aria-hidden="true"
+                      />
                       {{ option.label }}
                     </button>
                   </div>
@@ -313,20 +536,46 @@
       </span>
 
       <div class="ml-auto flex items-center gap-3">
-        <i18n-t
+        <span
           v-if="estimatedCostText !== null"
-          keypath="creative.panel.estimatedCost"
-          tag="span"
-          scope="global"
-          class="composer-cost"
+          class="group relative inline-flex items-center"
+          @mouseenter="costTooltipOpen = true"
+          @mouseleave="costTooltipOpen = false"
+          @focusin="costTooltipOpen = true"
+          @focusout="costTooltipOpen = false"
         >
-          <template #cost>
-            <span class="composer-cost-amount">
-              <span class="composer-cost-unit">{{ balanceUnitSymbol }}</span>
-              <span>{{ estimatedCostText }}</span>
-            </span>
-          </template>
-        </i18n-t>
+          <i18n-t
+            :keypath="estimatedCostKeypath"
+            tag="span"
+            scope="global"
+            class="composer-cost"
+            :tabindex="studio.pricingMode.value === 'token' ? 0 : undefined"
+            data-testid="creative-composer-cost"
+          >
+            <template #cost>
+              <span class="composer-cost-amount">
+                <span class="composer-cost-unit">{{ balanceUnitSymbol }}</span>
+                <span>{{ estimatedCostText }}</span>
+              </span>
+            </template>
+          </i18n-t>
+          <div
+            v-if="studio.pricingMode.value === 'token' && costTooltipOpen"
+            role="tooltip"
+            class="tooltip-panel pointer-events-none absolute bottom-full right-0 z-tooltip mb-2 w-64 space-y-1 rounded-control p-2.5 text-xs leading-relaxed shadow-lg"
+          >
+            <p v-if="tokenRatesSummaryText" class="tabular-nums opacity-90">
+              {{ tokenRatesSummaryText }}
+            </p>
+            <p v-if="estimatedHoldText">
+              {{
+                t('creative.panel.tokenPricingNote', {
+                  hold: prefixBalanceSymbol(estimatedHoldText),
+                })
+              }}
+            </p>
+          </div>
+        </span>
         <button
           ref="sendButtonRef"
           type="button"
@@ -356,7 +605,6 @@ import { onClickOutside, useEventListener } from '@vueuse/core'
 import Collapse from '@/components/common/Collapse.vue'
 import MotionTransition from '@/components/common/MotionTransition.vue'
 import ModelIcon from '@/components/common/ModelIcon.vue'
-import SettingsSegmented from '@/components/common/settings/SettingsSegmented.vue'
 import Icon from '@/components/icons/Icon.vue'
 import type { IconName } from '@/components/icons/registry'
 import { useAppStore } from '@/stores/app'
@@ -367,7 +615,16 @@ import {
   CREATIVE_RUN_TERMINAL_STATUSES,
   type CreativeModelOption,
   type CreativeOperation,
+  type CreativeRun,
 } from '@/api/creative'
+import {
+  DEFAULT_CUSTOM_SIZE_SPEC,
+  KNOWN_CREATIVE_DIAGNOSTIC_CODES,
+  formatCreativeDiagnosticDetail,
+  formatPixelPresetLabel,
+  parsePixelDimensions,
+  resolveEffectiveDiagnosticCode,
+} from '@/utils/creativePricingAndGeometry'
 import { formatCreativeRunElapsed } from '@/utils/creativeRunTime'
 
 /**
@@ -378,12 +635,12 @@ import { formatCreativeRunElapsed } from '@/utils/creativeRunTime'
  * positioned within the composer, with narrow layouts clamped against the
  * viewport.
  *
- * One status line prioritizes explicit errors, briefly visible failed terminal
- * results, missing canvas input, and active task progress. Active tasks are
- * selected from history so another running request remains visible after the
- * most recently submitted task completes. Separate timers control elapsed-time
- * updates and terminal feedback, and both are cleared when the component
- * unmounts.
+ * One status line prioritizes explicit errors, active-session failure banners,
+ * brief cancellation feedback, missing canvas input, and active task progress.
+ * Active tasks are selected from history so another running request remains
+ * visible after the most recently submitted task completes. Separate timers
+ * control elapsed-time updates and cancellation feedback, and both are cleared
+ * when the component unmounts.
  */
 
 /**
@@ -420,6 +677,11 @@ interface Emits {
    * source and mask extraction.
    */
   (e: 'generate'): void
+  /**
+   * The inspect-run event opens the history sidebar expanded to the named
+   * failed or result-lost run for detailed diagnosis and prompt editing.
+   */
+  (e: 'inspect-run', runId: string): void
 }
 
 /**
@@ -437,33 +699,114 @@ const { t } = useI18n()
  * current account currency presentation.
  */
 const appStore = useAppStore()
-const { formatBalanceAmount, balanceUnitSymbol } = useBalanceDisplay()
+const { formatBalanceAmount, balanceUnitSymbol, prefixBalanceSymbol } = useBalanceDisplay()
 
 /**
- * estimatedCostText rounds displayed estimates to three decimals and trims
- * insignificant zeros before applying account currency formatting.
+ * formatDisplayCost rounds a dollar amount to up to three decimals (or up to
+ * five decimals for positive sub-mill estimates) and trims trailing
+ * insignificant zeros using account currency preferences.
  */
-const estimatedCostText = computed(() => {
-  const cost = studio.estimatedCost.value
+function formatDisplayCost(cost: number | null): string | null {
   if (cost === null) return null
-  /**
-   * Round estimates before choosing display precision so trailing zeros can be
-   * removed without showing more than three fractional digits.
-   */
-  const normalized = Number(cost.toFixed(3))
+  const maxDigits = cost > 0 && cost < 0.001 ? 5 : 3
+  const normalized = Number(cost.toFixed(maxDigits))
   let fractionDigits = 0
-  while (fractionDigits < 3 && Number(normalized.toFixed(fractionDigits)) !== normalized) {
+  while (fractionDigits < maxDigits && Number(normalized.toFixed(fractionDigits)) !== normalized) {
     fractionDigits += 1
   }
   return formatBalanceAmount(normalized, { fractionDigits, withSymbol: false })
+}
+
+/**
+ * estimatedCostText and estimatedHoldText format live unit or token cost
+ * previews and upper-bound reservation holds.
+ */
+const estimatedCostText = computed(() => formatDisplayCost(studio.estimatedCost.value))
+const estimatedHoldText = computed(() => formatDisplayCost(studio.estimatedHoldCost.value))
+
+/**
+ * estimatedCostKeypath selects the localized price template matching image,
+ * GIF animation, per_request, or token pricing modes.
+ */
+const estimatedCostKeypath = computed(() => {
+  if (studio.pricingMode.value === 'token') return 'creative.panel.estimatedCostToken'
+  if (studio.pricingMode.value === 'per_request') return 'creative.panel.estimatedCostPerRun'
+  if (studio.outputFormat.value === 'gif') return 'creative.panel.estimatedCostTotal'
+  return 'creative.panel.estimatedCost'
 })
 
 /**
- * TEXTAREA_MAX_HEIGHT, SEGMENTED_MAX_OPTIONS, and TERMINAL_STATUS_VISIBLE_MS
- * bound prompt expansion, choice layout, and temporary failure feedback.
+ * costTooltipOpen and tokenRatesSummaryText control the hover/focus rate detail
+ * panel shown when the active model bills by multimodal tokens.
+ */
+const costTooltipOpen = ref(false)
+const tokenRatesSummaryText = computed(() => {
+  const pricing = studio.selectedOption.value?.pricing
+  if (!pricing || studio.pricingMode.value !== 'token') return ''
+  const fmt = (rate?: number) => prefixBalanceSymbol(formatDisplayCost(rate ?? 0) ?? '0')
+  return t('creative.panel.tokenRatesSummary', {
+    input: fmt(pricing.input_price_per_1m),
+    imageInput: fmt(pricing.image_input_price_per_1m ?? pricing.input_price_per_1m),
+    imageOutput: fmt(pricing.image_output_price_per_1m ?? pricing.output_price_per_1m),
+  })
+})
+
+/**
+ * customSpec returns normalized non-null bounds for custom_dimensions controls.
+ */
+const customSpec = computed(() => studio.customSizeSpec.value ?? DEFAULT_CUSTOM_SIZE_SPEC)
+
+/**
+ * dimensionValidationMessage maps custom-dimension constraint failures to
+ * localized bounds feedback when custom pixel inputs are active.
+ */
+const dimensionValidationMessage = computed(() => {
+  if (
+    studio.sizeMode.value !== 'custom_dimensions' ||
+    studio.imageSize.value.toLowerCase() === 'auto'
+  ) {
+    return ''
+  }
+  const result = studio.customDimensionValidation.value
+  if (result.valid || !result.reason) return ''
+  const s = result.spec
+  switch (result.reason) {
+    case 'step_mismatch':
+      return t('creative.panel.dimensionBounds.step_mismatch', { step: s.step })
+    case 'width_out_of_range':
+      return t('creative.panel.dimensionBounds.width_out_of_range', {
+        min: s.min_width,
+        max: s.max_width,
+      })
+    case 'height_out_of_range':
+      return t('creative.panel.dimensionBounds.height_out_of_range', {
+        min: s.min_height,
+        max: s.max_height,
+      })
+    case 'min_pixels': {
+      const step = Math.max(1, s.step)
+      const square = Math.ceil(Math.sqrt(s.min_pixels) / step) * step
+      return t('creative.panel.dimensionBounds.min_pixels', {
+        min: s.min_pixels.toLocaleString(),
+        square,
+      })
+    }
+    case 'max_pixels':
+      return t('creative.panel.dimensionBounds.max_pixels', {
+        max: s.max_pixels.toLocaleString(),
+      })
+    case 'aspect_ratio':
+      return t('creative.panel.dimensionBounds.aspect_ratio', { max: s.max_aspect_ratio })
+    default:
+      return t('creative.panel.dimensionBounds.invalid_number')
+  }
+})
+
+/**
+ * TEXTAREA_MAX_HEIGHT and TERMINAL_STATUS_VISIBLE_MS bound prompt expansion
+ * and temporary cancellation feedback.
  */
 const TEXTAREA_MAX_HEIGHT = 160
-const SEGMENTED_MAX_OPTIONS = 5
 const TERMINAL_STATUS_VISIBLE_MS = 5000
 
 /**
@@ -534,6 +877,8 @@ interface StatusLine {
   text: string // primary status message
   detail?: string // optional supporting status text
   elapsed?: string // optional formatted elapsed time
+  runId?: string // optional failed run identifier for detail inspection
+  dismissable?: boolean // true when user can manually dismiss this message
 }
 
 /**
@@ -548,10 +893,10 @@ const STATUS_TONE_CLASSES: Record<StatusTone, string> = {
 }
 
 /**
- * terminalStatusVisible and terminalStatusTimer briefly retain failed,
- * cancelled, or lost-result feedback after the current task changes status.
+ * cancelledStatusVisible and terminalStatusTimer briefly show cancelled feedback
+ * while failed and result_lost runs persist until dismissed by the user.
  */
-const terminalStatusVisible = ref(false)
+const cancelledStatusVisible = ref(false)
 let terminalStatusTimer: ReturnType<typeof setTimeout> | null = null
 /**
  * now and clockTimer update elapsed text once per second while history still
@@ -571,43 +916,96 @@ const activeRun = computed(
 )
 
 /**
- * statusLine gives errors precedence over temporary terminal feedback, canvas
- * guidance, and current generation progress in that order.
+ * diagnosticTitle resolves the localized error category heading for a failed or
+ * expired creative run.
+ */
+function diagnosticTitle(run: CreativeRun): string {
+  const code = resolveEffectiveDiagnosticCode(run.error_code, run.error_message, run.status)
+  if (code && KNOWN_CREATIVE_DIAGNOSTIC_CODES.has(code)) {
+    return t(`creative.diagnostics.codes.${code}.title`)
+  }
+  return t(`creative.status.${run.status}`, run.status)
+}
+
+/**
+ * statusLine prioritizes client errors, active submissions, active-session run
+ * failures, brief cancellation notices, and canvas input guidance.
  */
 const statusLine = computed<StatusLine | null>(() => {
   if (studio.error.value) {
-    return { tone: 'danger', icon: 'exclamationCircle', text: studio.error.value }
-  }
-  const run = studio.currentRun.value
-  if (run && terminalStatusVisible.value) {
-    const cancelled = run.status === 'cancelled'
     return {
-      tone: cancelled ? 'muted' : 'danger',
-      icon: cancelled ? 'ban' : 'exclamationCircle',
-      text: t(`creative.status.${run.status}`, run.status),
-      detail: run.error_message,
+      tone: 'danger',
+      icon: 'exclamationCircle',
+      text: studio.error.value,
+      dismissable: true,
+    }
+  }
+  if (studio.busy.value) {
+    return {
+      tone: 'active',
+      icon: 'loader',
+      text: t('creative.status.submitting'),
+    }
+  }
+  const failed = studio.bannerFailedRun.value
+  if (failed) {
+    const code = resolveEffectiveDiagnosticCode(
+      failed.error_code,
+      failed.error_message,
+      failed.status,
+    )
+    const detail = formatCreativeDiagnosticDetail(code, failed.error_message)
+    return {
+      tone: 'danger',
+      icon: 'exclamationCircle',
+      text: diagnosticTitle(failed),
+      detail: detail || undefined,
+      runId: failed.id,
+      dismissable: true,
+    }
+  }
+  const current = studio.currentRun.value
+  if (current && current.status === 'cancelled' && cancelledStatusVisible.value) {
+    return {
+      tone: 'muted',
+      icon: 'ban',
+      text: t('creative.status.cancelled'),
+      detail: current.error_message,
     }
   }
   if (props.guide) {
     return { tone: 'guide', icon: 'infoCircle', text: t(`creative.canvas.${props.guide}Hint`) }
   }
-  if (studio.polling.value || studio.busy.value) {
-    const status = activeRun.value?.status
-    const phase = status ?? 'submitting'
+  if (studio.polling.value && activeRun.value) {
+    const status = activeRun.value.status
     return {
       tone: 'active',
       icon: 'loader',
-      text: t(`creative.status.${phase}`),
-      detail: activeRun.value?.model,
-      elapsed: activeRun.value ? formatCreativeRunElapsed(activeRun.value, now.value) : '',
+      text: t(`creative.status.${status}`),
+      detail: activeRun.value.model,
+      elapsed: formatCreativeRunElapsed(activeRun.value, now.value),
     }
   }
   return null
 })
 
 /**
- * Replace the terminal feedback timer when the current status changes so an
- * older timeout cannot hide a later failure message early.
+ * dismissStatusLine clears either the transient submission error or the
+ * active-session failure banner shown in the status bar.
+ */
+function dismissStatusLine(): void {
+  if (studio.error.value) {
+    studio.error.value = ''
+    return
+  }
+  if (studio.bannerFailedRun.value) {
+    studio.dismissRunFailure(studio.bannerFailedRun.value.id)
+  }
+}
+
+/**
+ * Keep brief visibility timing only for cancelled runs while letting failed and
+ * result_lost runs persist until manual dismissal.
  */
 watch(
   () => studio.currentRun.value?.status,
@@ -615,11 +1013,10 @@ watch(
     if (!status || status === previous) return
     if (terminalStatusTimer) clearTimeout(terminalStatusTimer)
     terminalStatusTimer = null
-    terminalStatusVisible.value =
-      status === 'failed' || status === 'cancelled' || status === 'result_lost'
-    if (terminalStatusVisible.value) {
+    cancelledStatusVisible.value = status === 'cancelled'
+    if (cancelledStatusVisible.value) {
       terminalStatusTimer = setTimeout(() => {
-        terminalStatusVisible.value = false
+        cancelledStatusVisible.value = false
       }, TERMINAL_STATUS_VISIBLE_MS)
     }
   },
@@ -676,23 +1073,33 @@ const selectedModelName = computed(() => studio.selectedOption.value?.model ?? n
 
 const modelChipLabel = computed(() => {
   const option = studio.selectedOption.value
-  return option ? option.model : t('creative.composer.selectModel')
+  return option ? option.display_name || option.model : t('creative.composer.selectModel')
 })
 
 /**
- * paramsChipLabel combines supported current size, ratio, and quality values
- * into the compact parameter selector label.
+ * paramsChipLabel combines active geometry and quality values into the compact
+ * parameter selector label according to the model's size_mode.
  */
 const paramsChipLabel = computed(() => {
   const parts: string[] = []
-  if (studio.imageSizeOptions.value.length && studio.imageSize.value)
-    parts.push(studio.imageSize.value)
-  if (studio.aspectRatioOptions.value.length && studio.aspectRatio.value) {
-    parts.push(
-      studio.aspectRatio.value === 'auto'
-        ? t('creative.composer.autoRatio')
-        : studio.aspectRatio.value,
-    )
+  if (studio.sizeMode.value === 'custom_dimensions' || studio.sizeMode.value === 'pixel_presets') {
+    if (studio.imageSize.value) {
+      parts.push(
+        studio.imageSize.value.toLowerCase() === 'auto'
+          ? t('creative.composer.autoSize')
+          : formatPixelPresetLabel(studio.imageSize.value, false),
+      )
+    }
+  } else {
+    if (studio.imageSizeOptions.value.length && studio.imageSize.value)
+      parts.push(studio.imageSize.value)
+    if (studio.aspectRatioOptions.value.length && studio.aspectRatio.value) {
+      parts.push(
+        studio.aspectRatio.value === 'auto'
+          ? t('creative.composer.autoRatio')
+          : studio.aspectRatio.value,
+      )
+    }
   }
   if (studio.qualityOptions.value.length && studio.quality.value) {
     parts.push(t(`creative.qualities.${studio.quality.value}`, studio.quality.value))
@@ -720,6 +1127,7 @@ interface ParamGroup {
   options: Array<{
     value: string // current parameter value
     label: string // displayed parameter label
+    icon: IconName // leading semantic icon displayed on the option chip
   }> // available parameter choices
   /**
    * select writes a chosen string value to the corresponding shared studio
@@ -729,17 +1137,108 @@ interface ParamGroup {
 }
 
 /**
+ * Parameter icon lookup tables map normalized parameter values to semantic
+ * leading icons so every popover option chip maintains visual parity with
+ * dimension and aspect-ratio chips.
+ */
+const RESOLUTION_TIER_ICONS: Record<string, IconName> = {
+  '512': 'minimize',
+  '1k': 'modalityImage',
+  '2k': 'layers',
+  '4k': 'sparkles',
+  '8k': 'crown',
+}
+
+const OUTPUT_FORMAT_ICONS: Record<string, IconName> = {
+  png: 'layers',
+  jpeg: 'modalityImage',
+  jpg: 'modalityImage',
+  webp: 'globe',
+  gif: 'play',
+}
+
+const BACKGROUND_OPTION_ICONS: Record<string, IconName> = {
+  auto: 'sparkles',
+  transparent: 'selection',
+  opaque: 'square',
+}
+
+const QUALITY_OPTION_ICONS: Record<string, IconName> = {
+  auto: 'sparkles',
+  low: 'bolt',
+  standard: 'modalityImage',
+  medium: 'modalityImage',
+  high: 'badge',
+  hd: 'badge',
+  xhigh: 'fire',
+  max: 'crown',
+}
+
+const COMPLEXITY_OPTION_ICONS: Record<string, IconName> = {
+  low: 'bolt',
+  medium: 'layers',
+  high: 'cpu',
+}
+
+const STYLE_OPTION_ICONS: Record<string, IconName> = {
+  vivid: 'creative',
+  natural: 'sun',
+}
+
+const FIDELITY_OPTION_ICONS: Record<string, IconName> = {
+  low: 'modalityImage',
+  high: 'eye',
+}
+
+const THINKING_OPTION_ICONS: Record<string, IconName> = {
+  none: 'ban',
+  minimal: 'bolt',
+  low: 'lightbulb',
+  medium: 'brain',
+  high: 'cpu',
+  xhigh: 'fire',
+  max: 'crown',
+}
+
+/**
+ * resolveResolutionTierIcon selects the icon representing a resolution tier chip.
+ */
+function resolveResolutionTierIcon(size: string): IconName {
+  return RESOLUTION_TIER_ICONS[size.trim().toLowerCase()] ?? 'modalityImage'
+}
+
+/**
+ * resolveOutputFormatIcon selects the icon representing an image output format chip.
+ */
+function resolveOutputFormatIcon(format: string): IconName {
+  return OUTPUT_FORMAT_ICONS[format.trim().toLowerCase()] ?? 'modalityImage'
+}
+
+/**
+ * resolveBackgroundIcon selects the icon representing a background mode chip.
+ */
+function resolveBackgroundIcon(background: string): IconName {
+  return BACKGROUND_OPTION_ICONS[background.trim().toLowerCase()] ?? 'square'
+}
+
+/**
  * leadingParamGroups supplies image size before aspect ratio, hiding the group
  * when the selected model has no size choices.
  */
 const leadingParamGroups = computed<ParamGroup[]>(() => {
-  if (!studio.imageSizeOptions.value.length) return []
+  if (studio.sizeMode.value !== 'resolution_and_aspect' || !studio.imageSizeOptions.value.length) {
+    return []
+  }
   return [
     {
       key: 'size',
       label: t('creative.panel.imageSize'),
       value: studio.imageSize.value,
-      options: studio.imageSizeOptions.value.map((size) => ({ value: size, label: size })),
+      options: studio.imageSizeOptions.value.map((size) => ({
+        value: size,
+        label: size,
+        icon: resolveResolutionTierIcon(size),
+      })),
       select: (value) => {
         studio.imageSize.value = value
       },
@@ -748,8 +1247,8 @@ const leadingParamGroups = computed<ParamGroup[]>(() => {
 })
 
 /**
- * trailingParamGroups supplies supported quality, background, and thinking
- * choices after aspect ratio and omits empty choice lists.
+ * trailingParamGroups supplies supported quality, complexity, style, reference
+ * fidelity, and thinking choices and omits empty choice lists.
  */
 const trailingParamGroups = computed<ParamGroup[]>(() => {
   const groups: ParamGroup[] = [
@@ -760,21 +1259,49 @@ const trailingParamGroups = computed<ParamGroup[]>(() => {
       options: studio.qualityOptions.value.map((option) => ({
         value: option,
         label: t(`creative.qualities.${option}`, option),
+        icon: QUALITY_OPTION_ICONS[option.trim().toLowerCase()] ?? 'sliders',
       })),
       select: (value) => {
         studio.quality.value = value
       },
     },
     {
-      key: 'background',
-      label: t('creative.panel.background'),
-      value: studio.background.value,
-      options: studio.backgroundOptions.value.map((option) => ({
+      key: 'complexity',
+      label: t('creative.panel.complexity'),
+      value: studio.complexity.value,
+      options: studio.complexityOptions.value.map((option) => ({
         value: option,
-        label: t(`creative.backgrounds.${option}`, option),
+        label: t(`creative.complexities.${option}`, option),
+        icon: COMPLEXITY_OPTION_ICONS[option.trim().toLowerCase()] ?? 'sliders',
       })),
       select: (value) => {
-        studio.background.value = value
+        studio.complexity.value = value
+      },
+    },
+    {
+      key: 'style',
+      label: t('creative.panel.style'),
+      value: studio.style.value,
+      options: studio.styleOptions.value.map((option) => ({
+        value: option,
+        label: t(`creative.styles.${option}`, option),
+        icon: STYLE_OPTION_ICONS[option.trim().toLowerCase()] ?? 'brush',
+      })),
+      select: (value) => {
+        studio.style.value = value
+      },
+    },
+    {
+      key: 'inputFidelity',
+      label: t('creative.panel.inputFidelity'),
+      value: studio.inputFidelity.value,
+      options: studio.inputFidelityOptions.value.map((option) => ({
+        value: option,
+        label: t(`creative.inputFidelities.${option}`, option),
+        icon: FIDELITY_OPTION_ICONS[option.trim().toLowerCase()] ?? 'eye',
+      })),
+      select: (value) => {
+        studio.inputFidelity.value = value
       },
     },
     {
@@ -784,6 +1311,7 @@ const trailingParamGroups = computed<ParamGroup[]>(() => {
       options: studio.thinkingLevelOptions.value.map((option) => ({
         value: option,
         label: t(`creative.thinkingLevels.${option}`, option),
+        icon: THINKING_OPTION_ICONS[option.trim().toLowerCase()] ?? 'brain',
       })),
       select: (value) => {
         studio.thinkingLevel.value = value
@@ -794,12 +1322,61 @@ const trailingParamGroups = computed<ParamGroup[]>(() => {
 })
 
 /**
- * selectParam forwards string values from a generic segmented control to its
- * parameter group. Other values are ignored so this adapter cannot write a
- * nonstring into generation form state.
+ * onCustomWidthInput updates customWidth from user typing without snapping until blur.
  */
-function selectParam(group: ParamGroup, value: unknown): void {
-  if (typeof value === 'string') group.select(value)
+function onCustomWidthInput(event: Event): void {
+  const raw = Number((event.target as HTMLInputElement).value)
+  if (Number.isFinite(raw)) {
+    studio.setCustomDimensions(raw, studio.customHeight.value, false)
+  }
+}
+
+/**
+ * onCustomHeightInput updates customHeight from user typing without snapping until blur.
+ */
+function onCustomHeightInput(event: Event): void {
+  const raw = Number((event.target as HTMLInputElement).value)
+  if (Number.isFinite(raw)) {
+    studio.setCustomDimensions(studio.customWidth.value, raw, false)
+  }
+}
+
+/**
+ * snapCustomInputs rounds customWidth and customHeight to the model's pixel step
+ * multiple when focus leaves a custom dimension input.
+ */
+function snapCustomInputs(): void {
+  if (studio.imageSize.value.toLowerCase() === 'auto') return
+  studio.setCustomDimensions(studio.customWidth.value, studio.customHeight.value, true)
+}
+
+/**
+ * onCompressionInput updates outputCompression as a nullable integer 0..100,
+ * treating an empty input string as omitted model default compression.
+ */
+function onCompressionInput(event: Event): void {
+  const rawText = (event.target as HTMLInputElement).value.trim()
+  if (!rawText) {
+    studio.outputCompression.value = null
+    return
+  }
+  const parsed = Number(rawText)
+  if (Number.isFinite(parsed)) {
+    studio.outputCompression.value = Math.min(100, Math.max(0, Math.round(parsed)))
+  }
+}
+
+/**
+ * pixelRatioPreviewStyle computes preview box proportions from a WIDTHxHEIGHT
+ * preset string.
+ */
+function pixelRatioPreviewStyle(preset: string): {
+  width: string // horizontal dimension pixels
+  height: string // vertical dimension pixels
+} {
+  const parsed = parsePixelDimensions(preset)
+  if (!parsed) return { width: '14px', height: '14px' }
+  return ratioPreviewStyle(`${parsed.width}:${parsed.height}`)
 }
 
 /**
@@ -947,8 +1524,9 @@ defineExpose({ sendButtonRef, fillPrompt })
   overflow-y: auto;
 }
 
+/* Pill radius (16px at h-8) sits concentrically inside the 24px composer shell with 8px bottom-row padding and matches the circular send button. */
 .composer-chip {
-  @apply inline-flex h-8 min-w-0 max-w-full items-center gap-1.5 rounded-control px-2.5 text-xs font-medium text-gray-600 transition-colors;
+  @apply inline-flex h-8 min-w-0 max-w-full items-center gap-1.5 rounded-full px-3 text-xs font-medium text-gray-600 transition-colors;
   @apply hover:bg-surface-hover hover:text-gray-900;
   @apply dark:text-dark-100 dark:hover:text-white;
 }
@@ -958,9 +1536,9 @@ defineExpose({ sendButtonRef, fillPrompt })
   @apply dark:bg-surface-strong dark:text-white dark:hover:bg-surface-strong dark:hover:text-white;
 }
 
-/* These initial dimensions are replaced by layoutPopover when opened. Position remains relative to the chip wrapper while the computed bounds keep content inside the composer. */
+/* Outer surface radius (12px) minus 6px padding aligns concentrically with 6px rounded-compact option rows; initial dimensions are replaced by layoutPopover when opened. */
 .chip-popover {
-  @apply absolute bottom-full left-0 z-30 mb-2 w-[min(320px,calc(100vw-3.5rem))] overflow-hidden rounded-control border border-black/8 bg-surface p-1.5 shadow-lg;
+  @apply absolute bottom-full left-0 z-30 mb-2 w-[min(320px,calc(100vw-3.5rem))] overflow-hidden rounded-surface border border-black/8 bg-surface p-1.5 shadow-lg;
   @apply dark:border-dark-600;
 }
 

@@ -50,12 +50,12 @@ type Group struct {
 	DisplayBrand string `json:"display_brand,omitempty"`
 	// Allows image generation in this group
 	AllowImageGeneration bool `json:"allow_image_generation,omitempty"`
-	// Allows batch image generation in this group
-	AllowBatchImageGeneration bool `json:"allow_batch_image_generation,omitempty"`
 	// Model and feature policy for this group
 	RoutingPolicy jsontext.Value `json:"routing_policy,omitempty"`
 	// Restricts access to Claude Code clients
 	ClaudeCodeOnly bool `json:"claude_code_only,omitempty"`
+	// Allowed official Claude Code client surfaces when claude_code_only is enabled
+	ClaudeCodeAllowedClients []protocol.ClaudeCodeClientType `json:"claude_code_allowed_clients,omitempty"`
 	// Fallback group ID for non-Claude Code requests
 	FallbackGroupID *int64 `json:"fallback_group_id,omitempty"`
 	// Fallback group ID for invalid requests
@@ -237,9 +237,9 @@ func (*Group) scanValues(columns []string) ([]any, error) {
 	values := make([]any, len(columns))
 	for i := range columns {
 		switch columns[i] {
-		case group.FieldLocalization, group.FieldAdvancedSchedulerOverrides, group.FieldRoutingPolicy, group.FieldModelRouting, group.FieldSupportedModelScopes, group.FieldAllowedProtocols, group.FieldProtocolFallbacks, group.FieldOpenaiFastAllowedTiers, group.FieldModelsListConfig, group.FieldAvailabilityProbeConfig, group.FieldReasoningEffortMappings:
+		case group.FieldLocalization, group.FieldAdvancedSchedulerOverrides, group.FieldRoutingPolicy, group.FieldClaudeCodeAllowedClients, group.FieldModelRouting, group.FieldSupportedModelScopes, group.FieldAllowedProtocols, group.FieldProtocolFallbacks, group.FieldOpenaiFastAllowedTiers, group.FieldModelsListConfig, group.FieldAvailabilityProbeConfig, group.FieldReasoningEffortMappings:
 			values[i] = new([]byte)
-		case group.FieldIsExclusive, group.FieldAllowImageGeneration, group.FieldAllowBatchImageGeneration, group.FieldClaudeCodeOnly, group.FieldModelRoutingEnabled, group.FieldMcpXMLInject, group.FieldAllowMessagesDispatch, group.FieldAllowLive, group.FieldForceOpenaiFast, group.FieldRequireOauthOnly, group.FieldRequirePrivacySet, group.FieldSessionIsolationEnabled:
+		case group.FieldIsExclusive, group.FieldAllowImageGeneration, group.FieldClaudeCodeOnly, group.FieldModelRoutingEnabled, group.FieldMcpXMLInject, group.FieldAllowMessagesDispatch, group.FieldAllowLive, group.FieldForceOpenaiFast, group.FieldRequireOauthOnly, group.FieldRequirePrivacySet, group.FieldSessionIsolationEnabled:
 			values[i] = new(sql.NullBool)
 		case group.FieldRateMultiplier:
 			values[i] = new(sql.NullFloat64)
@@ -361,12 +361,6 @@ func (_m *Group) assignValues(columns []string, values []any) error {
 			} else if value.Valid {
 				_m.AllowImageGeneration = value.Bool
 			}
-		case group.FieldAllowBatchImageGeneration:
-			if value, ok := values[i].(*sql.NullBool); !ok {
-				return fmt.Errorf("unexpected type %T for field allow_batch_image_generation", values[i])
-			} else if value.Valid {
-				_m.AllowBatchImageGeneration = value.Bool
-			}
 		case group.FieldRoutingPolicy:
 			if value, ok := values[i].(*[]byte); !ok {
 				return fmt.Errorf("unexpected type %T for field routing_policy", values[i])
@@ -380,6 +374,14 @@ func (_m *Group) assignValues(columns []string, values []any) error {
 				return fmt.Errorf("unexpected type %T for field claude_code_only", values[i])
 			} else if value.Valid {
 				_m.ClaudeCodeOnly = value.Bool
+			}
+		case group.FieldClaudeCodeAllowedClients:
+			if value, ok := values[i].(*[]byte); !ok {
+				return fmt.Errorf("unexpected type %T for field claude_code_allowed_clients", values[i])
+			} else if value != nil && len(*value) > 0 {
+				if err := json.Unmarshal(*value, &_m.ClaudeCodeAllowedClients); err != nil {
+					return fmt.Errorf("unmarshal field claude_code_allowed_clients: %w", err)
+				}
 			}
 		case group.FieldFallbackGroupID:
 			if value, ok := values[i].(*sql.NullInt64); !ok {
@@ -721,14 +723,14 @@ func (_m *Group) String() string {
 	builder.WriteString("allow_image_generation=")
 	builder.WriteString(fmt.Sprintf("%v", _m.AllowImageGeneration))
 	builder.WriteString(", ")
-	builder.WriteString("allow_batch_image_generation=")
-	builder.WriteString(fmt.Sprintf("%v", _m.AllowBatchImageGeneration))
-	builder.WriteString(", ")
 	builder.WriteString("routing_policy=")
 	builder.WriteString(fmt.Sprintf("%v", _m.RoutingPolicy))
 	builder.WriteString(", ")
 	builder.WriteString("claude_code_only=")
 	builder.WriteString(fmt.Sprintf("%v", _m.ClaudeCodeOnly))
+	builder.WriteString(", ")
+	builder.WriteString("claude_code_allowed_clients=")
+	builder.WriteString(fmt.Sprintf("%v", _m.ClaudeCodeAllowedClients))
 	builder.WriteString(", ")
 	if v := _m.FallbackGroupID; v != nil {
 		builder.WriteString("fallback_group_id=")

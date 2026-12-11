@@ -690,7 +690,7 @@ func modelSupportsClientProtocol(target modelrules.Target, attrs modelcatalog.At
 		// Standalone DeepSeek tool endpoints accept no model field and surface as
 		// dedicated Marketplace tool cards rather than chat-model protocol chips.
 		return false
-	case capability.ProtocolImagesGenerations, capability.ProtocolImagesEdits, capability.ProtocolImageBatches:
+	case capability.ProtocolImagesGenerations, capability.ProtocolImagesEdits:
 		supported := attrs.OutputSupport("image")
 		return supported != nil && *supported
 	case capability.ProtocolOpenAIChatCompletions, capability.ProtocolAnthropicMessages:
@@ -698,7 +698,9 @@ func modelSupportsClientProtocol(target modelrules.Target, attrs modelcatalog.At
 	case capability.ProtocolOpenAIResponses, capability.ProtocolResponsesWebSocket:
 		return target.Platform != "grok" || !attrs.OutputOnly("image")
 	case capability.ProtocolGeminiGenerateContent:
-		return true
+		return target.UpstreamProtocol == "" ||
+			capability.ProtocolID(target.UpstreamProtocol) == capability.ProtocolGeminiGenerateContent ||
+			!attrs.OutputOnly("image")
 	default:
 		return !attrs.OutputOnly("image")
 	}

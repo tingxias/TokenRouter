@@ -45,6 +45,11 @@ func Union(values []Attributes) Presentation {
 		if !reflect.DeepEqual(first.Interleaved, value.Interleaved) {
 			attrs.Interleaved = nil
 		}
+		if attrs.DefaultReasoningEffort == nil {
+			attrs.DefaultReasoningEffort = value.DefaultReasoningEffort
+		} else if value.DefaultReasoningEffort != nil && *attrs.DefaultReasoningEffort != *value.DefaultReasoningEffort {
+			attrs.DefaultReasoningEffort = nil
+		}
 		attrs.Context = maximum(attrs.Context, value.Context)
 		attrs.InputLimit = maximum(attrs.InputLimit, value.InputLimit)
 		attrs.OutputLimit = maximum(attrs.OutputLimit, value.OutputLimit)
@@ -179,16 +184,84 @@ func unionMedia(a, b *MediaCapabilities) *MediaCapabilities {
 	if b == nil {
 		b = &MediaCapabilities{}
 	}
+	var sizeMode *string
+	switch {
+	case a.ImageSizeMode != nil && b.ImageSizeMode != nil:
+		if *a.ImageSizeMode == *b.ImageSizeMode {
+			sizeMode = a.ImageSizeMode
+		}
+	case a.ImageSizeMode != nil:
+		sizeMode = a.ImageSizeMode
+	case b.ImageSizeMode != nil:
+		sizeMode = b.ImageSizeMode
+	}
 	return &MediaCapabilities{
 		VideoOperations:    unionChoices(a.VideoOperations, b.VideoOperations),
 		VideoParameters:    unionChoices(a.VideoParameters, b.VideoParameters),
+		ImageOperations:    unionChoices(a.ImageOperations, b.ImageOperations),
+		ImageSizeMode:      sizeMode,
 		ImageSizes:         unionChoices(a.ImageSizes, b.ImageSizes),
+		CustomSize:         unionCustomImageSize(a.CustomSize, b.CustomSize),
 		AspectRatios:       unionChoices(a.AspectRatios, b.AspectRatios),
 		Qualities:          unionChoices(a.Qualities, b.Qualities),
+		Complexities:       unionChoices(a.Complexities, b.Complexities),
+		Styles:             unionChoices(a.Styles, b.Styles),
 		BackgroundOptions:  unionChoices(a.BackgroundOptions, b.BackgroundOptions),
 		OutputFormats:      unionChoices(a.OutputFormats, b.OutputFormats),
+		OutputCompression:  unionBool(a.OutputCompression, b.OutputCompression),
 		MaxReferenceImages: maximum(a.MaxReferenceImages, b.MaxReferenceImages),
 		MaxOutputCount:     maximum(a.MaxOutputCount, b.MaxOutputCount),
 		InputFidelity:      unionBool(a.InputFidelity, b.InputFidelity),
+		InputFidelities:    unionChoices(a.InputFidelities, b.InputFidelities),
 	}
+}
+
+// unionCustomImageSize combines custom dimension envelopes using the widest
+// bounds offered by either route for display summaries. Zero lower or upper
+// bounds denote unset limits and stay zero when either route leaves them unset.
+func unionCustomImageSize(a, b *CustomImageSizeCapabilities) *CustomImageSizeCapabilities {
+	if a == nil {
+		return b
+	}
+	if b == nil {
+		return a
+	}
+	return &CustomImageSizeCapabilities{
+		AllowAuto:      unionBool(a.AllowAuto, b.AllowAuto),
+		Step:           minUnsetInt(a.Step, b.Step),
+		MinWidth:       minUnsetInt(a.MinWidth, b.MinWidth),
+		MaxWidth:       maxUnsetInt(a.MaxWidth, b.MaxWidth),
+		MinHeight:      minUnsetInt(a.MinHeight, b.MinHeight),
+		MaxHeight:      maxUnsetInt(a.MaxHeight, b.MaxHeight),
+		MinPixels:      minUnsetInt(a.MinPixels, b.MinPixels),
+		MaxPixels:      maxUnsetInt(a.MaxPixels, b.MaxPixels),
+		MaxAspectRatio: maxUnsetFloat(a.MaxAspectRatio, b.MaxAspectRatio),
+	}
+}
+
+// minUnsetInt returns the looser lower bound or step, keeping zero when either
+// route leaves that floor or step multiple unset.
+func minUnsetInt(a, b int) int {
+	if a <= 0 || b <= 0 {
+		return 0
+	}
+	return min(a, b)
+}
+
+// maxUnsetInt returns the wider upper bound, keeping zero when either route
+// leaves the maximum unset.
+func maxUnsetInt(a, b int) int {
+	if a <= 0 || b <= 0 {
+		return 0
+	}
+	return max(a, b)
+}
+
+// maxUnsetFloat returns the wider upper ratio, keeping zero when either route
+// leaves the ratio unset.
+func maxUnsetFloat(a, b float64) float64 {
+	if a <= 0 || b <= 0 {
+		return 0
+	}
+	return max(a, b)
 }

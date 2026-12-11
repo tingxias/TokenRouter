@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	"github.com/TokenFlux/TokenRouter/ent/creativerun"
@@ -35,7 +36,7 @@ import (
 // client, and an error in any row or outbox write rolls the complete
 // transaction back. The caller saves image bytes only after this durable
 // metadata operation succeeds.
-func (r *creativeRunRepository) RecordProviderOutcome(ctx context.Context, id string, providerID int64, outputs []creative.CreativeRunOutput, now time.Time) error {
+func (r *creativeRunRepository) RecordProviderOutcome(ctx context.Context, id string, providerID int64, outputs []creative.CreativeRunOutput, now time.Time, outcome ...creative.CreativeOutcomeMetadata) error {
 	tx, err := r.client.Tx(ctx)
 	if err != nil {
 		return err
@@ -58,6 +59,24 @@ func (r *creativeRunRepository) RecordProviderOutcome(ctx context.Context, id st
 	if providerID > 0 {
 		change.SetProviderID(providerID)
 	}
+	if len(outcome) > 0 {
+		meta := outcome[0]
+		if trimmedModel := creative.TruncateCreativeUTF8Bytes(strings.TrimSpace(meta.UpstreamModel), 128); trimmedModel != "" {
+			change.SetUpstreamModel(trimmedModel)
+		}
+		if trimmedTier := creative.TruncateCreativeUTF8Bytes(strings.TrimSpace(meta.ServiceTier), 32); trimmedTier != "" {
+			change.SetServiceTier(trimmedTier)
+		}
+		change.SetInputTokens(meta.InputTokens)
+		change.SetOutputTokens(meta.OutputTokens)
+		change.SetCacheReadTokens(meta.CacheReadTokens)
+		change.SetImageInputTokens(meta.ImageInputTokens)
+		change.SetImageOutputTokens(meta.ImageOutputTokens)
+		change.SetImageCacheReadTokens(meta.ImageCacheReadTokens)
+		if meta.ActualBaseAmountUSD != nil {
+			change.SetActualBaseAmountUsd(*meta.ActualBaseAmountUSD)
+		}
+	}
 	if current.Status != creative.CreativeRunStatusCancelled {
 		change.SetStatus(creative.CreativeRunStatusProviderSucceeded)
 	}
@@ -73,7 +92,12 @@ func (r *creativeRunRepository) RecordProviderOutcome(ctx context.Context, id st
 	// that provider-success fact before transient image saves begin.
 	participant := &creativeRunRepository{client: tx.Client()}
 	for _, output := range outputs {
-		if err := tx.CreativeRunOutput.Update().Where(creativerunoutput.RunIDEQ(id), creativerunoutput.OutputIndexEQ(output.OutputIndex)).SetFrameCount(output.FrameCount).Exec(ctx); err != nil {
+		if err := tx.CreativeRunOutput.Update().
+			Where(creativerunoutput.RunIDEQ(id), creativerunoutput.OutputIndexEQ(output.OutputIndex)).
+			SetFrameCount(output.FrameCount).
+			SetWidth(output.Width).
+			SetHeight(output.Height).
+			Exec(ctx); err != nil {
 			return err
 		}
 		if err := participant.UpdateCreativeRunOutput(ctx, id, output.OutputIndex, output.Status, creative.CreativeDerefString(output.MimeType), creative.CreativeDerefInt64(output.ByteSize), output.TransientExpiresAt, creative.CreativeDerefString(output.ErrorCode), creative.CreativeDerefString(output.ErrorMessage)); err != nil {

@@ -341,208 +341,6 @@ var (
 			},
 		},
 	}
-	// BatchImageEventsColumns holds the columns for the "batch_image_events" table.
-	BatchImageEventsColumns = []*schema.Column{
-		{Name: "id", Type: field.TypeInt64, Increment: true},
-		{Name: "job_id", Type: field.TypeString, Size: 64},
-		{Name: "event_type", Type: field.TypeString, Size: 64},
-		{Name: "payload", Type: field.TypeJSON, Nullable: true, SchemaType: map[string]string{"postgres": "jsonb"}},
-		{Name: "event_hash", Type: field.TypeString, Nullable: true, Size: 128},
-		{Name: "created_at", Type: field.TypeTime, SchemaType: map[string]string{"postgres": "timestamptz"}},
-	}
-	// BatchImageEventsTable holds the schema information for the "batch_image_events" table.
-	BatchImageEventsTable = &schema.Table{
-		Name:       "batch_image_events",
-		Columns:    BatchImageEventsColumns,
-		PrimaryKey: []*schema.Column{BatchImageEventsColumns[0]},
-		Indexes: []*schema.Index{
-			{
-				Name:    "batchimageevent_job_id_created_at",
-				Unique:  false,
-				Columns: []*schema.Column{BatchImageEventsColumns[1], BatchImageEventsColumns[5]},
-			},
-			{
-				Name:    "batchimageevent_event_type",
-				Unique:  false,
-				Columns: []*schema.Column{BatchImageEventsColumns[2]},
-			},
-			{
-				Name:    "batchimageevent_job_id_event_hash",
-				Unique:  true,
-				Columns: []*schema.Column{BatchImageEventsColumns[1], BatchImageEventsColumns[4]},
-				Annotation: &entsql.IndexAnnotation{
-					Where: "event_hash IS NOT NULL AND event_hash <> ''",
-				},
-			},
-		},
-	}
-	// BatchImageItemsColumns holds the columns for the "batch_image_items" table.
-	BatchImageItemsColumns = []*schema.Column{
-		{Name: "id", Type: field.TypeInt64, Increment: true},
-		{Name: "job_id", Type: field.TypeString, Size: 64},
-		{Name: "custom_id", Type: field.TypeString, Size: 255},
-		{Name: "status", Type: field.TypeString, Size: 32},
-		{Name: "request_hash", Type: field.TypeString, Nullable: true, Size: 128},
-		{Name: "prompt_preview", Type: field.TypeString, Nullable: true, SchemaType: map[string]string{"postgres": "text"}},
-		{Name: "provider_source_object", Type: field.TypeString, Nullable: true, Size: 1024},
-		{Name: "source_line_number", Type: field.TypeInt, Nullable: true},
-		{Name: "source_byte_offset", Type: field.TypeInt64, Nullable: true},
-		{Name: "source_byte_length", Type: field.TypeInt64, Nullable: true},
-		{Name: "mime_type", Type: field.TypeString, Nullable: true, Size: 128},
-		{Name: "file_extension", Type: field.TypeString, Nullable: true, Size: 32},
-		{Name: "image_count", Type: field.TypeInt, Default: 0},
-		{Name: "error_code", Type: field.TypeString, Nullable: true, Size: 128},
-		{Name: "error_message", Type: field.TypeString, Nullable: true, SchemaType: map[string]string{"postgres": "text"}},
-		{Name: "billed_amount", Type: field.TypeFloat64, Nullable: true, SchemaType: map[string]string{"postgres": "decimal(20,10)"}},
-		{Name: "created_at", Type: field.TypeTime, SchemaType: map[string]string{"postgres": "timestamptz"}},
-		{Name: "indexed_at", Type: field.TypeTime, Nullable: true, SchemaType: map[string]string{"postgres": "timestamptz"}},
-	}
-	// BatchImageItemsTable holds the schema information for the "batch_image_items" table.
-	BatchImageItemsTable = &schema.Table{
-		Name:       "batch_image_items",
-		Columns:    BatchImageItemsColumns,
-		PrimaryKey: []*schema.Column{BatchImageItemsColumns[0]},
-		Indexes: []*schema.Index{
-			{
-				Name:    "batchimageitem_job_id_custom_id",
-				Unique:  true,
-				Columns: []*schema.Column{BatchImageItemsColumns[1], BatchImageItemsColumns[2]},
-			},
-			{
-				Name:    "batchimageitem_job_id_status",
-				Unique:  false,
-				Columns: []*schema.Column{BatchImageItemsColumns[1], BatchImageItemsColumns[3]},
-			},
-			{
-				Name:    "batchimageitem_provider_source_object",
-				Unique:  false,
-				Columns: []*schema.Column{BatchImageItemsColumns[6]},
-			},
-		},
-	}
-	// BatchImageJobsColumns holds the columns for the "batch_image_jobs" table.
-	BatchImageJobsColumns = []*schema.Column{
-		{Name: "id", Type: field.TypeInt64, Increment: true},
-		{Name: "batch_id", Type: field.TypeString, Size: 64},
-		{Name: "user_id", Type: field.TypeInt64},
-		{Name: "billing_user_id", Type: field.TypeInt64, Nullable: true},
-		{Name: "team_id", Type: field.TypeInt64, Nullable: true},
-		{Name: "api_key_id", Type: field.TypeInt64, Nullable: true},
-		{Name: "provider_id", Type: field.TypeInt64, Nullable: true},
-		{Name: "billing_mode", Type: field.TypeString, Size: 32, Default: "auto"},
-		{Name: "preferred_subscription_id", Type: field.TypeInt64, Nullable: true},
-		{Name: "platform", Type: field.TypeString, Size: 32},
-		{Name: "model", Type: field.TypeString, Size: 128},
-		{Name: "task_name", Type: field.TypeString, Size: 255, Default: ""},
-		{Name: "status", Type: field.TypeString, Size: 32, Default: "created"},
-		{Name: "provider_job_name", Type: field.TypeString, Nullable: true, Size: 512},
-		{Name: "provider_input_ref", Type: field.TypeString, Nullable: true, Size: 1024},
-		{Name: "provider_output_ref", Type: field.TypeString, Nullable: true, Size: 1024},
-		{Name: "gcs_input_uri", Type: field.TypeString, Nullable: true, Size: 1024},
-		{Name: "gcs_output_uri", Type: field.TypeString, Nullable: true, Size: 1024},
-		{Name: "item_count", Type: field.TypeInt},
-		{Name: "success_count", Type: field.TypeInt, Default: 0},
-		{Name: "fail_count", Type: field.TypeInt, Default: 0},
-		{Name: "cancelled_count", Type: field.TypeInt, Default: 0},
-		{Name: "estimated_cost", Type: field.TypeFloat64, Default: 0, SchemaType: map[string]string{"postgres": "decimal(20,10)"}},
-		{Name: "hold_amount", Type: field.TypeFloat64, Nullable: true, SchemaType: map[string]string{"postgres": "decimal(20,10)"}},
-		{Name: "actual_cost", Type: field.TypeFloat64, Nullable: true, SchemaType: map[string]string{"postgres": "decimal(20,10)"}},
-		{Name: "balance_hold_amount", Type: field.TypeFloat64, Default: 0, SchemaType: map[string]string{"postgres": "decimal(20,10)"}},
-		{Name: "subscription_hold_allocations", Type: field.TypeJSON, SchemaType: map[string]string{"postgres": "jsonb"}},
-		{Name: "subscription_rate_multiplier", Type: field.TypeFloat64, Default: 1, SchemaType: map[string]string{"postgres": "decimal(20,10)"}},
-		{Name: "balance_rate_multiplier", Type: field.TypeFloat64, Default: 1, SchemaType: map[string]string{"postgres": "decimal(20,10)"}},
-		{Name: "plan_group_rate_multiplier_enabled", Type: field.TypeBool, Default: true},
-		{Name: "allowance_reserved", Type: field.TypeBool, Default: false},
-		{Name: "currency", Type: field.TypeString, Size: 16, Default: "USD"},
-		{Name: "hold_id", Type: field.TypeString, Nullable: true, Size: 128},
-		{Name: "idempotency_key", Type: field.TypeString, Nullable: true, Size: 255},
-		{Name: "request_hash", Type: field.TypeString, Nullable: true, Size: 128},
-		{Name: "manifest_hash", Type: field.TypeString, Nullable: true, Size: 128},
-		{Name: "retry_count", Type: field.TypeInt, Default: 0},
-		{Name: "version", Type: field.TypeInt, Default: 0},
-		{Name: "output_expires_at", Type: field.TypeTime, Nullable: true, SchemaType: map[string]string{"postgres": "timestamptz"}},
-		{Name: "input_deleted_at", Type: field.TypeTime, Nullable: true, SchemaType: map[string]string{"postgres": "timestamptz"}},
-		{Name: "output_deleted_at", Type: field.TypeTime, Nullable: true, SchemaType: map[string]string{"postgres": "timestamptz"}},
-		{Name: "downloaded_at", Type: field.TypeTime, Nullable: true, SchemaType: map[string]string{"postgres": "timestamptz"}},
-		{Name: "user_deleted_at", Type: field.TypeTime, Nullable: true, SchemaType: map[string]string{"postgres": "timestamptz"}},
-		{Name: "last_error_code", Type: field.TypeString, Nullable: true, Size: 128},
-		{Name: "last_error_message", Type: field.TypeString, Nullable: true, SchemaType: map[string]string{"postgres": "text"}},
-		{Name: "created_at", Type: field.TypeTime, SchemaType: map[string]string{"postgres": "timestamptz"}},
-		{Name: "updated_at", Type: field.TypeTime, SchemaType: map[string]string{"postgres": "timestamptz"}},
-		{Name: "submitted_at", Type: field.TypeTime, Nullable: true, SchemaType: map[string]string{"postgres": "timestamptz"}},
-		{Name: "started_at", Type: field.TypeTime, Nullable: true, SchemaType: map[string]string{"postgres": "timestamptz"}},
-		{Name: "finished_at", Type: field.TypeTime, Nullable: true, SchemaType: map[string]string{"postgres": "timestamptz"}},
-		{Name: "settled_at", Type: field.TypeTime, Nullable: true, SchemaType: map[string]string{"postgres": "timestamptz"}},
-	}
-	// BatchImageJobsTable holds the schema information for the "batch_image_jobs" table.
-	BatchImageJobsTable = &schema.Table{
-		Name:       "batch_image_jobs",
-		Columns:    BatchImageJobsColumns,
-		PrimaryKey: []*schema.Column{BatchImageJobsColumns[0]},
-		Indexes: []*schema.Index{
-			{
-				Name:    "batchimagejob_batch_id",
-				Unique:  true,
-				Columns: []*schema.Column{BatchImageJobsColumns[1]},
-			},
-			{
-				Name:    "batchimagejob_user_id_created_at",
-				Unique:  false,
-				Columns: []*schema.Column{BatchImageJobsColumns[2], BatchImageJobsColumns[45]},
-			},
-			{
-				Name:    "batchimagejob_billing_user_id_created_at",
-				Unique:  false,
-				Columns: []*schema.Column{BatchImageJobsColumns[3], BatchImageJobsColumns[45]},
-			},
-			{
-				Name:    "batchimagejob_team_id_created_at",
-				Unique:  false,
-				Columns: []*schema.Column{BatchImageJobsColumns[4], BatchImageJobsColumns[45]},
-			},
-			{
-				Name:    "batchimagejob_status",
-				Unique:  false,
-				Columns: []*schema.Column{BatchImageJobsColumns[12]},
-			},
-			{
-				Name:    "batchimagejob_platform_status",
-				Unique:  false,
-				Columns: []*schema.Column{BatchImageJobsColumns[9], BatchImageJobsColumns[12]},
-			},
-			{
-				Name:    "batchimagejob_idempotency_key",
-				Unique:  false,
-				Columns: []*schema.Column{BatchImageJobsColumns[33]},
-				Annotation: &entsql.IndexAnnotation{
-					Where: "idempotency_key IS NOT NULL AND idempotency_key <> ''",
-				},
-			},
-			{
-				Name:    "batchimagejob_manifest_hash",
-				Unique:  true,
-				Columns: []*schema.Column{BatchImageJobsColumns[35]},
-				Annotation: &entsql.IndexAnnotation{
-					Where: "manifest_hash IS NOT NULL AND manifest_hash <> ''",
-				},
-			},
-			{
-				Name:    "batchimagejob_output_expires_at",
-				Unique:  false,
-				Columns: []*schema.Column{BatchImageJobsColumns[38]},
-			},
-			{
-				Name:    "batchimagejob_downloaded_at",
-				Unique:  false,
-				Columns: []*schema.Column{BatchImageJobsColumns[41]},
-			},
-			{
-				Name:    "batchimagejob_user_deleted_at",
-				Unique:  false,
-				Columns: []*schema.Column{BatchImageJobsColumns[42]},
-			},
-		},
-	}
 	// CreativeRunsColumns holds the columns for the "creative_runs" table.
 	CreativeRunsColumns = []*schema.Column{
 		{Name: "id", Type: field.TypeInt64, Increment: true},
@@ -559,9 +357,13 @@ var (
 		{Name: "platform", Type: field.TypeString, Size: 32, Default: ""},
 		{Name: "model", Type: field.TypeString, Size: 128},
 		{Name: "requested_model", Type: field.TypeString, Size: 128, Default: ""},
+		{Name: "pricing_mode", Type: field.TypeString, Size: 16, Default: "image"},
+		{Name: "billing_model", Type: field.TypeString, Size: 128, Default: ""},
+		{Name: "upstream_model", Type: field.TypeString, Size: 128, Default: ""},
+		{Name: "service_tier", Type: field.TypeString, Size: 32, Default: ""},
 		{Name: "operation", Type: field.TypeString, Size: 16},
 		{Name: "requested_output_count", Type: field.TypeInt, Default: 1},
-		{Name: "image_size", Type: field.TypeString, Size: 16, Default: "1K"},
+		{Name: "image_size", Type: field.TypeString, Size: 32, Default: "1K"},
 		{Name: "aspect_ratio", Type: field.TypeString, Size: 16, Default: ""},
 		{Name: "response_mime_type", Type: field.TypeString, Size: 64, Default: "image/png"},
 		{Name: "prompt_hash", Type: field.TypeString, Size: 64},
@@ -577,6 +379,13 @@ var (
 		{Name: "subscription_rate_multiplier", Type: field.TypeFloat64, Default: 1, SchemaType: map[string]string{"postgres": "decimal(20,10)"}},
 		{Name: "balance_rate_multiplier", Type: field.TypeFloat64, Default: 1, SchemaType: map[string]string{"postgres": "decimal(20,10)"}},
 		{Name: "plan_group_rate_multiplier_enabled", Type: field.TypeBool, Default: true},
+		{Name: "input_tokens", Type: field.TypeInt, Default: 0},
+		{Name: "output_tokens", Type: field.TypeInt, Default: 0},
+		{Name: "cache_read_tokens", Type: field.TypeInt, Default: 0},
+		{Name: "image_input_tokens", Type: field.TypeInt, Default: 0},
+		{Name: "image_output_tokens", Type: field.TypeInt, Default: 0},
+		{Name: "image_cache_read_tokens", Type: field.TypeInt, Default: 0},
+		{Name: "actual_base_amount_usd", Type: field.TypeFloat64, Nullable: true, SchemaType: map[string]string{"postgres": "decimal(20,10)"}},
 		{Name: "error_code", Type: field.TypeString, Nullable: true, Size: 128},
 		{Name: "error_message", Type: field.TypeString, Nullable: true, SchemaType: map[string]string{"postgres": "text"}},
 		{Name: "release_target_status", Type: field.TypeString, Size: 20, Default: "failed"},
@@ -617,7 +426,7 @@ var (
 			{
 				Name:    "creativerun_status",
 				Unique:  false,
-				Columns: []*schema.Column{CreativeRunsColumns[22]},
+				Columns: []*schema.Column{CreativeRunsColumns[26]},
 				Annotation: &entsql.IndexAnnotation{
 					Where: "status IN ('queued', 'running')",
 				},
@@ -625,7 +434,7 @@ var (
 			{
 				Name:    "creativerun_user_id_workspace_id_idempotency_key",
 				Unique:  true,
-				Columns: []*schema.Column{CreativeRunsColumns[6], CreativeRunsColumns[7], CreativeRunsColumns[21]},
+				Columns: []*schema.Column{CreativeRunsColumns[6], CreativeRunsColumns[7], CreativeRunsColumns[25]},
 				Annotation: &entsql.IndexAnnotation{
 					Where: "workspace_id IS NOT NULL AND idempotency_key IS NOT NULL AND idempotency_key <> ''",
 				},
@@ -675,6 +484,8 @@ var (
 		{Name: "created_at", Type: field.TypeTime, SchemaType: map[string]string{"postgres": "timestamptz"}},
 		{Name: "updated_at", Type: field.TypeTime, SchemaType: map[string]string{"postgres": "timestamptz"}},
 		{Name: "frame_count", Type: field.TypeInt, Default: 0},
+		{Name: "width", Type: field.TypeInt, Default: 0},
+		{Name: "height", Type: field.TypeInt, Default: 0},
 		{Name: "run_id", Type: field.TypeString, Size: 64},
 		{Name: "output_index", Type: field.TypeInt},
 		{Name: "status", Type: field.TypeString, Size: 20, Default: "pending"},
@@ -694,17 +505,17 @@ var (
 			{
 				Name:    "creativerunoutput_run_id_output_index",
 				Unique:  true,
-				Columns: []*schema.Column{CreativeRunOutputsColumns[4], CreativeRunOutputsColumns[5]},
+				Columns: []*schema.Column{CreativeRunOutputsColumns[6], CreativeRunOutputsColumns[7]},
 			},
 			{
 				Name:    "creativerunoutput_run_id_status",
 				Unique:  false,
-				Columns: []*schema.Column{CreativeRunOutputsColumns[4], CreativeRunOutputsColumns[6]},
+				Columns: []*schema.Column{CreativeRunOutputsColumns[6], CreativeRunOutputsColumns[8]},
 			},
 			{
 				Name:    "creativerunoutput_transient_expires_at",
 				Unique:  false,
-				Columns: []*schema.Column{CreativeRunOutputsColumns[9]},
+				Columns: []*schema.Column{CreativeRunOutputsColumns[11]},
 			},
 		},
 	}
@@ -763,9 +574,9 @@ var (
 		{Name: "advanced_scheduler_overrides", Type: field.TypeJSON, SchemaType: map[string]string{"postgres": "jsonb"}},
 		{Name: "display_brand", Type: field.TypeString, Size: 50, Default: ""},
 		{Name: "allow_image_generation", Type: field.TypeBool, Default: false},
-		{Name: "allow_batch_image_generation", Type: field.TypeBool, Default: false},
 		{Name: "routing_policy", Type: field.TypeJSON, Nullable: true},
 		{Name: "claude_code_only", Type: field.TypeBool, Default: false},
+		{Name: "claude_code_allowed_clients", Type: field.TypeJSON, SchemaType: map[string]string{"postgres": "jsonb"}},
 		{Name: "fallback_group_id", Type: field.TypeInt64, Nullable: true},
 		{Name: "fallback_group_id_on_invalid_request", Type: field.TypeInt64, Nullable: true},
 		{Name: "unavailable_fallback_group_id", Type: field.TypeInt64, Nullable: true},
@@ -2420,9 +2231,6 @@ var (
 		AnnouncementReadsTable,
 		AuthIdentitiesTable,
 		AuthIdentityChannelsTable,
-		BatchImageEventsTable,
-		BatchImageItemsTable,
-		BatchImageJobsTable,
 		CreativeRunsTable,
 		CreativeRunOutboxTable,
 		CreativeRunOutputsTable,
@@ -2489,15 +2297,6 @@ func init() {
 	AuthIdentityChannelsTable.ForeignKeys[0].RefTable = AuthIdentitiesTable
 	AuthIdentityChannelsTable.Annotation = &entsql.Annotation{
 		Table: "auth_identity_channels",
-	}
-	BatchImageEventsTable.Annotation = &entsql.Annotation{
-		Table: "batch_image_events",
-	}
-	BatchImageItemsTable.Annotation = &entsql.Annotation{
-		Table: "batch_image_items",
-	}
-	BatchImageJobsTable.Annotation = &entsql.Annotation{
-		Table: "batch_image_jobs",
 	}
 	CreativeRunsTable.Annotation = &entsql.Annotation{
 		Table: "creative_runs",

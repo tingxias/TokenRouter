@@ -46,12 +46,12 @@ const (
 	FieldDisplayBrand = "display_brand"
 	// FieldAllowImageGeneration holds the string denoting the allow_image_generation field in the database.
 	FieldAllowImageGeneration = "allow_image_generation"
-	// FieldAllowBatchImageGeneration holds the string denoting the allow_batch_image_generation field in the database.
-	FieldAllowBatchImageGeneration = "allow_batch_image_generation"
 	// FieldRoutingPolicy holds the string denoting the routing_policy field in the database.
 	FieldRoutingPolicy = "routing_policy"
 	// FieldClaudeCodeOnly holds the string denoting the claude_code_only field in the database.
 	FieldClaudeCodeOnly = "claude_code_only"
+	// FieldClaudeCodeAllowedClients holds the string denoting the claude_code_allowed_clients field in the database.
+	FieldClaudeCodeAllowedClients = "claude_code_allowed_clients"
 	// FieldFallbackGroupID holds the string denoting the fallback_group_id field in the database.
 	FieldFallbackGroupID = "fallback_group_id"
 	// FieldFallbackGroupIDOnInvalidRequest holds the string denoting the fallback_group_id_on_invalid_request field in the database.
@@ -212,9 +212,9 @@ var Columns = []string{
 	FieldAdvancedSchedulerOverrides,
 	FieldDisplayBrand,
 	FieldAllowImageGeneration,
-	FieldAllowBatchImageGeneration,
 	FieldRoutingPolicy,
 	FieldClaudeCodeOnly,
+	FieldClaudeCodeAllowedClients,
 	FieldFallbackGroupID,
 	FieldFallbackGroupIDOnInvalidRequest,
 	FieldUnavailableFallbackGroupID,
@@ -309,10 +309,10 @@ var (
 	DisplayBrandValidator func(string) error
 	// DefaultAllowImageGeneration holds the default value on creation for the "allow_image_generation" field.
 	DefaultAllowImageGeneration bool
-	// DefaultAllowBatchImageGeneration holds the default value on creation for the "allow_batch_image_generation" field.
-	DefaultAllowBatchImageGeneration bool
 	// DefaultClaudeCodeOnly holds the default value on creation for the "claude_code_only" field.
 	DefaultClaudeCodeOnly bool
+	// DefaultClaudeCodeAllowedClients holds the default value on creation for the "claude_code_allowed_clients" field.
+	DefaultClaudeCodeAllowedClients []protocol.ClaudeCodeClientType
 	// DefaultModelRoutingEnabled holds the default value on creation for the "model_routing_enabled" field.
 	DefaultModelRoutingEnabled bool
 	// DefaultMcpXMLInject holds the default value on creation for the "mcp_xml_inject" field.
@@ -455,11 +455,6 @@ func ByDisplayBrand(opts ...sql.OrderTermOption) OrderOption {
 // ByAllowImageGeneration orders the results by the allow_image_generation field.
 func ByAllowImageGeneration(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldAllowImageGeneration, opts...).ToFunc()
-}
-
-// ByAllowBatchImageGeneration orders the results by the allow_batch_image_generation field.
-func ByAllowBatchImageGeneration(opts ...sql.OrderTermOption) OrderOption {
-	return sql.OrderByField(FieldAllowBatchImageGeneration, opts...).ToFunc()
 }
 
 // ByClaudeCodeOnly orders the results by the claude_code_only field.

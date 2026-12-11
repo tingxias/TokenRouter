@@ -119,7 +119,7 @@ func locate(filename string) location {
 	case within(dir, "internal/gateway/ws/httpapi"), len(parts) > 2 && parts[2] == "httpapi", l.module == "internal/server", l.module == "internal/web":
 		l.role = "http"
 	case len(parts) > 2 && parts[2] == "provider", l.module == "internal/config",
-		within(dir, "internal/gateway/media/provider"), within(dir, "internal/notification/smtp"), within(dir, "internal/site/filesystem"):
+		within(dir, "internal/notification/smtp"), within(dir, "internal/site/filesystem"):
 		l.role = "provider"
 	case l.module == "internal/upstream":
 		l.role = "upstream"
@@ -184,7 +184,7 @@ func allowsGJSON(l location) bool {
 	}
 	switch l.dir {
 	case "internal/infra/telemetry/timing", "internal/infra/httpclient",
-		"internal/moderation", "internal/creative/provider",
+		"internal/moderation",
 		"internal/provider/provider", "internal/provider/httpapi",
 		"internal/routing/httpapi", "internal/server/middleware":
 		return true
@@ -302,7 +302,7 @@ func rulesFor(filename, standardLibrary string) []*dependencyRule {
 			for platform := range platformDependencies {
 				forbidden = append(forbidden, platform+"/...")
 			}
-			forbidden = append(forbidden, "internal/gateway/media/provider/...", "internal/notification/smtp/...", "internal/site/filesystem/...", "internal/testutil/...", "internal/web/...")
+			forbidden = append(forbidden, "internal/notification/smtp/...", "internal/site/filesystem/...", "internal/testutil/...", "internal/web/...")
 			forbidden = append(forbidden, serverImplementations()...)
 			rules = append(rules, denyProject(forbidden))
 		}

@@ -466,6 +466,9 @@ function imagePricingRows(model: MarketplaceModel): PricingRow[] {
   if (supportedSizes.includes('4K')) {
     values.push({ key: '4k', label: '4K', price: pricing.image_price_4k })
   }
+  if (supportedSizes.includes('8K')) {
+    values.push({ key: '8k', label: '8K', price: pricing.image_price_8k })
+  }
 
   return values.flatMap((item) => {
     if (typeof item.price !== 'number' || !Number.isFinite(item.price) || item.price < 0) {

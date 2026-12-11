@@ -20,6 +20,10 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/upstream/anthropic"
 )
 
+// model_qualification_test.go checks Antigravity and per-model rate-limit
+// windows, native upstream protocol options by credential type, and group or
+// provider model eligibility across scheduling policies.
+
 // TestProviderIsSchedulableForModel_AntigravityRateLimits sets and clears a
 // global limit on an active Antigravity target. Both Claude and Gemini model
 // scheduling are rejected during the future window and permitted after
@@ -66,8 +70,8 @@ func TestProtocolNativeMatrixAndSave(t *testing.T) {
 		{capability.PlatformDeepseek, capability.ProviderTypeAPIKey, "", 9},
 		{capability.PlatformKimi, capability.ProviderTypeAPIKey, "", 3},
 		{capability.PlatformZhipu, capability.ProviderTypeAPIKey, "", 2},
-		{capability.PlatformGemini, capability.ProviderTypeAPIKey, "", 2},
-		{capability.PlatformGemini, capability.ProviderTypeServiceAccount, "", 2},
+		{capability.PlatformGemini, capability.ProviderTypeAPIKey, "", 1},
+		{capability.PlatformGemini, capability.ProviderTypeServiceAccount, "", 1},
 		{capability.PlatformGemini, capability.ProviderTypeOAuth, "", 1},
 		{capability.PlatformAntigravity, capability.ProviderTypeOAuth, "", 1},
 		{capability.PlatformAntigravity, capability.ProviderTypeAPIKey, "", 0},
@@ -705,4 +709,54 @@ func TestMixedOutputKeepsTextRequestsOutsideImageCooldown(t *testing.T) {
 	if !policy.Limited(requeststate.WithOpenAIImageGenerationIntent(ctx), "mixed-output") {
 		t.Fatal("explicit image intent bypassed the shared image cooldown")
 	}
+}
+
+// TestModelPolicyAndCompatibleEligibility_ClaudeCodeProviderRestriction checks
+// provider-level Claude Code surface gating across Messages, cross-protocol
+// requests, and internal probe bypass contexts. Restricted providers must
+// reject disallowed surfaces and non-Messages protocols while emitting the
+// explicit claude_code_client_required diagnostic token.
+func TestModelPolicyAndCompatibleEligibility_ClaudeCodeProviderRestriction(t *testing.T) {
+	record := &providercore.Record{
+		ID:          88,
+		Platform:    capability.PlatformAnthropic,
+		Type:        capability.ProviderTypeOAuth,
+		Status:      billing.StatusActive,
+		Schedulable: true,
+		Credentials: map[string]any{
+			"model_whitelist": []string{"claude-sonnet-4-6"},
+		},
+		Extra: map[string]any{
+			providercore.ClaudeCodeOnlyExtraKey:           true,
+			providercore.ClaudeCodeAllowedClientsExtraKey: []string{"cli"},
+		},
+	}
+	policy := ModelPolicy{Record: record}
+	execProv := &ExecutionProvider{Record: *record}
+
+	cliCtx := requeststate.SetClaudeCodeClientType(
+		requeststate.WithClientProtocol(t.Context(), protocolcore.ProtocolAnthropicMessages),
+		protocolcore.ClaudeCodeClientCLI,
+	)
+	require.True(t, policy.AllowsProtocol(cliCtx, "claude-sonnet-4-6"))
+	require.Empty(t, CompatibleEligibilityReason(cliCtx, execProv, "", "claude-sonnet-4-6", false, ""))
+
+	desktopCtx := requeststate.SetClaudeCodeClientType(
+		requeststate.WithClientProtocol(t.Context(), protocolcore.ProtocolAnthropicMessages),
+		protocolcore.ClaudeCodeClientDesktop,
+	)
+	require.False(t, policy.AllowsProtocol(desktopCtx, "claude-sonnet-4-6"))
+	require.Equal(t, "claude_code_client_required", CompatibleEligibilityReason(desktopCtx, execProv, "", "claude-sonnet-4-6", false, ""))
+
+	nonClaudeMessagesCtx := requeststate.WithClientProtocol(t.Context(), protocolcore.ProtocolAnthropicMessages)
+	require.False(t, policy.AllowsProtocol(nonClaudeMessagesCtx, "claude-sonnet-4-6"))
+	require.Equal(t, "claude_code_client_required", CompatibleEligibilityReason(nonClaudeMessagesCtx, execProv, "", "claude-sonnet-4-6", false, ""))
+
+	openAIChatCtx := requeststate.WithClientProtocol(t.Context(), protocolcore.ProtocolOpenAIChatCompletions)
+	require.False(t, policy.AllowsProtocol(openAIChatCtx, "claude-sonnet-4-6"))
+	require.Equal(t, "claude_code_client_required", CompatibleEligibilityReason(openAIChatCtx, execProv, "", "claude-sonnet-4-6", false, ""))
+
+	bypassCtx := requeststate.WithClaudeCodeRestrictionBypass(nonClaudeMessagesCtx, true)
+	require.True(t, policy.AllowsProtocol(bypassCtx, "claude-sonnet-4-6"))
+	require.Empty(t, CompatibleEligibilityReason(bypassCtx, execProv, "", "claude-sonnet-4-6", false, ""))
 }

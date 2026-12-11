@@ -1,7 +1,10 @@
 package app
 
 import (
+	"context"
 	"time"
+
+	"github.com/gin-gonic/gin"
 
 	"github.com/TokenFlux/TokenRouter/internal/apikey"
 	"github.com/TokenFlux/TokenRouter/internal/billing"
@@ -9,8 +12,10 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/gateway/admission"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/completion"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/errorpolicy"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/forward"
 	gatewayhttp "github.com/TokenFlux/TokenRouter/internal/gateway/httpapi"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/httpapi/textattempt"
+	gatewayadapter "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/provider/selection"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/session"
 	"github.com/TokenFlux/TokenRouter/internal/provider"
@@ -18,11 +23,12 @@ import (
 )
 
 // gateway_message_attempts.go binds Messages and Gemini platform callbacks,
-// selection, admission, and completion to the text attempt runtime.
+// cross-protocol Gemini executors, selection, admission, and completion to the
+// text attempt runtime.
 // Messages and Gemini attempts reuse one set of admission, selection, and
-// completion dependencies. Assembly binds each available platform callback and
-// retains the Forward recorder, while textattempt.Runtime owns per-attempt HTTP
-// state and output handling.
+// completion dependencies. Assembly binds native platform callbacks alongside
+// UnifiedTextExecutor, cross-protocol countTokens, and OpenAIRecorder so
+// textattempt.Runtime owns per-attempt HTTP state, failover, and accounting.
 
 // messageAttemptBindings supplies platform callbacks and shared admission to
 // textattempt. shared is required; queue helpers are created when queue and cfg
@@ -45,6 +51,8 @@ func messageAttemptBindings(
 	subscriptions *billing.SubscriptionService, cache session.GatewayCache,
 	prices *billing.PriceResolver,
 	costGuard *admission.ChatCostGuard,
+	unified *gatewayhttp.UnifiedTextExecutor,
+	auxiliary *gatewayhttp.OpenAIAuxiliary,
 ) textattempt.Bindings {
 	var queueHelper *gatewayhttp.UserMsgQueueHelper
 	if queue != nil && cfg != nil {
@@ -78,6 +86,7 @@ func messageAttemptBindings(
 		b.Quota = keys
 	}
 	b.Recorder = recorders.Forward
+	b.OpenAIRecorder = recorders.OpenAI
 	if choices != nil {
 		b.Selection.SelectProvider = choices.SelectProviderWithLoadAwareness
 		b.Selection.TrackSession = choices.TrackSessionAttempt
@@ -103,6 +112,30 @@ func messageAttemptBindings(
 	if s := gemini; s != nil {
 		b.Forward.ForwardGemini = s.Forward
 		b.Forward.ForwardGeminiNative = s.ForwardNative
+		if s.Runtime != nil {
+			b.Forward.GeminiAttributes = s.Runtime.Attributes
+		}
+	}
+	if unified != nil {
+		b.Forward.ForwardGeminiConverted = func(
+			ctx context.Context,
+			c *gin.Context,
+			target *gatewayadapter.ExecutionProvider,
+			body []byte,
+			cacheKey, clientModel, mappedModel string,
+			stream bool,
+		) (*forward.OpenAIResult, error) {
+			return unified.GenerateContent(ctx, c, target, body, cacheKey, clientModel, mappedModel, stream)
+		}
+	}
+	b.Forward.ForwardGeminiCountTokens = func(
+		ctx context.Context,
+		c *gin.Context,
+		target *gatewayadapter.ExecutionProvider,
+		body []byte,
+		clientModel, mappedModel string,
+	) error {
+		return gatewayhttp.ForwardConvertedGeminiCountTokens(ctx, c, target, body, clientModel, mappedModel, messages, auxiliary)
 	}
 	b.Forward.SaveGeminiSession = messageDigestSave(digest)
 
@@ -130,6 +163,8 @@ func provideMessageAttemptRuntime(
 	subscriptions *billing.SubscriptionService, cache session.GatewayCache,
 	prices *billing.PriceResolver,
 	costGuard *admission.ChatCostGuard,
+	unified *gatewayhttp.UnifiedTextExecutor,
+	auxiliary *gatewayhttp.OpenAIAuxiliary,
 ) *textattempt.Runtime {
-	return textattempt.New(messageAttemptBindings(cooldown, digest, messages, antigravity, gemini, funding, keys, recorders, shared, rules, worker, queue, cfg, availability, choices, subscriptions, cache, prices, costGuard))
+	return textattempt.New(messageAttemptBindings(cooldown, digest, messages, antigravity, gemini, funding, keys, recorders, shared, rules, worker, queue, cfg, availability, choices, subscriptions, cache, prices, costGuard, unified, auxiliary))
 }

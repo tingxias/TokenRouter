@@ -48,11 +48,10 @@ func (o seedanceVideoObserver) ObserveVideo(n media.VideoNotice) {
 // completeSeedance retains the creating provider and model identity or bills
 // a successful status response after claiming the task once. Completed video
 // units can settle from duration and resolution when token usage is absent.
-func (p *generationRequestAdapter) completeSeedance(requestCtx context.Context, value *media.GenerationResult) {
-	if value == nil {
+func (p *generationRequestAdapter) completeSeedance(requestCtx context.Context, result *forwardcore.OpenAIResult) {
+	if result == nil {
 		return
 	}
-	result := legacyGenerationResult(value)
 	h, c, apiKey, provider, subject := p.h, p.c, p.apiKey, p.selection.Provider, p.subject
 	tasks := h.bindings.VideoTasks()
 	if p.seedanceOperation == "create" {

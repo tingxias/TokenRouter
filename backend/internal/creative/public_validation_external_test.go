@@ -25,28 +25,52 @@ func TestValidateCreateParams(t *testing.T) {
 		configureOpenAICreativeTestService(svc)
 		params := validCreateParams()
 		params.Model = "gpt-image-2"
-		params.AspectRatio = "16:9"
+		params.ImageSize = "1536x1024"
 		params.Quality = "auto"
 		params.Background = "transparent"
 		validated, err := svc.ValidateCreateParams(context.Background(), 7, &params)
 		require.NoError(t, err)
 		require.Equal(t, 1, validated.OutputCount)
-		require.Equal(t, "16:9", validated.AspectRatio)
+		require.Equal(t, "1536x1024", validated.ImageSize)
+		require.Empty(t, validated.AspectRatio)
 		require.Equal(t, "auto", validated.Quality)
 		require.Equal(t, "transparent", validated.Background)
+
+		// Fake aspect ratios and resolution tiers are rejected on custom_dimensions models.
+		params.AspectRatio = "16:9"
+		_, err = svc.ValidateCreateParams(context.Background(), 7, &params)
+		require.ErrorIs(t, err, creative.ErrCreativeInvalidParams)
 	})
 
-	t.Run("固定 PNG 输出且不接受输出格式参数", func(t *testing.T) {
+	t.Run("OpenAI 支持多格式压缩且拦截透明背景配 JPEG", func(t *testing.T) {
 		svc := newCreativeTestService()
 		configureOpenAICreativeTestService(svc)
 		params := validCreateParams()
 		params.Model = "gpt-image-2"
+		params.ImageSize = "1024x1024"
+		params.OutputFormat = "webp"
+		comp := 85
+		params.OutputCompression = &comp
 		params.Background = "transparent"
 		validated, err := svc.ValidateCreateParams(context.Background(), 7, &params)
 		require.NoError(t, err)
-		require.Equal(t, "1:1", validated.AspectRatio)
+		require.Equal(t, "webp", validated.OutputFormat)
+		require.NotNil(t, validated.OutputCompression)
+		require.Equal(t, 85, *validated.OutputCompression)
 		require.Equal(t, "medium", validated.Quality)
 		require.Equal(t, "transparent", validated.Background)
+
+		// Compression is rejected on lossless PNG.
+		pngParams := params
+		pngParams.OutputFormat = "png"
+		_, err = svc.ValidateCreateParams(context.Background(), 7, &pngParams)
+		require.ErrorIs(t, err, creative.ErrCreativeInvalidParams)
+
+		// Transparent background is incompatible with opaque-only JPEG.
+		jpegParams := params
+		jpegParams.OutputFormat = "jpeg"
+		_, err = svc.ValidateCreateParams(context.Background(), 7, &jpegParams)
+		require.ErrorIs(t, err, creative.ErrCreativeInvalidParams)
 
 		params.OutputCount = 11
 		_, err = svc.ValidateCreateParams(context.Background(), 7, &params)
@@ -81,9 +105,11 @@ func TestValidateCreateParams(t *testing.T) {
 		configureOpenAICreativeTestService(svc)
 		params = validCreateParams()
 		params.Model = "gpt-image-2"
+		params.ImageSize = ""
 		validated, err = svc.ValidateCreateParams(context.Background(), 7, &params)
 		require.NoError(t, err)
-		require.Equal(t, "1:1", validated.AspectRatio)
+		require.Equal(t, "auto", validated.ImageSize)
+		require.Empty(t, validated.AspectRatio)
 		require.Equal(t, "medium", validated.Quality)
 		require.Equal(t, "auto", validated.Background)
 
@@ -229,6 +255,7 @@ func TestValidateCreateParams(t *testing.T) {
 		configureOpenAICreativeTestService(svc)
 		params := validCreateParams()
 		params.Model = "gpt-image-2"
+		params.ImageSize = ""
 		params.Operation = creative.CreativeOperationInpaint
 		params.SourceImages = []creative.CreativeInputImage{{Bytes: makeTestPNG(t, 8, 8), Mime: "image/png"}}
 		_, err := svc.ValidateCreateParams(context.Background(), 7, &params)
@@ -260,6 +287,7 @@ func TestValidateCreateParams(t *testing.T) {
 		configureOpenAICreativeTestService(svc)
 		params := validCreateParams()
 		params.Model = "gpt-image-2"
+		params.ImageSize = ""
 		params.Operation = creative.CreativeOperationInpaint
 		params.SourceImages = []creative.CreativeInputImage{{Bytes: makeTestPNG(t, 8, 8), Mime: "image/png"}}
 		params.Mask = &creative.CreativeInputImage{Bytes: []byte{0xFF, 0xD8, 0xFF, 0x00}, Mime: "image/jpeg"}
@@ -272,6 +300,7 @@ func TestValidateCreateParams(t *testing.T) {
 		configureOpenAICreativeTestService(svc)
 		params := validCreateParams()
 		params.Model = "gpt-image-2"
+		params.ImageSize = ""
 		params.Operation = creative.CreativeOperationInpaint
 		params.SourceImages = []creative.CreativeInputImage{{Bytes: makeTestPNG(t, 8, 8), Mime: "image/png"}}
 		params.Mask = &creative.CreativeInputImage{Bytes: makeTestPNG(t, 16, 16), Mime: "image/png"}
@@ -284,6 +313,7 @@ func TestValidateCreateParams(t *testing.T) {
 		configureOpenAICreativeTestService(svc)
 		params := validCreateParams()
 		params.Model = "gpt-image-2"
+		params.ImageSize = ""
 		params.SourceImages = []creative.CreativeInputImage{{Bytes: makeTestPNG(t, 8, 8), Mime: "image/png"}}
 		params.Mask = &creative.CreativeInputImage{Bytes: makeTestPNG(t, 8, 8), Mime: "image/png"}
 		_, err := svc.ValidateCreateParams(context.Background(), 7, &params)
@@ -309,11 +339,236 @@ func TestValidateCreateParams(t *testing.T) {
 		params.Mask = &creative.CreativeInputImage{Bytes: makeTestPNG(t, 8, 8), Mime: "image/png"}
 		validated, err := svc.ValidateCreateParams(context.Background(), 7, &params)
 		require.NoError(t, err)
-		require.Equal(t, "1K", validated.ImageSize)
+		require.Equal(t, "auto", validated.ImageSize)
 		require.Equal(t, 1, validated.OutputCount)
 		require.NotEmpty(t, validated.Fingerprint)
 		require.NotEmpty(t, validated.PromptHash)
 	})
+}
+
+// TestValidateCreateParamsCustomDimensionsAndNativeControls exercises 16-pixel
+// step/area/ratio validation for custom_dimensions, DALL-E 3 style presets,
+// reference input_fidelity gating, and catalog DefaultReasoningEffort defaults.
+func TestValidateCreateParamsCustomDimensionsAndNativeControls(t *testing.T) {
+	svc := newCreativeTestService()
+	configureOpenAICreativeTestService(svc)
+	providers := testassert.MustType[*creativeFakeProviderRepo](testassert.MustType[creativeProviderReader](svc.ProviderRepo).source)
+	settings := testassert.MustType[*creativeFakeSettingReader](svc.Settings)
+	providers.byGroup[12] = []providercore.Record{
+		{
+			ID:          55,
+			Platform:    capability.PlatformOpenAI,
+			Type:        providercore.ProviderTypeAPIKey,
+			Status:      billing.StatusActive,
+			Schedulable: true,
+			Credentials: map[string]any{
+				"model_whitelist": []string{"gpt-image-2", "gpt-image-2.6-flare", "gpt-image-1", "dall-e-3"},
+			},
+		},
+		{
+			ID:          56,
+			Platform:    capability.PlatformGemini,
+			Type:        providercore.ProviderTypeAPIKey,
+			Status:      billing.StatusActive,
+			Schedulable: true,
+			Credentials: map[string]any{
+				"model_whitelist": []string{"gemini-nano-banana-2.1", "gemini-nano-banana-3"},
+			},
+		},
+	}
+	settings.models = []creative.CreativeModelSetting{
+		{GroupID: 12, Model: "gpt-image-2", Operations: []string{creative.CreativeOperationGenerate, creative.CreativeOperationEdit, creative.CreativeOperationInpaint}},
+		{GroupID: 12, Model: "gpt-image-2.6-flare", Operations: []string{creative.CreativeOperationGenerate, creative.CreativeOperationEdit, creative.CreativeOperationInpaint}},
+		{GroupID: 12, Model: "gpt-image-1", Operations: []string{creative.CreativeOperationGenerate, creative.CreativeOperationEdit}},
+		{GroupID: 12, Model: "dall-e-3", Operations: []string{creative.CreativeOperationGenerate, creative.CreativeOperationEdit}},
+		{GroupID: 12, Model: "gemini-nano-banana-2.1", Operations: []string{creative.CreativeOperationGenerate}},
+		{GroupID: 12, Model: "gemini-nano-banana-3", Operations: []string{creative.CreativeOperationGenerate}},
+	}
+	svc.ImageUnitPrice = func(context.Context, *creative.GroupView, string, string) (float64, bool) { return 0.04, true }
+
+	// Valid 16-pixel custom dimensions normalize to WIDTHxHEIGHT.
+	w, h := 2560, 1440
+	validated, err := svc.ValidateCreateParams(context.Background(), 7, &creative.CreateCreativeRunParamsPublic{
+		GroupID:   12,
+		Model:     "gpt-image-2",
+		Operation: creative.CreativeOperationGenerate,
+		Prompt:    "panoramic studio skyline",
+		Width:     &w,
+		Height:    &h,
+	})
+	require.NoError(t, err)
+	require.Equal(t, "2560x1440", validated.ImageSize)
+	require.Equal(t, 2560, validated.Width)
+	require.Equal(t, 1440, validated.Height)
+
+	for _, bad := range [][2]int{
+		{1000, 1024}, // non-16-pixel step
+		{256, 256},   // below 480 min edge and 655,360 min pixel area
+		{800, 800},   // 640,000 px below 655,360 min pixel area
+		{3200, 1024}, // exceeds 3:1 aspect ratio
+		{3840, 3840}, // exceeds 8,294,400 max pixel area
+	} {
+		bw, bh := bad[0], bad[1]
+		_, err := svc.ValidateCreateParams(context.Background(), 7, &creative.CreateCreativeRunParamsPublic{
+			GroupID:   12,
+			Model:     "gpt-image-2",
+			Operation: creative.CreativeOperationGenerate,
+			Prompt:    "invalid bounds probe",
+			Width:     &bw,
+			Height:    &bh,
+		})
+		require.ErrorIs(t, err, creative.ErrCreativeInvalidParams, "dimensions %dx%d should fail", bw, bh)
+	}
+
+	// DALL-E 3 exposes pixel presets and vivid/natural style, and rejects edit because input modalities lack image.
+	dalleValidated, err := svc.ValidateCreateParams(context.Background(), 7, &creative.CreateCreativeRunParamsPublic{
+		GroupID:   12,
+		Model:     "dall-e-3",
+		Operation: creative.CreativeOperationGenerate,
+		Prompt:    "oil painting of lighthouse",
+		ImageSize: "1792x1024",
+		Quality:   "hd",
+		Style:     "natural",
+	})
+	require.NoError(t, err)
+	require.Equal(t, "1792x1024", dalleValidated.ImageSize)
+	require.Equal(t, "natural", dalleValidated.Style)
+
+	_, err = svc.ValidateCreateParams(context.Background(), 7, &creative.CreateCreativeRunParamsPublic{
+		GroupID:      12,
+		Model:        "dall-e-3",
+		Operation:    creative.CreativeOperationEdit,
+		Prompt:       "edit lighthouse",
+		ImageSize:    "1024x1024",
+		SourceImages: []creative.CreativeInputImage{{Bytes: makeTestPNG(t, 8, 8), Mime: "image/png"}},
+	})
+	require.ErrorIs(t, err, creative.ErrCreativeOperationUnsupported)
+
+	// gpt-image-1 accepts input_fidelity on edit and rejects it on generate.
+	editValidated, err := svc.ValidateCreateParams(context.Background(), 7, &creative.CreateCreativeRunParamsPublic{
+		GroupID:       12,
+		Model:         "gpt-image-1",
+		Operation:     creative.CreativeOperationEdit,
+		Prompt:        "preserve product logo",
+		ImageSize:     "1536x1024",
+		InputFidelity: "high",
+		SourceImages:  []creative.CreativeInputImage{{Bytes: makeTestPNG(t, 8, 8), Mime: "image/png"}},
+	})
+	require.NoError(t, err)
+	require.Equal(t, "high", editValidated.InputFidelity)
+
+	_, err = svc.ValidateCreateParams(context.Background(), 7, &creative.CreateCreativeRunParamsPublic{
+		GroupID:       12,
+		Model:         "gpt-image-1",
+		Operation:     creative.CreativeOperationGenerate,
+		Prompt:        "no reference image",
+		ImageSize:     "1024x1024",
+		InputFidelity: "high",
+	})
+	require.ErrorIs(t, err, creative.ErrCreativeInvalidParams)
+
+	// gpt-image-2.6-flare accepts complexity choices across operations, changes
+	// fingerprint when explicit, and rejects unknown values or older models.
+	flareDefault, err := svc.ValidateCreateParams(context.Background(), 7, &creative.CreateCreativeRunParamsPublic{
+		GroupID:   12,
+		Model:     "gpt-image-2.6-flare",
+		Operation: creative.CreativeOperationGenerate,
+		Prompt:    "layered sci-fi market",
+		ImageSize: "1024x1024",
+	})
+	require.NoError(t, err)
+	require.Empty(t, flareDefault.Complexity)
+
+	flareLow, err := svc.ValidateCreateParams(context.Background(), 7, &creative.CreateCreativeRunParamsPublic{
+		GroupID:    12,
+		Model:      "gpt-image-2.6-flare",
+		Operation:  creative.CreativeOperationGenerate,
+		Prompt:     "layered sci-fi market",
+		ImageSize:  "1024x1024",
+		Complexity: "LOW",
+	})
+	require.NoError(t, err)
+	require.Equal(t, "low", flareLow.Complexity)
+	require.NotEqual(t, flareDefault.Fingerprint, flareLow.Fingerprint)
+
+	_, err = svc.ValidateCreateParams(context.Background(), 7, &creative.CreateCreativeRunParamsPublic{
+		GroupID:    12,
+		Model:      "gpt-image-2.6-flare",
+		Operation:  creative.CreativeOperationGenerate,
+		Prompt:     "layered sci-fi market",
+		ImageSize:  "1024x1024",
+		Complexity: "ultra",
+	})
+	require.ErrorIs(t, err, creative.ErrCreativeInvalidParams)
+
+	// Animated GIF accepts auto and opaque backgrounds while rejecting transparent output.
+	flareGIFOpaque, err := svc.ValidateCreateParams(context.Background(), 7, &creative.CreateCreativeRunParamsPublic{
+		GroupID:      12,
+		Model:        "gpt-image-2.6-flare",
+		Operation:    creative.CreativeOperationGenerate,
+		Prompt:       "looping cat mascot",
+		ImageSize:    "1024x1024",
+		OutputFormat: "gif",
+		Background:   "opaque",
+	})
+	require.NoError(t, err)
+	require.Equal(t, "gif", flareGIFOpaque.OutputFormat)
+	require.Equal(t, "opaque", flareGIFOpaque.Background)
+
+	_, err = svc.ValidateCreateParams(context.Background(), 7, &creative.CreateCreativeRunParamsPublic{
+		GroupID:      12,
+		Model:        "gpt-image-2.6-flare",
+		Operation:    creative.CreativeOperationGenerate,
+		Prompt:       "looping cat mascot",
+		ImageSize:    "1024x1024",
+		OutputFormat: "gif",
+		Background:   "transparent",
+	})
+	require.ErrorIs(t, err, creative.ErrCreativeInvalidParams)
+
+	_, err = svc.ValidateCreateParams(context.Background(), 7, &creative.CreateCreativeRunParamsPublic{
+		GroupID:    12,
+		Model:      "gpt-image-2",
+		Operation:  creative.CreativeOperationGenerate,
+		Prompt:     "older model rejects complexity",
+		ImageSize:  "1024x1024",
+		Complexity: "low",
+	})
+	require.ErrorIs(t, err, creative.ErrCreativeInvalidParams)
+
+	// gemini-nano-banana-2.1 defaults thinking_level to catalog DefaultReasoningEffort ("medium")
+	// and rejects 8K or background controls reserved for Nano Banana 3.
+	bananaValidated, err := svc.ValidateCreateParams(context.Background(), 7, &creative.CreateCreativeRunParamsPublic{
+		GroupID:   12,
+		Model:     "gemini-nano-banana-2.1",
+		Operation: creative.CreativeOperationGenerate,
+		Prompt:    "botanical watercolor",
+		ImageSize: "1K",
+	})
+	require.NoError(t, err)
+	require.Equal(t, "medium", bananaValidated.ThinkingLevel)
+
+	_, err = svc.ValidateCreateParams(context.Background(), 7, &creative.CreateCreativeRunParamsPublic{
+		GroupID:   12,
+		Model:     "gemini-nano-banana-2.1",
+		Operation: creative.CreativeOperationGenerate,
+		Prompt:    "botanical watercolor",
+		ImageSize: "8K",
+	})
+	require.ErrorIs(t, err, creative.ErrCreativeInvalidParams)
+
+	banana3Validated, err := svc.ValidateCreateParams(context.Background(), 7, &creative.CreateCreativeRunParamsPublic{
+		GroupID:    12,
+		Model:      "gemini-nano-banana-3",
+		Operation:  creative.CreativeOperationGenerate,
+		Prompt:     "botanical watercolor",
+		ImageSize:  "8K",
+		Background: "transparent",
+	})
+	require.NoError(t, err)
+	require.Equal(t, "8K", banana3Validated.ImageSize)
+	require.Equal(t, "transparent", banana3Validated.Background)
+	require.Equal(t, "medium", banana3Validated.ThinkingLevel)
 }
 
 // TestCreativeModelSettingsFilterAndCreateValidation permits editing alone for

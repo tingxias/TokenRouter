@@ -94,6 +94,7 @@
           :studio="studio"
           :guide="canvasRef?.guideKey ?? null"
           @generate="onGenerate"
+          @inspect-run="onInspectRun"
         />
       </div>
 
@@ -119,7 +120,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watchEffect } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { onClickOutside } from '@vueuse/core'
 import MotionTransition from '@/components/common/MotionTransition.vue'
@@ -216,6 +217,14 @@ const showEmptyGuide = computed(
   () => Boolean(canvasRef.value?.sceneReady) && canvasRef.value?.imageCount === 0,
 )
 
+/**
+ * Sync canvas reference selection into studio.referenceCountHint so token-billed
+ * live cost previews react immediately when images are selected or deselected.
+ */
+watchEffect(() => {
+  studio.referenceCountHint.value = canvasRef.value?.selectedReferenceCount ?? 0
+})
+
 onClickOutside(settingsRef, () => {
   settingsOpen.value = false
 })
@@ -226,6 +235,15 @@ onClickOutside(settingsRef, () => {
  */
 function useExamplePrompt(key: (typeof EXAMPLE_PROMPT_KEYS)[number]): void {
   composerRef.value?.fillPrompt(t(`creative.empty.examples.${key}.prompt`))
+}
+
+/**
+ * onInspectRun opens the history sidebar directly to the requested failed or
+ * expired run from the composer status banner.
+ */
+function onInspectRun(runId: string): void {
+  historyOpen.value = true
+  historyRef.value?.openRun(runId)
 }
 
 /**

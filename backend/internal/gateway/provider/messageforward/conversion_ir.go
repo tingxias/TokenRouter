@@ -34,12 +34,12 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/upstream/bedrock"
 )
 
-// conversion_ir.go executes IR-based OpenAI Responses and Chat Completions
-// conversion across Anthropic (OAuth, Setup Token, API Key), Google Vertex
-// service accounts, and AWS Bedrock. All five provider variants share
-// forward.AsConverted and the merged openaiforward response readers so request
-// preparation, signature recovery, and leading-frame failover staging behave
-// identically across transports.
+// conversion_ir.go executes IR-based OpenAI Responses, Chat Completions, and
+// Gemini GenerateContent conversion across Anthropic (OAuth, Setup Token, API
+// Key), Google Vertex service accounts, and AWS Bedrock. All five provider
+// variants share forward.AsConverted and the merged openaiforward response
+// readers so request preparation, signature recovery, and leading-frame
+// failover staging behave identically across transports.
 //
 // Bedrock conversion resolves regional inference IDs via BedrockRoute, applies
 // model attributes and group prompt-cache policy before
@@ -167,10 +167,13 @@ func (*convertedAttempt) NormalizeResponses(body []byte) ([]byte, bool, error) {
 }
 
 // ResolveModel resolves Bedrock regional inference routes or standard Anthropic
-// and Vertex wire model IDs for model. Bedrock routing errors return directly
+// and Vertex wire model IDs for model while retaining any pre-populated logical
+// client model on a.originalModel. Bedrock routing errors return directly
 // without contacting upstream or marking credentials invalid.
 func (a *convertedAttempt) ResolveModel(ctx context.Context, model string) (string, error) {
-	a.originalModel = model
+	if a.originalModel == "" {
+		a.originalModel = model
+	}
 	if a.provider != nil && a.provider.View().IsBedrock() {
 		route, err := gatewayprovider.ExecutionModelPolicy(a.provider).WithContext(ctx).BedrockRoute(model)
 		if err != nil {

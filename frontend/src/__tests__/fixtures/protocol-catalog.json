@@ -62,7 +62,19 @@
       "name": "Gemini GenerateContent",
       "endpoint": "POST /v1beta/models/{model}:generateContent / :streamGenerateContent",
       "upstream_only": false,
-      "platforms": ["gemini", "antigravity", "opencode"]
+      "platforms": [
+        "anthropic",
+        "openai",
+        "gemini",
+        "antigravity",
+        "grok",
+        "qoder",
+        "kimi",
+        "zhipu",
+        "deepseek",
+        "minimax",
+        "opencode"
+      ]
     },
     {
       "id": "systemone",
@@ -91,13 +103,6 @@
       "endpoint": "POST /v1/images/edits",
       "upstream_only": false,
       "platforms": ["openai", "grok"]
-    },
-    {
-      "id": "image_batches",
-      "name": "Image Batches",
-      "endpoint": "POST /v1/images/batches",
-      "upstream_only": false,
-      "platforms": ["gemini"]
     },
     {
       "id": "grok_videos_generations",
@@ -238,20 +243,6 @@
       "endpoint": "agent_chat_generation (SSE)",
       "upstream_only": true,
       "platforms": ["qoder"]
-    },
-    {
-      "id": "gemini_batch_generate_content",
-      "name": "Gemini Batch GenerateContent",
-      "endpoint": "POST /v1beta/models/{model}:batchGenerateContent",
-      "upstream_only": true,
-      "platforms": ["gemini"]
-    },
-    {
-      "id": "vertex_batch_prediction",
-      "name": "Vertex Batch Prediction",
-      "endpoint": "POST /v1/projects/{project}/locations/{location}/batchPredictionJobs",
-      "upstream_only": true,
-      "platforms": ["gemini"]
     }
   ],
   "providers": [
@@ -388,7 +379,7 @@
       "platform": "gemini",
       "type": "apikey",
       "auth_mode": "",
-      "protocols": ["gemini_generate_content", "gemini_batch_generate_content"]
+      "protocols": ["gemini_generate_content"]
     },
     {
       "platform": "gemini",
@@ -406,7 +397,7 @@
       "platform": "gemini",
       "type": "service_account",
       "auth_mode": "",
-      "protocols": ["gemini_generate_content", "vertex_batch_prediction"]
+      "protocols": ["gemini_generate_content"]
     },
     {
       "platform": "gemini",
@@ -816,7 +807,6 @@
         "openai_embeddings",
         "openai_images_generations",
         "openai_images_edits",
-        "image_batches",
         "grok_videos_generations",
         "grok_videos_edits",
         "grok_videos_extensions",
@@ -850,7 +840,12 @@
         "deepseek_ocr": [],
         "deepseek_search": [],
         "deepseek_tts": [],
-        "gemini_generate_content": [],
+        "gemini_generate_content": [
+          "openai_responses",
+          "openai_chat_completions",
+          "anthropic_messages",
+          "qoder_chat"
+        ],
         "grok_custom_voices": [],
         "grok_stt": [],
         "grok_tts": [],
@@ -860,7 +855,6 @@
         "grok_voice_realtime": [],
         "grok_web_search": ["openai_responses"],
         "grok_x_search": ["openai_responses"],
-        "image_batches": [],
         "openai_alpha_search": ["openai_responses"],
         "openai_chat_completions": [
           "openai_responses",
@@ -924,11 +918,6 @@
     {
       "operation": "video status/content",
       "protocol": "grok_videos_generations",
-      "authorization": "resource"
-    },
-    {
-      "operation": "batch status/download/cancel/delete",
-      "protocol": "image_batches",
       "authorization": "resource"
     },
     {

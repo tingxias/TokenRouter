@@ -36,7 +36,6 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/app/lifecycle"
 	routeaudit "github.com/TokenFlux/TokenRouter/internal/audit/httpapi"
 	routebackup "github.com/TokenFlux/TokenRouter/internal/backup/httpapi"
-	batchhttp "github.com/TokenFlux/TokenRouter/internal/batchimage/httpapi"
 	"github.com/TokenFlux/TokenRouter/internal/billing"
 	routebilling "github.com/TokenFlux/TokenRouter/internal/billing/httpapi"
 	"github.com/TokenFlux/TokenRouter/internal/billing/pricing"
@@ -709,8 +708,6 @@ type routeTestHandlers struct {
 	// is constructed from the shared media runtime when OpenAIEnabled is
 	// true.
 	AuxiliaryHTTP *gatewayhttp.AuxiliaryHandler
-	// Batch image gateway receiver.
-	BatchImage *batchhttp.BatchImageHandler
 	// CountTokensHTTP overrides token counting; when it is nil and
 	// TextEnabled is true, registration reads body limits from nonnil cfg
 	// and constructs the unavailable-funding fixture.
@@ -3202,7 +3199,7 @@ func newOpenAIExecutionAndSelectionFixture(
 	pricingConfigService *routing.PricingConfigService,
 
 	settingService *gatewayprovider.RuntimeReaders,
-	prompts *promptpolicy.Service, headerFilter *egress.CompiledHeaderFilter, stateStore session.OpenAIWSStateStore, modelTransient *providercore.ModelTransientState, proxyCircuit *egress.ProxyStreamCircuit,
+	prompts *promptpolicy.Service, headerFilter *egress.CompiledHeaderFilter, stateStore *session.OpenAIWSStateStore, modelTransient *providercore.ModelTransientState, proxyCircuit *egress.ProxyStreamCircuit,
 	tlsFPRouterServices ...*egress.TLSFingerprintRouterService,
 ) (*gatewayExecutionFixture, *selection.Compatible, *gatewayhttp.RequestCredentialExecutor) {
 	if modelTransient ==
@@ -3972,9 +3969,8 @@ func legacyRouteMiddleware(auth keyhttp.APIKeyAuthMiddleware, keys *apikey.APIKe
 // use application providers with minimal dependencies for rejection and route
 // tests. Text routes share one request activity and message runtime, and OpenAI
 // text and media share their attempt bindings. The function passes method
-// bindings and authentication middleware to the production route registrar,
-// including batch-image routes; successful forwarding still requires usable
-// execution dependencies.
+// bindings and authentication middleware to the production route registrar;
+// successful forwarding still requires usable execution dependencies.
 func RegisterGatewayRoutes(
 	r *gin.Engine,
 	h *routeTestHandlers,
@@ -4054,7 +4050,7 @@ func RegisterGatewayRoutes(
 	if h.PublicUsage != nil {
 		publicUsage = h.PublicUsage.Usage
 	}
-	gatewayhttp.RegisterGatewayRoutes(r, gatewayhttp.RouteEndpoints{CountTokens: countTokensHTTP, GeminiNative: geminiNativeHTTP, OpenAIText: openAITextHTTP, OpenAITokens: openAITokensHTTP, ResponsesWS: responsesWSHTTP.ResponsesWebSocket, Models: modelsHTTP, Messages: messagesHTTP, Media: mediaHTTP, Auxiliary: auxiliaryHTTP, Live: liveHTTP, Search: searchHTTP, PublicUsage: publicUsage}, legacyRouteMiddleware(apiKeyAuth, apiKeyService, subscriptionService, opsService, settingService, cfg), func(group *gin.RouterGroup) { batchhttp.RegisterGatewayRoutes(group, h.BatchImage) })
+	gatewayhttp.RegisterGatewayRoutes(r, gatewayhttp.RouteEndpoints{CountTokens: countTokensHTTP, GeminiNative: geminiNativeHTTP, OpenAIText: openAITextHTTP, OpenAITokens: openAITokensHTTP, ResponsesWS: responsesWSHTTP.ResponsesWebSocket, Models: modelsHTTP, Messages: messagesHTTP, Media: mediaHTTP, Auxiliary: auxiliaryHTTP, Live: liveHTTP, Search: searchHTTP, PublicUsage: publicUsage}, legacyRouteMiddleware(apiKeyAuth, apiKeyService, subscriptionService, opsService, settingService, cfg))
 }
 
 // CheckKey returns billing-service unavailability for every token-count fixture
@@ -5802,7 +5798,7 @@ func newProtocolLabRouter(tb testing.TB, opts labOptions) *protocolLabRouter {
 	msgRuntime := provideMessageAttemptRuntime(
 		retryCooldown, digest, messagesExec, antigravityExec, geminiExec,
 		funding, keys, recorders, msgBindings, errorRules, nil, nil, cfg,
-		availability, genericChoices, nil, cache, prices, nil,
+		availability, genericChoices, nil, cache, prices, nil, unified, source.Auxiliary,
 	)
 	messagesHTTP := provideMessagesHTTP(msgBindings, msgRuntime, activity)
 	geminiNativeHTTP := provideGeminiNativeHTTP(msgBindings, digest, msgRuntime, activity, genericChoices)
@@ -5924,7 +5920,7 @@ func newProtocolLabRouter(tb testing.TB, opts labOptions) *protocolLabRouter {
 		Live:         liveHTTP,
 		Search:       searchHTTP,
 		PublicUsage:  publicUsage,
-	}, middleware, func(*gin.RouterGroup) {})
+	}, middleware)
 
 	lab.Engine = router
 	return lab

@@ -633,3 +633,192 @@ func inspectEphemeralTextBlock(rawBlock jsontext.Value) (string, bool) {
 	}
 	return trimmedText, true
 }
+
+// DeriveGeminiCompatPromptCacheKeyBytes derives a stable opening-prefix cache
+// key from a raw Gemini GenerateContent JSON request body without mutating
+// body. The seed combines mappedModel, optional toolConfig and tools, optional
+// systemInstruction, and the first user turn in contents so multi-turn Gemini
+// conversations reuse one cache key across appended turns.
+func DeriveGeminiCompatPromptCacheKeyBytes(body []byte, mappedModel string) string {
+	if len(body) == 0 {
+		return ""
+	}
+	dec := jsontext.NewDecoder(bytes.NewReader(body), jsontext.AllowInvalidUTF8(true))
+	tok, err := dec.ReadToken()
+	if err != nil || tok.Kind() != '{' {
+		return ""
+	}
+
+	var (
+		sysRaw        jsontext.Value
+		toolsRaw      jsontext.Value
+		toolConfigRaw jsontext.Value
+		contentsRaw   jsontext.Value
+	)
+	for dec.PeekKind() != '}' {
+		keyTok, err := dec.ReadToken()
+		if err != nil {
+			return ""
+		}
+		key := keyTok.String()
+		val, err := dec.ReadValue()
+		if err != nil {
+			return ""
+		}
+		switch key {
+		case "systemInstruction", "system_instruction":
+			if len(sysRaw) == 0 && geminiSystemInstructionHasContent(val) {
+				sysRaw = bytes.Clone(val)
+			}
+		case "tools":
+			toolsRaw = bytes.Clone(val)
+		case "toolConfig", "tool_config":
+			if len(toolConfigRaw) == 0 && !bytes.Equal(bytes.TrimSpace(val), []byte("null")) {
+				toolConfigRaw = bytes.Clone(val)
+			}
+		case "contents":
+			contentsRaw = bytes.Clone(val)
+		}
+	}
+
+	var firstUserParts jsontext.Value
+	if len(contentsRaw) > 0 {
+		cDec := jsontext.NewDecoder(bytes.NewReader(contentsRaw), jsontext.AllowInvalidUTF8(true))
+		if arrTok, err := cDec.ReadToken(); err == nil && arrTok.Kind() == '[' {
+			for cDec.PeekKind() != ']' {
+				turnVal, err := cDec.ReadValue()
+				if err != nil {
+					break
+				}
+				role, partsVal := extractGeminiTurnRoleAndParts(turnVal)
+				trimmedRole := strings.TrimSpace(role)
+				if (trimmedRole == "" || trimmedRole == "user") && geminiPartsArrayHasContent(partsVal) {
+					firstUserParts = partsVal
+					break
+				}
+			}
+		}
+	}
+
+	hasAnchor := len(sysRaw) > 0 || compatRawArrayNonEmpty(toolsRaw) || len(firstUserParts) > 0
+	if !hasAnchor {
+		return ""
+	}
+
+	seedParts := []string{"model=" + strings.TrimSpace(mappedModel)}
+	if len(toolConfigRaw) > 0 {
+		seedParts = append(seedParts, "tool_config="+canonicalCompatSeedValue(toolConfigRaw))
+	}
+	if compatRawArrayNonEmpty(toolsRaw) {
+		seedParts = append(seedParts, "tools="+canonicalCompatSeedValue(toolsRaw))
+	}
+	if len(sysRaw) > 0 {
+		seedParts = append(seedParts, "system="+canonicalCompatSeedValue(sysRaw))
+	}
+	if len(firstUserParts) > 0 {
+		seedParts = append(seedParts, "first_user="+canonicalCompatSeedValue(firstUserParts))
+	}
+	return compatPromptCacheKeyPrefix + upstream.HashSensitiveValueForLog(strings.Join(seedParts, "|"))
+}
+
+// geminiSystemInstructionHasContent reports whether raw holds a non-empty
+// Gemini systemInstruction string or Content object with at least one non-empty part.
+func geminiSystemInstructionHasContent(raw jsontext.Value) bool {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return false
+	}
+	if trimmed[0] == '"' {
+		var s string
+		return jsonv2.Unmarshal(trimmed, &s, jsontext.AllowInvalidUTF8(true)) == nil && strings.TrimSpace(s) != ""
+	}
+	_, parts := extractGeminiTurnRoleAndParts(trimmed)
+	return geminiPartsArrayHasContent(parts)
+}
+
+// geminiPartsArrayHasContent reports whether partsRaw is a JSON array
+// containing at least one part object with non-empty text or non-text media/tool data.
+func geminiPartsArrayHasContent(partsRaw jsontext.Value) bool {
+	if len(partsRaw) == 0 {
+		return false
+	}
+	dec := jsontext.NewDecoder(bytes.NewReader(partsRaw), jsontext.AllowInvalidUTF8(true))
+	tok, err := dec.ReadToken()
+	if err != nil || tok.Kind() != '[' {
+		return false
+	}
+	for dec.PeekKind() != ']' {
+		partVal, err := dec.ReadValue()
+		if err != nil {
+			return false
+		}
+		if geminiSinglePartHasContent(partVal) {
+			return true
+		}
+	}
+	return false
+}
+
+// geminiSinglePartHasContent reports whether rawPart is a JSON object carrying
+// either a non-empty text string or at least one non-null media/tool member.
+func geminiSinglePartHasContent(rawPart jsontext.Value) bool {
+	dec := jsontext.NewDecoder(bytes.NewReader(rawPart), jsontext.AllowInvalidUTF8(true))
+	tok, err := dec.ReadToken()
+	if err != nil || tok.Kind() != '{' {
+		return false
+	}
+	for dec.PeekKind() != '}' {
+		kTok, err := dec.ReadToken()
+		if err != nil {
+			return false
+		}
+		k := kTok.String()
+		val, err := dec.ReadValue()
+		if err != nil {
+			return false
+		}
+		trimmed := bytes.TrimSpace(val)
+		if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+			continue
+		}
+		if k == "text" {
+			var txt string
+			if jsonv2.Unmarshal(trimmed, &txt, jsontext.AllowInvalidUTF8(true)) == nil && txt != "" {
+				return true
+			}
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+// extractGeminiTurnRoleAndParts extracts the optional role string and parts
+// array bytes from a single Gemini Content JSON object inside contents.
+func extractGeminiTurnRoleAndParts(rawTurn jsontext.Value) (string, jsontext.Value) {
+	dec := jsontext.NewDecoder(bytes.NewReader(rawTurn), jsontext.AllowInvalidUTF8(true))
+	tok, err := dec.ReadToken()
+	if err != nil || tok.Kind() != '{' {
+		return "", nil
+	}
+	var role string
+	var parts jsontext.Value
+	for dec.PeekKind() != '}' {
+		kTok, err := dec.ReadToken()
+		if err != nil {
+			return "", nil
+		}
+		k := kTok.String()
+		val, err := dec.ReadValue()
+		if err != nil {
+			return "", nil
+		}
+		switch k {
+		case "role":
+			_ = jsonv2.Unmarshal(val, &role, jsontext.AllowInvalidUTF8(true))
+		case "parts":
+			parts = bytes.Clone(val)
+		}
+	}
+	return role, parts
+}

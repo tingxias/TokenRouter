@@ -6,8 +6,8 @@ import "github.com/TokenFlux/TokenRouter/internal/routing"
 // windows through the combined snapshot.
 // Routing settings determine fallback model choices and the marketplace
 // observation window shown in administrator settings. Their value struct copies
-// these scalar fields between the combined Snapshot and the routing normalizer,
-// so the saved batch and later readback use the owning module's selected values.
+// these scalar fields between the combined Snapshot, administrator reads, and
+// the routing normalizer so saved batches and readbacks share one field mapping.
 
 // RoutingAdminSettings returns fallback choices and marketplace window controls
 // for routing preparation.
@@ -23,21 +23,9 @@ func (s *Snapshot) RoutingAdminSettings() routing.AdminSettings {
 	}
 }
 
-// ApplyRoutingAdminSettings assigns normalized fallback models and marketplace
-// intervals to the Snapshot.
+// ApplyRoutingAdminSettings assigns read or normalized fallback models and
+// marketplace observation intervals to the Snapshot.
 func (s *Snapshot) ApplyRoutingAdminSettings(value routing.AdminSettings) {
-	s.EnableModelFallback = value.EnableModelFallback
-	s.FallbackModelAnthropic = value.FallbackModelAnthropic
-	s.FallbackModelAntigravity = value.FallbackModelAntigravity
-	s.FallbackModelGemini = value.FallbackModelGemini
-	s.FallbackModelOpenAI = value.FallbackModelOpenAI
-	s.MarketplaceAvailabilityBucketMinutes = value.MarketplaceAvailabilityBucketMinutes
-	s.MarketplaceAvailabilityWindowDays = value.MarketplaceAvailabilityWindowDays
-}
-
-// ApplyRoutingAdminReadSettings assigns the routing reader's fallback models and
-// marketplace observation settings.
-func (s *Snapshot) ApplyRoutingAdminReadSettings(value *routing.AdminReadSettings) {
 	s.EnableModelFallback = value.EnableModelFallback
 	s.FallbackModelAnthropic = value.FallbackModelAnthropic
 	s.FallbackModelAntigravity = value.FallbackModelAntigravity

@@ -112,9 +112,9 @@ describe('buildModelIndex', () => {
     })
   })
 
-  // Unsupported 4K values must not lower the searchable image quote below its
-  // displayed 1K or 2K prices.
-  it('summarizes image prices using only supported resolutions', () => {
+  // Unsupported 4K and 8K prices must not lower the searchable image quote below
+  // the displayed 1K or 2K prices.
+  it('ignores image prices for unsupported resolutions', () => {
     const image: MarketplaceModel = {
       id: 'img',
       display_name: 'Image',
@@ -124,6 +124,7 @@ describe('buildModelIndex', () => {
         image_price_1k: 0.5,
         image_price_2k: 0.25,
         image_price_4k: 0.01,
+        image_price_8k: 0.005,
       },
     }
 
@@ -132,6 +133,29 @@ describe('buildModelIndex', () => {
     expect(index[0].price).toEqual({
       kind: 'image',
       amount: 0.25,
+      varies: false,
+    })
+  })
+
+  it('includes declared 8K pricing in the searchable quote', () => {
+    const image: MarketplaceModel = {
+      id: 'img',
+      display_name: 'Image',
+      pricing: {
+        pricing_mode: 'image',
+        price_status: 'priced',
+        image_price_1k: 0.5,
+        image_price_2k: 0.25,
+        image_price_8k: 0.005,
+      },
+      attributes: { media: { image_sizes: ['8K'] } },
+    }
+
+    const index = buildModelIndex([group(1, [image])])
+
+    expect(index[0].price).toEqual({
+      kind: 'image',
+      amount: 0.005,
       varies: false,
     })
   })

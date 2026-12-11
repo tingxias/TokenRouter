@@ -9,8 +9,9 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/settings"
 )
 
-// settings_participant.go prepares partial creative administrator settings
-// updates while retaining request-field presence.
+// settings_participant.go reads stored creative settings for administrator
+// responses and prepares partial creative updates while retaining request-field
+// presence.
 // Creative administrator requests can update one field while keeping the
 // other stored settings. Encoding a partial Fields map into AdminSettings gives
 // omitted fields their Go zero values, and preparation expands that typed
@@ -34,14 +35,12 @@ const (
 	SettingKeyCreativeModelSettings = "creative_model_settings"
 )
 
-// AdminSettings contains the enable flag, worker count, and model allowlist.
+// AdminSettings contains the creative enable flag, worker count, and model
+// allowlist for administration reads and updates.
 type AdminSettings struct {
-	// requested feature enable switch
-	CreativeEnabled bool `json:"creative_enabled"`
-	// requested task worker count
-	CreativeWorkerCount int `json:"creative_worker_count"`
-	// requested model allowlist entries
-	CreativeModelSettings []CreativeModelSetting `json:"creative_model_settings"`
+	CreativeEnabled       bool                   `json:"creative_enabled"`        // creative feature enable switch
+	CreativeWorkerCount   int                    `json:"creative_worker_count"`   // active or configured task worker count
+	CreativeModelSettings []CreativeModelSetting `json:"creative_model_settings"` // configured model allowlist entries
 }
 
 // PrepareAdminSettings returns normalized creative values and strings ready
@@ -105,4 +104,15 @@ func SettingsParticipant() settings.Participant {
 		}
 		return settings.PreparedChange{Values: values}, nil
 	}}
+}
+
+// ReadAdminSettings parses creative values for the administration response.
+// Only the exact string false disables the feature; model parsing fails closed
+// and invalid worker counts use DefaultCreativeWorkerCount.
+func ReadAdminSettings(values map[string]string) *AdminSettings {
+	result := &AdminSettings{}
+	result.CreativeModelSettings = ParseCreativeModelSettings(values[SettingKeyCreativeModelSettings])
+	result.CreativeWorkerCount = ParseCreativeWorkerCount(values[SettingKeyCreativeWorkerCount])
+	result.CreativeEnabled = values[SettingKeyCreativeEnabled] != "false"
+	return result
 }

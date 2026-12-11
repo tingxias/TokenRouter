@@ -223,20 +223,6 @@ func (_u *GroupUpdate) SetNillableAllowImageGeneration(v *bool) *GroupUpdate {
 	return _u
 }
 
-// SetAllowBatchImageGeneration sets the "allow_batch_image_generation" field.
-func (_u *GroupUpdate) SetAllowBatchImageGeneration(v bool) *GroupUpdate {
-	_u.mutation.SetAllowBatchImageGeneration(v)
-	return _u
-}
-
-// SetNillableAllowBatchImageGeneration sets the "allow_batch_image_generation" field if the given value is not nil.
-func (_u *GroupUpdate) SetNillableAllowBatchImageGeneration(v *bool) *GroupUpdate {
-	if v != nil {
-		_u.SetAllowBatchImageGeneration(*v)
-	}
-	return _u
-}
-
 // SetRoutingPolicy sets the "routing_policy" field.
 func (_u *GroupUpdate) SetRoutingPolicy(v jsontext.Value) *GroupUpdate {
 	_u.mutation.SetRoutingPolicy(v)
@@ -266,6 +252,18 @@ func (_u *GroupUpdate) SetNillableClaudeCodeOnly(v *bool) *GroupUpdate {
 	if v != nil {
 		_u.SetClaudeCodeOnly(*v)
 	}
+	return _u
+}
+
+// SetClaudeCodeAllowedClients sets the "claude_code_allowed_clients" field.
+func (_u *GroupUpdate) SetClaudeCodeAllowedClients(v []protocol.ClaudeCodeClientType) *GroupUpdate {
+	_u.mutation.SetClaudeCodeAllowedClients(v)
+	return _u
+}
+
+// AppendClaudeCodeAllowedClients appends value to the "claude_code_allowed_clients" field.
+func (_u *GroupUpdate) AppendClaudeCodeAllowedClients(v []protocol.ClaudeCodeClientType) *GroupUpdate {
+	_u.mutation.AppendClaudeCodeAllowedClients(v)
 	return _u
 }
 
@@ -1148,9 +1146,6 @@ func (_u *GroupUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 	if value, ok := _u.mutation.AllowImageGeneration(); ok {
 		_spec.SetField(group.FieldAllowImageGeneration, field.TypeBool, value)
 	}
-	if value, ok := _u.mutation.AllowBatchImageGeneration(); ok {
-		_spec.SetField(group.FieldAllowBatchImageGeneration, field.TypeBool, value)
-	}
 	if value, ok := _u.mutation.RoutingPolicy(); ok {
 		_spec.SetField(group.FieldRoutingPolicy, field.TypeJSON, value)
 	}
@@ -1164,6 +1159,14 @@ func (_u *GroupUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 	}
 	if value, ok := _u.mutation.ClaudeCodeOnly(); ok {
 		_spec.SetField(group.FieldClaudeCodeOnly, field.TypeBool, value)
+	}
+	if value, ok := _u.mutation.ClaudeCodeAllowedClients(); ok {
+		_spec.SetField(group.FieldClaudeCodeAllowedClients, field.TypeJSON, value)
+	}
+	if value, ok := _u.mutation.AppendedClaudeCodeAllowedClients(); ok {
+		_spec.AddModifier(func(u *sql.UpdateBuilder) {
+			sqljson.Append(u, group.FieldClaudeCodeAllowedClients, value)
+		})
 	}
 	if value, ok := _u.mutation.FallbackGroupID(); ok {
 		_spec.SetField(group.FieldFallbackGroupID, field.TypeInt64, value)
@@ -1819,20 +1822,6 @@ func (_u *GroupUpdateOne) SetNillableAllowImageGeneration(v *bool) *GroupUpdateO
 	return _u
 }
 
-// SetAllowBatchImageGeneration sets the "allow_batch_image_generation" field.
-func (_u *GroupUpdateOne) SetAllowBatchImageGeneration(v bool) *GroupUpdateOne {
-	_u.mutation.SetAllowBatchImageGeneration(v)
-	return _u
-}
-
-// SetNillableAllowBatchImageGeneration sets the "allow_batch_image_generation" field if the given value is not nil.
-func (_u *GroupUpdateOne) SetNillableAllowBatchImageGeneration(v *bool) *GroupUpdateOne {
-	if v != nil {
-		_u.SetAllowBatchImageGeneration(*v)
-	}
-	return _u
-}
-
 // SetRoutingPolicy sets the "routing_policy" field.
 func (_u *GroupUpdateOne) SetRoutingPolicy(v jsontext.Value) *GroupUpdateOne {
 	_u.mutation.SetRoutingPolicy(v)
@@ -1862,6 +1851,18 @@ func (_u *GroupUpdateOne) SetNillableClaudeCodeOnly(v *bool) *GroupUpdateOne {
 	if v != nil {
 		_u.SetClaudeCodeOnly(*v)
 	}
+	return _u
+}
+
+// SetClaudeCodeAllowedClients sets the "claude_code_allowed_clients" field.
+func (_u *GroupUpdateOne) SetClaudeCodeAllowedClients(v []protocol.ClaudeCodeClientType) *GroupUpdateOne {
+	_u.mutation.SetClaudeCodeAllowedClients(v)
+	return _u
+}
+
+// AppendClaudeCodeAllowedClients appends value to the "claude_code_allowed_clients" field.
+func (_u *GroupUpdateOne) AppendClaudeCodeAllowedClients(v []protocol.ClaudeCodeClientType) *GroupUpdateOne {
+	_u.mutation.AppendClaudeCodeAllowedClients(v)
 	return _u
 }
 
@@ -2774,9 +2775,6 @@ func (_u *GroupUpdateOne) sqlSave(ctx context.Context) (_node *Group, err error)
 	if value, ok := _u.mutation.AllowImageGeneration(); ok {
 		_spec.SetField(group.FieldAllowImageGeneration, field.TypeBool, value)
 	}
-	if value, ok := _u.mutation.AllowBatchImageGeneration(); ok {
-		_spec.SetField(group.FieldAllowBatchImageGeneration, field.TypeBool, value)
-	}
 	if value, ok := _u.mutation.RoutingPolicy(); ok {
 		_spec.SetField(group.FieldRoutingPolicy, field.TypeJSON, value)
 	}
@@ -2790,6 +2788,14 @@ func (_u *GroupUpdateOne) sqlSave(ctx context.Context) (_node *Group, err error)
 	}
 	if value, ok := _u.mutation.ClaudeCodeOnly(); ok {
 		_spec.SetField(group.FieldClaudeCodeOnly, field.TypeBool, value)
+	}
+	if value, ok := _u.mutation.ClaudeCodeAllowedClients(); ok {
+		_spec.SetField(group.FieldClaudeCodeAllowedClients, field.TypeJSON, value)
+	}
+	if value, ok := _u.mutation.AppendedClaudeCodeAllowedClients(); ok {
+		_spec.AddModifier(func(u *sql.UpdateBuilder) {
+			sqljson.Append(u, group.FieldClaudeCodeAllowedClients, value)
+		})
 	}
 	if value, ok := _u.mutation.FallbackGroupID(); ok {
 		_spec.SetField(group.FieldFallbackGroupID, field.TypeInt64, value)

@@ -11,7 +11,7 @@ import (
 // Client entry protocols and provider upstream protocols share stable
 // identifiers, but their permitted uses differ. Catalogue entries mark
 // dedicated upstream operations separately so group admission can expose public
-// entries while native provider selections include batch or Qoder execution.
+// entries while native provider selections include Qoder execution.
 //
 // Platform adapter ranges determine the conversions available for each client
 // source. Provider type and OpenAI authentication mode then narrow native
@@ -40,8 +40,6 @@ const (
 	ProtocolImagesGenerations = protocol.ProtocolImagesGenerations
 	// image editing entry identity.
 	ProtocolImagesEdits = protocol.ProtocolImagesEdits
-	// batch image job entry.
-	ProtocolImageBatches = protocol.ProtocolImageBatches
 	// video generation entry identity.
 	ProtocolVideosGenerations = protocol.ProtocolVideosGenerations
 	// video editing entry identity.
@@ -79,10 +77,6 @@ const (
 	ProtocolDeepSeekASR = protocol.ProtocolDeepSeekASR
 	// dedicated Qoder upstream identity.
 	ProtocolQoderChat = protocol.ProtocolQoderChat
-	// dedicated Gemini batch identity.
-	ProtocolGeminiBatch = protocol.ProtocolGeminiBatch
-	// dedicated Vertex batch identity.
-	ProtocolVertexBatch = protocol.ProtocolVertexBatch
 )
 
 // protocolCatalog retains the ordered protocol descriptors used by group
@@ -97,7 +91,7 @@ type Protocol struct {
 	Name string     `json:"name"` // administrative protocol display name
 	// UpstreamOnly excludes dedicated execution protocols from
 	// canonicalGroupClientProtocols. Provider-native option selection can still
-	// include them for batch jobs or platform-specific upstream exchanges.
+	// include them for platform-specific upstream exchanges.
 	UpstreamOnly bool     `json:"upstream_only"`
 	Platforms    []string `json:"platforms"` // platforms with corresponding adapters
 }
@@ -107,8 +101,8 @@ type Protocol struct {
 type ProtocolID = protocol.ProtocolID
 
 // buildProtocolCatalog returns ordered protocol descriptors with their platform
-// adapter ranges. Dedicated Qoder and batch entries are marked upstream-only so
-// they remain outside group client admission choices.
+// adapter ranges. Dedicated upstream entries are marked upstream-only so they
+// remain outside group client admission choices.
 func buildProtocolCatalog() []Protocol {
 	all := []string{PlatformAnthropic, PlatformOpenAI, PlatformGemini, PlatformAntigravity, PlatformGrok, PlatformQoder, PlatformKimi, PlatformZhipu, PlatformDeepseek, PlatformMinimax, PlatformOpenCode}
 	openai := []string{PlatformOpenAI}
@@ -118,12 +112,11 @@ func buildProtocolCatalog() []Protocol {
 		{ID: ProtocolAnthropicMessages, Name: "Anthropic Messages", Platforms: all},
 		{ID: ProtocolOpenAIResponses, Name: "OpenAI Responses", Platforms: all},
 		{ID: ProtocolOpenAIChatCompletions, Name: "Chat Completions", Platforms: all},
-		{ID: ProtocolGeminiGenerateContent, Name: "Gemini GenerateContent", Platforms: []string{PlatformGemini, PlatformAntigravity, PlatformOpenCode}},
+		{ID: ProtocolGeminiGenerateContent, Name: "Gemini GenerateContent", Platforms: all},
 		{ID: ProtocolSystemOne, Name: "SystemOne", Platforms: []string{PlatformJev, PlatformOpenCode}},
 		{ID: ProtocolEmbeddings, Name: "Embeddings", Platforms: openai},
 		{ID: ProtocolImagesGenerations, Name: "Images Generations", Platforms: both},
 		{ID: ProtocolImagesEdits, Name: "Images Edits", Platforms: both},
-		{ID: ProtocolImageBatches, Name: "Image Batches", Platforms: []string{PlatformGemini}},
 		{ID: ProtocolVideosGenerations, Name: "Video Generations", Platforms: grok},
 		{ID: ProtocolVideosEdits, Name: "Video Edits", Platforms: grok},
 		{ID: ProtocolVideosExtensions, Name: "Video Extensions", Platforms: grok},
@@ -144,8 +137,6 @@ func buildProtocolCatalog() []Protocol {
 		{ID: ProtocolWebSearch, Name: "Web Search", Platforms: grok},
 		{ID: ProtocolXSearch, Name: "X Search", Platforms: grok},
 		{ID: ProtocolQoderChat, Name: "Qoder Chat", Platforms: []string{PlatformQoder}, UpstreamOnly: true},
-		{ID: ProtocolGeminiBatch, Name: "Gemini Batch GenerateContent", Platforms: []string{PlatformGemini}, UpstreamOnly: true},
-		{ID: ProtocolVertexBatch, Name: "Vertex Batch Prediction", Platforms: []string{PlatformGemini}, UpstreamOnly: true},
 	}
 }
 
@@ -204,13 +195,8 @@ func NativeProtocolOptions(platform, providerType, authMode string) []ProtocolID
 			selected = []ProtocolID{ProtocolAnthropicMessages, ProtocolOpenAIChatCompletions}
 		}
 	case PlatformGemini:
-		switch providerType {
-		case ProviderTypeOAuth:
+		if slices.Contains([]string{ProviderTypeOAuth, ProviderTypeAPIKey, ProviderTypeServiceAccount}, providerType) {
 			selected = []ProtocolID{ProtocolGeminiGenerateContent}
-		case ProviderTypeAPIKey:
-			selected = []ProtocolID{ProtocolGeminiGenerateContent, ProtocolGeminiBatch}
-		case ProviderTypeServiceAccount:
-			selected = []ProtocolID{ProtocolGeminiGenerateContent, ProtocolVertexBatch}
 		}
 	case PlatformAntigravity:
 		if providerType == ProviderTypeOAuth {
@@ -243,7 +229,7 @@ func ProtocolFallbackTargets(platform string, source ProtocolID) []ProtocolID {
 	}
 	var targets []ProtocolID
 	switch source {
-	case ProtocolAnthropicMessages, ProtocolOpenAIResponses, ProtocolOpenAIChatCompletions:
+	case ProtocolAnthropicMessages, ProtocolOpenAIResponses, ProtocolOpenAIChatCompletions, ProtocolGeminiGenerateContent:
 		switch platform {
 		case PlatformAnthropic:
 			targets = []ProtocolID{ProtocolAnthropicMessages}

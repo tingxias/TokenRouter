@@ -98,9 +98,9 @@ Fast 与服务档位结算：
 
 推理档位上限与映射：
 
-- `max_reasoning_effort` 和 `max_reasoning_effort_over_limit` 仅作用于客户端显式传入的 `reasoning.effort`、`reasoning_effort` 或 Messages `output_config.effort`（桥接器补出的默认值不计入）。
+- `max_reasoning_effort` 和 `max_reasoning_effort_over_limit` 仅作用于客户端显式传入的 `reasoning.effort`、`reasoning_effort`、Messages `output_config.effort` 或 Gemini `thinkingConfig.thinkingLevel`（桥接器补出的默认值不计入）。
 - 先按分组模型范围映射（精确、前缀或后缀）计算有效档位，再按 `minimal < low < medium < high < xhigh < max` 比较：`downgrade`（默认）降为上限，`deny` 返回本地 403 业务限制错误。`none` 可出现在映射与审计中但不参与上限排序。
-- 普通转发层不擅自改写推理档位，Usage Log 同时记录策略前请求档位与最终转发档位。复合 Key 按选定分组策略执行；HTTP Responses、Chat、Messages 转换及 Responses WebSocket 每帧均执行同一判定，策略快照随认证缓存传播。
+- 普通转发层不擅自改写推理档位，Usage Log 同时记录策略前请求档位与最终转发档位。复合 Key 按选定分组策略执行；HTTP Responses、Chat、Messages、Gemini 转换及 Responses WebSocket 每帧均执行同一判定，策略快照随认证缓存传播。
 - 推理映射与上限在执行时按选中提供商、目标协议和模型能力校验（Anthropic 原生与 OpenAI 范围各自校验，混合分组不能强推不支持的值；兼容桥区分 `xhigh` 与 `max` 且保持计费档位不变）。
 
 观测回写与模块边界：
@@ -150,7 +150,7 @@ Fast 与服务档位结算：
 
 1. 先查分组关联的共享价格配置（配置级设置无论是否命中模型条目都生效）。
 2. 未命中、未关联配置或配置已停用/删除时，回退统一默认设置与统一模型目录定价。
-3. 默认配置值：内置长上下文开启、高峰关闭、批量图片折扣 `0.5`、预扣倍率 `0.6`；可空搜索与语音单价读取目录 `_billing_defaults`（手填 0 为免费）。
+3. 默认配置值：内置长上下文开启、高峰关闭；可空搜索与语音单价读取目录 `_billing_defaults`（手填 0 为免费）。
 
 `reference_model` 与单价继承：
 
@@ -161,9 +161,9 @@ Fast 与服务档位结算：
 
 计费模式分派、媒体与图片缓存：
 
-- 结算按价卡声明的计费模式分派，与模型名无关。`image` 按尺寸查价；`per_request` 依次匹配非空标签 -> 无标签的总输入上下文区间 -> 显式默认按次价（尺寸标签不参与上下文匹配），全未命中返回缺价（数值默认 0 不代表免费）。
-- 普通网关按模式乘数结算：静态图片 × 张数、GIF × 帧数、视频 × 总输出秒数、按次 × 输出数、token × 实际用量。创作台和批量图片按张预占与结算，固定单张价取自图片价卡或无上下文按次价卡（输入未知时不接受上下文按次价卡）；仅 token 价卡时查目录按张价（不拿每 token 价当单张价）；已提交任务按提交快照结算。
-- GIF 用 `image_count` 记文件数、`image_frame_count` 记完整 GIF 字节解析的计费帧数（按次价卡仍按文件数，token 价卡按上游用量不乘帧数）。创作台按单帧价预占请求帧数并在结果事务保存实际帧数，恢复结算不依赖可下载字节；静态历史行新字段为 0，旧指纹兼容。
+- 结算按价卡声明的计费模式分派，与模型名无关。`image` 按尺寸档位（`512`/`1K`/`2K`/`4K`/`8K`，自定义像素尺寸在 `1K`..`4K` 按最长边 `max(width, height)` 折算，超 `4K` 像素面积上限归入 `8K`，未配 `512` 时回退 `1K` 或价卡默认单价）查价；`per_request` 依次匹配非空标签 -> 无标签的总输入上下文区间 -> 显式默认按次价（尺寸标签不参与上下文匹配），全未命中返回缺价（数值默认 0 不代表免费）。
+- 普通网关按模式乘数结算：静态图片 × 张数、GIF × 帧数、视频 × 总输出秒数、按次 × 输出数、token × 实际用量。创作台与网关对齐，按 `PricingConfig` 的 `token` 价卡 -> `image` 价卡 -> 无上下文依赖的 `per_request` 价卡 -> 目录按张价 -> 目录 token 价确定计费模式：`token` 模式按模型基准上界预占并在上游完成后按实测 6 桶多模态 token 捕获（中转上游成功出图但漏报全零 token 时回退确定性基准估算并记告警）；已提交任务按提交快照结算。
+- GIF 用 `image_count` 记文件数、`image_frame_count` 记完整 GIF 字节解析的计费帧数（按次价卡仍按文件数，token 价卡按上游 token 用量结算且预占阶段按请求帧数缩放图像输出 token 估算）。创作台在结果事务内持久化实际帧数与实测 token 用量，恢复结算不依赖可下载字节；静态历史行新字段为 0，旧指纹兼容。
 - 图片缓存输入是聚合缓存命中的子集，仅上游明确返回图片缓存细分时单独定价（绝不按输入图片数推算）。流式非终态上报的正值图片缓存计数与其他 token 桶一并保留以防终态缺失 usage；管理员设置的聚合缓存单价同时覆盖图片缓存子集。
 
 ### 兼容协议的计费候选
@@ -256,7 +256,7 @@ token 计费支持 `max_reasoning_effort_multiplier`（有限正数，`1` 不加
 
 调用前预检范围与拒绝语义：
 
-- 文本预检：Responses、Chat Completions、Messages 在选定提供商后、调用上游前检查；Gemini `generateContent` / `streamGenerateContent` 在每次尝试前检查（覆盖 Gemini 与 Antigravity，`countTokens` 跳过）；Responses WebSocket 每轮重检（含透传与 HTTP 桥接）。
+- 文本预检：Responses、Chat Completions、Messages 在选定提供商后、调用上游前检查；Gemini `generateContent` / `streamGenerateContent` 在每次尝试前检查（覆盖原生 Gemini、Antigravity 与各跨协议转换目标，`countTokens` 跳过）；Responses WebSocket 每轮重检（含透传与 HTTP 桥接）。
 - 查价规则：复用结算的模型来源、共享价格配置和目录（手动零价与有效区间放行，缺基础价的倍率条目拒绝），先按协议回退解析上游协议再选对应计费模型。`/responses/compact` 复用 `CompactExecutor` 顺序（提供商 `compact_model_mapping` -> 全局 `gateway.openai.compact_model` -> 常规映射），最终扣费仍按价卡模型来源查价。
 - 拒绝行为：未开始响应时 HTTP 返回 400（OpenAI 错误码 `model_pricing_unavailable`，Gemini 返回 Google 400 `INVALID_ARGUMENT`），已流式则追加错误事件；WebSocket 按本地策略关闭并提示管理员配置价格或映射。
 - 中断与释放：预检拒绝带 `ErrModelPricingRejected` 标记，文本尝试循环收到后立即结束并释放并发槽，不触发上游失败反馈、重试或结算。
@@ -313,8 +313,8 @@ token 计费支持 `max_reasoning_effort_multiplier`（有限正数，`1` 不加
 - 金额量化：`users.balance`、Key 配额和滚动窗口类型为 `NUMERIC(20,8)`，参与 SQL 加减前统一按 PostgreSQL half-away-from-zero 量化到 8 位小数，避免第 9 位边界舍入相反产生 `1e-8` 差额。幂等指纹基于量化前原始金额生成以保证升级重试兼容；10 位精度的订阅与用量数据在入口不提前截断。
 - 订阅分配与超额：订阅须同时满足生效时间、状态、周期额度和分组覆盖。`subscription` 模式在已放行普通请求超额时封顶订阅并扣余额（可负），后续新请求仍按订阅快照拦截；若指定订阅不存在、失效或不覆盖最终分组，整笔结算失败且不回退余额。
 - 异步资金来源与团队归属：结算命令和指纹携带结算模式与指定订阅 ID，异步落账不受后续 Key 改配影响；团队请求锁定付款 owner（`UserID`）并将成员累计用量记在 `ActorUserID`。
-- 异步任务预占与释放（批量图片、创作台）：通过 `Funds.Reserve`、`Funds.Capture`、`Funds.Release` 携带 scope、任务 ID 和原预占动作 ID（未知 scope 在事务前拒绝）。任务表更新参与同一 SQL 事务并在失败时同回滚，死锁重试重建事务和参与者；scope 与参与信息不入历史指纹以兼容 v1/v2/v3 快照。
-- 任务快照与超额捕获：任务提交时持久化分配快照并用同一幂等 request ID 结算、释放或回滚，指定订阅须在提交上游前全额覆盖预占。默认拒绝超额捕获；创作台 GIF 实际帧数超出时显式启用 `TaskOverageChargeBalance`，保留原订阅上限并按保存的余额倍率补扣超额（可负），仅超量捕获时加入指纹，与 Key/成员用量差额、任务标记和去重同事务提交。
+- 异步任务预占与释放（创作台）：通过 `Funds.Reserve`、`Funds.Capture`、`Funds.Release` 携带 scope、任务 ID 和原预占动作 ID（未知 scope 在事务前拒绝）。任务表更新参与同一 SQL 事务并在失败时同回滚，死锁重试重建事务和参与者；scope 与参与信息不入历史指纹以兼容 v1/v2/v3 快照。
+- 任务快照与超额捕获：任务提交时持久化分配快照并用同一幂等 request ID 结算、释放或回滚，指定订阅须在提交上游前全额覆盖预占。默认拒绝超额捕获；创作台实际基础费用超出预占（`image` 模式 `auto` 实测出图落入高于预占的 `4K` 档位、GIF 实际帧数高于预占，或 `token` 模式实测用量高于预估，含零预占边界）时显式启用 `TaskOverageChargeBalance`，保留原订阅上限并按保存的余额倍率补扣超额（可负），仅超量捕获时加入指纹，与 Key/成员用量差额、任务标记和去重同事务提交。
 
 <a id="system_model_cost"></a>
 ## 系统模型调用成本

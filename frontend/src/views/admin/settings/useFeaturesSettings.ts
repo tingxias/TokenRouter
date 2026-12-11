@@ -195,14 +195,15 @@ export function useFeaturesSettings(form: FeaturesSettingsForm, activeTab: Ref<S
     return `${item.group_id}::${item.model}`
   }
 
-  // Candidate choices preserve response group order and insert disabled group
-  // headers, while each selectable row carries its capability record for inspection.
+  // Candidate choices preserve response group order, insert disabled group
+  // headers, and format selectable rows as "model / groupName" so mixed-platform
+  // routes and same-named models in distinct groups remain distinguishable.
   const creativeModelCandidateOptions = computed(() => {
     // value and label identify a selector row; kind and disabled mark group
     // headings. candidate is present for selectable rows and carries fetched capabilities.
     const options: Array<{
       value: string // group/model selection key
-      label: string // model or group label
+      label: string // model and group display label
       kind?: string // group header marker
       disabled?: boolean // header selection disabled
       candidate?: CreativeModelCandidate // selectable capability source record
@@ -216,7 +217,7 @@ export function useFeaturesSettings(form: FeaturesSettingsForm, activeTab: Ref<S
     for (const [groupID, candidates] of groups) {
       // A missing display name uses the numeric group identity so headers still
       // distinguish candidates belonging to different groups in the selector.
-      const groupName = candidates[0]?.group_name || String(groupID)
+      const groupName = candidates[0]?.group_name || `#${groupID}`
       options.push({
         value: `__creative_group_${groupID}`,
         label: groupName,
@@ -224,9 +225,10 @@ export function useFeaturesSettings(form: FeaturesSettingsForm, activeTab: Ref<S
         disabled: true,
       })
       for (const candidate of candidates) {
+        const candidateGroupLabel = candidate.group_name || groupName
         options.push({
           value: creativeModelSettingKey(candidate),
-          label: `${candidate.model} / ${candidate.platform}`,
+          label: `${candidate.model} / ${candidateGroupLabel}`,
           candidate,
         })
       }
@@ -254,9 +256,14 @@ export function useFeaturesSettings(form: FeaturesSettingsForm, activeTab: Ref<S
         .map((item) => creativeModelSettingKey(item)),
     )
     const currentKey = current ? creativeModelSettingKey(current) : ''
-    const options = creativeModelCandidateOptions.value.filter(
+    const filtered = creativeModelCandidateOptions.value.filter(
       (option) => option.kind === 'group' || option.value === currentKey || !used.has(option.value),
     )
+    const options = filtered.filter((option, idx) => {
+      if (option.kind !== 'group') return true
+      const next = filtered[idx + 1]
+      return Boolean(next && next.kind !== 'group')
+    })
     if (
       current &&
       !creativeModelCandidates.value.some(
@@ -265,9 +272,13 @@ export function useFeaturesSettings(form: FeaturesSettingsForm, activeTab: Ref<S
     ) {
       // Keep an unavailable current pair visible as a disabled choice so the
       // administrator can identify the stored selection before deciding to replace it.
+      const knownGroupName = creativeModelCandidates.value.find(
+        (candidate) => candidate.group_id === current.group_id && candidate.group_name,
+      )?.group_name
+      const groupDisplay = knownGroupName || `#${current.group_id}`
       options.unshift({
         value: currentKey,
-        label: `${current.group_id} / ${current.model} (${t('admin.settings.features.creative.modelSettings.unavailable')})`,
+        label: `${current.model} / ${groupDisplay} (${t('admin.settings.features.creative.modelSettings.unavailable')})`,
         kind: 'stale',
         disabled: true,
       })
@@ -354,6 +365,26 @@ export function useFeaturesSettings(form: FeaturesSettingsForm, activeTab: Ref<S
    */
   function removeCreativeModelSetting(index: number) {
     form.creative_model_settings.splice(index, 1)
+  }
+
+  /**
+   * moveCreativeModelSetting reorders a configured creative model row in place so
+   * Creative Studio model pickers reflect the administrator's display sequence.
+   */
+  function moveCreativeModelSetting(from: number, to: number) {
+    if (
+      from < 0 ||
+      to < 0 ||
+      from >= form.creative_model_settings.length ||
+      to >= form.creative_model_settings.length ||
+      from === to
+    ) {
+      return
+    }
+    const [moved] = form.creative_model_settings.splice(from, 1)
+    if (moved) {
+      form.creative_model_settings.splice(to, 0, moved)
+    }
   }
 
   /**
@@ -458,6 +489,7 @@ export function useFeaturesSettings(form: FeaturesSettingsForm, activeTab: Ref<S
     onCreativeModelSelected,
     addCreativeModelSetting,
     removeCreativeModelSetting,
+    moveCreativeModelSetting,
     toggleCreativeOperation,
     normalizeCreativeModelSettingsForSave,
     loadCreativeModelCandidates,

@@ -1,9 +1,11 @@
 import { describe, expect, it, vi } from 'vitest'
+import { useProtocolCatalogFixture } from '@/__tests__/helpers/protocolCatalog'
 import type { Provider } from '@/api/admin/providers.types'
 import {
   createProviderEditDraft,
   createProviderFormDraft,
   resetPlatformScopedDraft,
+  supportsClaudeCodeClientRestriction,
 } from '../providerFormDraft'
 import { hydrateProviderEditDraft } from '../providerFormHydration'
 import {
@@ -20,6 +22,8 @@ import {
   buildAntigravityCreateExtra,
   buildGrokOAuthCreateExtra,
   buildOpenAICreateExtra,
+  withClaudeCodeClientRestrictionExtra,
+  withDeepSeekUserIdExtra,
   withUpstreamRequestIdHeader,
 } from '../providerFormExtra'
 
@@ -370,4 +374,147 @@ describe('provider form model representations', () => {
     applyProviderSchedulingThresholdCredentials(draft, openAICreds, 'openai')
     expect(openAICreds.provider_scheduling_threshold).toBe(80)
   })
+
+  // Provider-level Claude Code client restriction applies to all Anthropic providers and
+  // to non-Anthropic API Key providers whose upstream_protocols include anthropic_messages,
+  // hydrating, serializing, and clearing Extra keys when disabled or ineligible.
+  it('hydrates, gates, and serializes provider Claude Code client restrictions', () => {
+    expect(supportsClaudeCodeClientRestriction('anthropic', 'oauth', [])).toBe(true)
+    expect(supportsClaudeCodeClientRestriction('anthropic', 'bedrock', [])).toBe(true)
+    expect(
+      supportsClaudeCodeClientRestriction('deepseek', 'apikey', [
+        'openai_responses',
+        'anthropic_messages',
+      ]),
+    ).toBe(true)
+    expect(supportsClaudeCodeClientRestriction('deepseek', 'apikey', ['openai_responses'])).toBe(
+      false,
+    )
+    expect(supportsClaudeCodeClientRestriction('openai', 'apikey', ['openai_responses'])).toBe(
+      false,
+    )
+    expect(supportsClaudeCodeClientRestriction('openai', 'oauth', ['anthropic_messages'])).toBe(
+      false,
+    )
+
+    expect(withClaudeCodeClientRestrictionExtra(undefined, true, true, ['desktop', 'cli'])).toEqual(
+      {
+        claude_code_only: true,
+        claude_code_allowed_clients: ['cli', 'desktop'],
+      },
+    )
+    expect(
+      withClaudeCodeClientRestrictionExtra(
+        { claude_code_only: true, claude_code_allowed_clients: ['cli'], keep: 1 },
+        false,
+        true,
+        ['cli'],
+      ),
+    ).toEqual({ keep: 1 })
+
+    const draft = createProviderEditDraft()
+    const stored = provider({
+      platform: 'deepseek',
+      type: 'apikey',
+      credentials: {
+        upstream_protocols: ['openai_responses', 'anthropic_messages'],
+      },
+      extra: {
+        claude_code_only: true,
+        claude_code_allowed_clients: ['desktop'],
+      },
+    })
+    hydrateProviderEditDraft(draft, stored, {
+      loadFromExtra: vi.fn(),
+      reset: vi.fn(),
+    })
+    expect(draft.claudeCodeOnlyEnabled.value).toBe(true)
+    expect(draft.claudeCodeAllowedClients.value).toEqual(['desktop'])
+
+    draft.claudeCodeAllowedClients.value = ['vscode', 'cli']
+    const patch: ProviderEditPatch = buildProviderBasePatch(draft)
+    applyProviderExtraPatch(draft, stored, patch, vi.fn())
+    expect(patch.extra).toMatchObject({
+      claude_code_only: true,
+      claude_code_allowed_clients: ['cli', 'vscode'],
+    })
+
+    // Removing anthropic_messages from upstreamProtocols clears the restriction on save.
+    draft.upstreamProtocols.value = ['openai_responses']
+    const clearedPatch: ProviderEditPatch = buildProviderBasePatch(draft)
+    applyProviderExtraPatch(draft, stored, clearedPatch, vi.fn())
+    expect((clearedPatch.extra as Record<string, unknown>)?.claude_code_only).toBeUndefined()
+    expect(
+      (clearedPatch.extra as Record<string, unknown>)?.claude_code_allowed_clients,
+    ).toBeUndefined()
+    // Default native protocols on a DeepSeek API Key provider (where upstream_protocols
+    // is omitted) also include anthropic_messages and retain the restriction on save.
+    const defaultProtocolProvider = provider({
+      platform: 'deepseek',
+      type: 'apikey',
+      credentials: { base_url: 'https://api.deepseek.com' },
+    })
+    const defaultDraft = createProviderEditDraft()
+    hydrateProviderEditDraft(defaultDraft, defaultProtocolProvider, {
+      loadFromExtra: vi.fn(),
+      reset: vi.fn(),
+    })
+    defaultDraft.claudeCodeOnlyEnabled.value = true
+    defaultDraft.claudeCodeAllowedClients.value = ['cli']
+    const defaultPatch: ProviderEditPatch = buildProviderBasePatch(defaultDraft)
+    applyProviderExtraPatch(defaultDraft, defaultProtocolProvider, defaultPatch, vi.fn())
+    expect(defaultPatch.extra).toMatchObject({
+      claude_code_only: true,
+      claude_code_allowed_clients: ['cli'],
+    })
+  })
+
+  // DeepSeek API Key providers default deepseek_user_id_enabled to true when omitted,
+  // hydrate explicit false values, and serialize both boolean states across create and edit.
+  // Non-DeepSeek creation helpers must strip deepseek_user_id_enabled so switched drafts never leak it.
+  it('hydrates and serializes DeepSeek user_id isolation defaults and explicit opt-outs', () => {
+    expect(withDeepSeekUserIdExtra(undefined, true, true)).toEqual({
+      deepseek_user_id_enabled: true,
+    })
+    expect(withDeepSeekUserIdExtra({ keep: 1 }, true, false)).toEqual({
+      keep: 1,
+      deepseek_user_id_enabled: false,
+    })
+    expect(
+      withDeepSeekUserIdExtra({ deepseek_user_id_enabled: false }, false, false),
+    ).toBeUndefined()
+
+    const unconfigured = provider({
+      platform: 'deepseek',
+      type: 'apikey',
+      credentials: { base_url: 'https://api.deepseek.com' },
+    })
+    const draft = createProviderEditDraft()
+    hydrateProviderEditDraft(draft, unconfigured, { loadFromExtra: vi.fn(), reset: vi.fn() })
+    expect(draft.deepseekUserIdEnabled.value).toBe(true)
+
+    draft.deepseekUserIdEnabled.value = false
+    const disablePatch: ProviderEditPatch = buildProviderBasePatch(draft)
+    applyProviderExtraPatch(draft, unconfigured, disablePatch, vi.fn())
+    expect(disablePatch.extra).toMatchObject({ deepseek_user_id_enabled: false })
+
+    const storedDisabled = provider({
+      platform: 'deepseek',
+      type: 'apikey',
+      credentials: { base_url: 'https://api.deepseek.com' },
+      extra: { deepseek_user_id_enabled: false, upstream_request_id_header: 'x-ds-trace-id' },
+    })
+    hydrateProviderEditDraft(draft, storedDisabled, { loadFromExtra: vi.fn(), reset: vi.fn() })
+    expect(draft.deepseekUserIdEnabled.value).toBe(false)
+
+    draft.deepseekUserIdEnabled.value = true
+    const reenablePatch: ProviderEditPatch = buildProviderBasePatch(draft)
+    applyProviderExtraPatch(draft, storedDisabled, reenablePatch, vi.fn())
+    expect(reenablePatch.extra).toMatchObject({
+      deepseek_user_id_enabled: true,
+      upstream_request_id_header: 'x-ds-trace-id',
+    })
+  })
 })
+
+useProtocolCatalogFixture()

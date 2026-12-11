@@ -194,9 +194,9 @@ func TestViewPlatformRulesDoNotInferFutureModels(t *testing.T) {
 }
 
 // TestViewAdapterLimitsIntersectOverrides supplies broad or cleared modalities
-// before selecting converter routes. Text, image, and batch restrictions
-// must narrow those values, and OAuth image input fidelity remains disabled
-// after an administrator override.
+// before selecting converter routes. Text and image restrictions must narrow
+// those values, and OAuth image input fidelity remains disabled after an
+// administrator override.
 func TestViewAdapterLimitsIntersectOverrides(t *testing.T) {
 	view := View{}
 	modalities := []string{"text", "image", "audio", "video", "pdf"}
@@ -205,8 +205,6 @@ func TestViewAdapterLimitsIntersectOverrides(t *testing.T) {
 	require.Equal(t, []string{"text", "image"}, *bridge.Attributes.OutputModalities)
 	image := view.Resolve(Target{Platform: "gemini", Model: "custom", ClientProtocol: "openai_images_generations", UpstreamProtocol: "gemini_generate_content"}, modelcatalog.Attributes{OutputModalities: &modalities})
 	require.Equal(t, []string{"image"}, *image.Attributes.OutputModalities)
-	batch := view.Resolve(Target{Platform: "gemini", Model: "gemini-3.1-flash-image", ClientProtocol: "image_batches"}, modelcatalog.Attributes{})
-	require.Equal(t, []string{"1K"}, batch.Attributes.Media.ImageSizes)
 	oauthImage := view.Resolve(Target{Platform: "openai", ProviderType: "oauth", Model: "gpt-image-1.5", ClientProtocol: "openai_images_edits"}, modelcatalog.Attributes{Media: &modelcatalog.MediaCapabilities{InputFidelity: new(true)}})
 	require.Equal(t, new(false), oauthImage.Attributes.Media.InputFidelity)
 }
@@ -376,4 +374,77 @@ func TestConfiguredAttributesExposeAdapterConflicts(t *testing.T) {
 	require.Equal(t, new([]string{"text", "audio"}), ref.ConfiguredAttributes.InputModalities)
 	require.Equal(t, new([]string{"text"}), ref.Attributes.InputModalities)
 	require.Equal(t, "alias", ref.Target.Model)
+}
+
+// TestCatalogMediaPrecedenceAndCrossProtocolReference resolves supplemented
+// media attributes across OpenAI, Gemini, and Grok adapters. It verifies that
+// catalog and supplement media declarations override platform defaults, cross-
+// protocol OpenAI relays inherit public Gemini author capabilities, and native
+// Gemini or Grok wire routes strip unsupported inpaint and output_format fields.
+func TestCatalogMediaPrecedenceAndCrossProtocolReference(t *testing.T) {
+	body, err := modelcatalog.Offline()
+	require.NoError(t, err)
+	catalog, err := modelcatalog.ParseV2(body)
+	require.NoError(t, err)
+	// Apply a custom catalog supplement narrowing gpt-image-2 presets before
+	// builtin supplements (matching buildModelsCatalog layering) to confirm
+	// supplement values prevail over openaiMedia platform fallbacks.
+	require.NoError(t, catalog.ApplyAttributeSupplement("openai/gpt-image-2", []byte(`{"provider":"openai","attributes":{"media":{"image_sizes":["auto","1024x1024"]}}}`)))
+	var supplements map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(modelcatalog.Supplements(), &supplements))
+	for model, raw := range supplements {
+		if model == "_billing_defaults" {
+			continue
+		}
+		require.NoError(t, catalog.ApplyAttributeSupplement(model, raw))
+	}
+	view := NewView(catalog.Publication())
+
+	gpt2 := view.Resolve(Target{Platform: "openai", ProviderType: "apikey", Model: "gpt-image-2"}, modelcatalog.Attributes{})
+	require.NotNil(t, gpt2.Attributes.Media)
+	require.Equal(t, []string{"png", "jpeg", "webp"}, gpt2.Attributes.Media.OutputFormats)
+	require.Equal(t, []string{"auto", "1024x1024"}, gpt2.Attributes.Media.ImageSizes)
+	require.Equal(t, "models.dev", gpt2.Sources["media.output_formats"])
+
+	banana21 := view.Resolve(Target{Platform: "gemini", ProviderType: "apikey", Model: "gemini-nano-banana-2.1"}, modelcatalog.Attributes{})
+	require.Equal(t, "medium", banana21.Attributes.DefaultEffort())
+	require.Equal(t, []string{"1K", "2K", "4K"}, banana21.Attributes.Media.ImageSizes)
+	require.Equal(t, "local_supplement", banana21.Sources["media.image_sizes"])
+
+	banana3 := view.Resolve(Target{Platform: "gemini", ProviderType: "apikey", Model: "gemini-nano-banana-3"}, modelcatalog.Attributes{})
+	require.Equal(t, "Nano Banana 3", *banana3.Attributes.DisplayName)
+	require.Equal(t, "medium", banana3.Attributes.DefaultEffort())
+	require.Equal(t, []string{"minimal", "medium", "high"}, banana3.Attributes.Efforts())
+	require.Equal(t, []string{"1K", "2K", "4K", "8K"}, banana3.Attributes.Media.ImageSizes)
+	require.Equal(t, []string{"auto", "opaque", "transparent"}, banana3.Attributes.Media.BackgroundOptions)
+	require.Equal(t, 14, *banana3.Attributes.Media.MaxReferenceImages)
+
+	// Cross-protocol OpenAI relay referencing a Gemini image model inherits its
+	// public author capabilities without manual media duplication.
+	relayRef := view.ResolveReference(
+		Target{Platform: "openai", ProviderType: "apikey", BaseURL: "https://relay.example/v1", Model: "nano-banana-2", ClientProtocol: "openai_images_generations", UpstreamProtocol: "openai_images_generations"},
+		"gemini-3.1-flash-image",
+		modelcatalog.Attributes{},
+	)
+	require.NotNil(t, relayRef.Attributes.Media)
+	require.Equal(t, []string{"512", "1K", "2K", "4K"}, relayRef.Attributes.Media.ImageSizes)
+	require.Equal(t, 14, *relayRef.Attributes.Media.MaxReferenceImages)
+
+	// Native Gemini image routes reject inpaint, output_format, and OpenAI
+	// complexity overrides at the adapter layer while retaining
+	// ConfiguredAttributes for preview.
+	nativeGemini := view.Resolve(
+		Target{Platform: "gemini", ProviderType: "apikey", Model: "gemini-3.1-flash-image", ClientProtocol: "gemini_generate_content", UpstreamProtocol: "gemini_generate_content"},
+		modelcatalog.Attributes{Media: &modelcatalog.MediaCapabilities{
+			ImageOperations:   []string{"generate", "edit", "inpaint"},
+			Complexities:      []string{"low", "medium", "high"},
+			OutputFormats:     []string{"png", "webp"},
+			OutputCompression: new(true),
+		}},
+	)
+	require.Equal(t, []string{"generate", "edit"}, nativeGemini.Attributes.Media.ImageOperations)
+	require.Empty(t, nativeGemini.Attributes.Media.Complexities)
+	require.Empty(t, nativeGemini.Attributes.Media.OutputFormats)
+	require.Equal(t, new(false), nativeGemini.Attributes.Media.OutputCompression)
+	require.NotNil(t, nativeGemini.ConfiguredAttributes)
 }
