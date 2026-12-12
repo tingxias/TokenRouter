@@ -666,6 +666,61 @@ func TestUpdateProvider_PreservesSensitiveCredsWhenIncomingOmits(t *testing.T) {
 	require.Equal(t, "https://new.example.com", repo.provider.Credentials["base_url"])
 }
 
+// TestUpdateProvider_ProtocolPatchPreservesBaseURL checks a partial protocol
+// update on an OpenAI API Key provider. It verifies that the saved supplier
+// endpoint and API key survive, while an explicit empty base URL clears it.
+func TestUpdateProvider_ProtocolPatchPreservesBaseURL(t *testing.T) {
+	providerID := int64(205)
+	repo := &updateProviderCredsRepoStub{
+		provider: &providercore.Record{
+			ID:       providerID,
+			Platform: capability.PlatformOpenAI,
+			Type:     capability.ProviderTypeAPIKey,
+			Status:   billingcore.StatusActive,
+			Credentials: map[string]any{
+				"api_key":  "sk-existing",
+				"base_url": "https://laoqianai.com",
+				providercore.UpstreamProtocolsKey: []capability.ProtocolID{
+					capability.ProtocolOpenAIResponses,
+				},
+			},
+		},
+	}
+	svc := newProviderEditorForTest(repo)
+
+	updated, err := svc.UpdateProvider(context.Background(), providerID, &providercore.UpdateProviderInput{
+		Credentials: map[string]any{
+			providercore.UpstreamProtocolsKey: []capability.ProtocolID{
+				capability.ProtocolOpenAIResponses,
+				capability.ProtocolOpenAIChatCompletions,
+			},
+		},
+	})
+
+	require.NoError(t, err)
+	require.NotNil(t, updated)
+	require.Equal(t, "https://laoqianai.com", repo.provider.Credentials["base_url"])
+	require.Equal(t, "sk-existing", repo.provider.Credentials["api_key"])
+	require.Equal(t, []capability.ProtocolID{
+		capability.ProtocolOpenAIResponses,
+		capability.ProtocolOpenAIChatCompletions,
+	}, repo.provider.UpstreamProtocols())
+
+	updated, err = svc.UpdateProvider(context.Background(), providerID, &providercore.UpdateProviderInput{
+		Credentials: map[string]any{
+			"base_url": "",
+			providercore.UpstreamProtocolsKey: []capability.ProtocolID{
+				capability.ProtocolOpenAIResponses,
+				capability.ProtocolOpenAIChatCompletions,
+			},
+		},
+	})
+
+	require.NoError(t, err)
+	require.NotNil(t, updated)
+	require.Empty(t, repo.provider.Credentials["base_url"])
+}
+
 // TestUpdateProvider_ExplicitNewTokenOverwrites submits a replacement refresh
 // token while omitting the saved API Key. The explicit token replaces its
 // predecessor, and the omitted secret remains in storage.

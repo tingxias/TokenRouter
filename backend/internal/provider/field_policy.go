@@ -43,7 +43,7 @@ var (
 type CredentialFieldPolicy struct {
 	Secret                    bool // omitted from administrative DTOs and inherited when redacted forms omit it
 	EphemeralLoginInput       bool // stripped before persisting credentials after login or token exchange
-	PreserveProtocolOnReplace bool // retained on secret-only replacements when legacy protocol keys are absent
+	PreserveProtocolOnReplace bool // retained on credential replacements when legacy protocol keys are absent
 	IncludeInSchedulerMeta    bool // copied into slim scheduler metadata before full credential hydration
 }
 
@@ -107,7 +107,8 @@ func buildCredentialFieldPolicyEntries() []credentialFieldPolicyEntry {
 		{key: OpenCodeModelProtocolsKey, policy: CredentialFieldPolicy{PreserveProtocolOnReplace: true, IncludeInSchedulerMeta: true}},
 		{key: OpenCodeCatalogProtocolsKey, policy: CredentialFieldPolicy{PreserveProtocolOnReplace: true, IncludeInSchedulerMeta: true}},
 		{key: "site", policy: CredentialFieldPolicy{IncludeInSchedulerMeta: true}},
-		{key: "base_url", policy: CredentialFieldPolicy{IncludeInSchedulerMeta: true}},
+		// Credential updates retain the saved endpoint when a patch omits this field.
+		{key: "base_url", policy: CredentialFieldPolicy{PreserveProtocolOnReplace: true, IncludeInSchedulerMeta: true}},
 		{key: "model_mapping", policy: CredentialFieldPolicy{IncludeInSchedulerMeta: true}},
 		{key: EffortModelMappingCredentialKey, policy: CredentialFieldPolicy{IncludeInSchedulerMeta: true}},
 		{key: EffortModelMappingStripEffortCredentialKey, policy: CredentialFieldPolicy{IncludeInSchedulerMeta: true}},
