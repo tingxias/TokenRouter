@@ -157,7 +157,7 @@
                   <span
                     v-for="(expiresAt, index) in creditExpirations"
                     :key="`${expiresAt}-${index}`"
-                    class="inline-flex max-w-full items-center rounded-compact bg-surface-strong px-2 py-1 tabular-nums"
+                    class="inline-flex max-w-full items-center rounded-compact bg-surface-badge px-2 py-1 tabular-nums"
                     :title="
                       t('admin.providers.inviteResetCreditExpiresAtFull', {
                         time: formatCreditExpiry(expiresAt, 'full'),
@@ -199,7 +199,7 @@
 
             <button
               type="button"
-              class="flex w-full items-center justify-between rounded-control border border-gray-200 px-3 py-2 text-left text-sm font-medium text-gray-700 hover:bg-surface-hover dark:border-dark-600 dark:text-gray-200"
+              class="flex w-full items-center justify-between rounded-control border control-surface px-3 py-2 text-left text-sm font-medium text-gray-700 dark:text-gray-200"
               @click="showRules = !showRules"
             >
               <span>{{ t('admin.providers.inviteResetRules') }}</span>
@@ -428,7 +428,7 @@ const shouldShowClass = computed(() => {
   if (status.value?.should_show === false) {
     return 'bg-amber-100 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300'
   }
-  return 'bg-surface-strong text-gray-600 dark:text-gray-300'
+  return 'bg-surface-badge text-gray-600 dark:text-gray-300'
 })
 
 const showGrantAction = computed(

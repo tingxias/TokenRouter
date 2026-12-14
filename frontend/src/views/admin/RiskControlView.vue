@@ -42,7 +42,7 @@
           <div
             v-for="card in 4"
             :key="card"
-            class="flex min-w-0 items-center gap-3 rounded-control border border-gray-100 bg-surface px-4 py-3 shadow-sm dark:border-dark-700"
+            class="card flex min-w-0 items-center gap-3 rounded-control px-4 py-3"
           >
             <Skeleton :width="36" :height="36" class="shrink-0 rounded-control" />
             <div class="min-w-0 flex-1 space-y-2">
@@ -79,11 +79,7 @@
 
       <template v-else>
         <div class="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4">
-          <div
-            v-for="item in overviewItems"
-            :key="item.key"
-            class="rounded-control border border-gray-100 bg-surface px-4 py-3 shadow-sm dark:border-dark-700"
-          >
+          <div v-for="item in overviewItems" :key="item.key" class="card rounded-control px-4 py-3">
             <div class="flex min-w-0 items-center gap-3">
               <div
                 class="flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-control"
@@ -1239,7 +1235,7 @@
                           moderationTestResult
                         "
                         type="button"
-                        class="inline-flex items-center gap-1 rounded-compact px-2 py-1 text-xs font-medium text-gray-500 hover:bg-surface-strong hover:text-gray-900 dark:text-gray-400 dark:hover:text-white"
+                        class="inline-flex items-center gap-1 rounded-compact px-2 py-1 text-xs font-medium text-gray-500 transition-colors hover:bg-surface-hover hover:text-gray-900 dark:text-gray-400 dark:hover:text-white"
                         @click="clearModerationTestInput"
                       >
                         <Icon name="x" size="xs" />
@@ -1614,7 +1610,7 @@
                   :class="
                     isGroupSelected(group.id)
                       ? 'border-black/30 bg-surface text-gray-900 dark:border-dark-400 dark:bg-surface-subtle dark:text-white'
-                      : 'border-gray-100 hover:bg-surface-hover dark:border-dark-700'
+                      : 'control-surface'
                   "
                   @click="toggleGroup(group.id)"
                 >
@@ -1669,7 +1665,7 @@
                   :class="
                     configForm.model_filter_type === option.value
                       ? 'border-black/30 bg-surface text-gray-900 shadow-sm dark:border-dark-400 dark:bg-surface-subtle dark:text-white'
-                      : 'border-gray-100 hover:bg-surface-hover dark:border-dark-700'
+                      : 'control-surface'
                   "
                   @click="setModelFilterType(option.value)"
                 >
@@ -2104,7 +2100,7 @@
                   :class="
                     configForm.keyword_blocking_mode === option.value
                       ? 'border-black/30 bg-surface text-gray-900 shadow-sm dark:border-dark-400 dark:bg-surface-subtle dark:text-white'
-                      : 'border-gray-100 hover:bg-surface-hover dark:border-dark-700'
+                      : 'control-surface'
                   "
                   @click="configForm.keyword_blocking_mode = option.value"
                 >

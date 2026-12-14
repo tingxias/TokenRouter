@@ -182,7 +182,7 @@
                 :class="[
                   'badge',
                   value.startsWith('socks5')
-                    ? 'border border-black/8 bg-surface-strong text-gray-800 dark:border-dark-600 dark:text-dark-100'
+                    ? 'border border-black/8 bg-surface-badge text-gray-800 dark:border-dark-600 dark:text-dark-100'
                     : 'badge-gray',
                 ]"
               >
@@ -278,14 +278,14 @@
               <button
                 v-if="(value || 0) > 0"
                 type="button"
-                class="inline-flex items-center rounded-compact bg-surface-subtle px-2 py-0.5 text-xs font-medium text-gray-700 transition-colors hover:bg-surface-strong hover:text-gray-900 dark:text-dark-200 dark:hover:text-white"
+                class="inline-flex items-center rounded-compact bg-surface-subtle px-2 py-0.5 text-xs font-medium text-gray-700 transition-colors hover:bg-surface-hover hover:text-gray-900 dark:text-dark-200 dark:hover:text-white"
                 @click="openProvidersModal(row)"
               >
                 {{ t('admin.groups.providersCount', { count: value || 0 }) }}
               </button>
               <span
                 v-else
-                class="inline-flex items-center rounded-compact bg-surface-strong px-2 py-0.5 text-xs font-medium text-gray-800 dark:text-gray-300"
+                class="inline-flex items-center rounded-compact bg-surface-badge px-2 py-0.5 text-xs font-medium text-gray-800 dark:text-gray-300"
               >
                 {{ t('admin.groups.providersCount', { count: 0 }) }}
               </span>
@@ -378,7 +378,7 @@
                 <button
                   @click="handleQualityCheck(row)"
                   :disabled="qualityCheckingProxyIds.has(row.id)"
-                  class="flex flex-col items-center gap-0.5 rounded-control p-1.5 text-gray-500 transition-colors hover:bg-surface-hover hover:text-gray-900 disabled:cursor-not-allowed disabled:opacity-50 dark:hover:text-white"
+                  class="flex flex-col items-center gap-0.5 rounded-control p-1.5 text-gray-500 transition-colors enabled:hover:bg-surface-hover enabled:hover:text-gray-900 disabled:cursor-not-allowed disabled:opacity-50 dark:enabled:hover:text-white"
                 >
                   <Icon
                     name="loader"

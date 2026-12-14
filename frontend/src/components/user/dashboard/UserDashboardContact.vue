@@ -20,7 +20,7 @@
           data-testid="dashboard-contact-link"
         >
           <div
-            class="flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-control bg-surface-strong text-gray-600 transition-transform group-hover:scale-105 dark:text-dark-300"
+            class="flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-control bg-surface-badge text-gray-600 transition-transform group-hover:scale-105 dark:text-dark-300"
           >
             <Icon name="link" size="md" />
           </div>
@@ -47,7 +47,7 @@
           @click="copyToClipboard(entry.value)"
         >
           <div
-            class="flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-control bg-surface-strong text-gray-600 transition-transform group-hover:scale-105 dark:text-dark-300"
+            class="flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-control bg-surface-badge text-gray-600 transition-transform group-hover:scale-105 dark:text-dark-300"
           >
             <Icon name="chat" size="md" />
           </div>
@@ -82,10 +82,10 @@ import { useAppStore } from '@/stores/app'
 import { formatContactUrl, parseContactInfo } from '@/utils/contactInfo'
 
 // UserDashboardContact.vue lists the site's configured contact details on the user
-// dashboard, next to the quick actions. It reads the same public contact setting as the
-// header Contact Us menu through the shared contactInfo parser, so link entries open a
-// new tab and other values copy to the clipboard. The card renders nothing when the
-// setting is empty, leaving the dashboard column without an empty placeholder.
+// dashboard below quick actions for accounts without active plans. It reads
+// the same public contact setting as the header through the shared contactInfo
+// parser. Links open a new tab and other values copy to the clipboard. An
+// empty setting leaves the dashboard column without a contact card.
 
 // Translation, public contact settings, and clipboard feedback supply the card labels
 // and row actions.

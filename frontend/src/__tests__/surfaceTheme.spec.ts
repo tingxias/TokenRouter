@@ -1,7 +1,15 @@
 import { describe, expect, it } from 'vitest'
 import postcss from 'postcss'
 import tailwindConfig from '../../tailwind.config.js'
-import { applyTokens, cssRules, declarations, readSource } from './helpers/sourceSyntax'
+import {
+  applyTokens,
+  attribute,
+  classes,
+  cssRules,
+  declarations,
+  parseVue,
+  readSource,
+} from './helpers/sourceSyntax'
 
 // surfaceTheme.spec.ts verifies the unified light and dark surface, Dual-Ink,
 // border-calibration, link-underline, and empty-state contracts across Tailwind
@@ -17,13 +25,20 @@ const rootRules = cssRules(parsedStyle, ':root')
 const darkRules = cssRules(parsedStyle, 'html.dark')
 
 // SURFACE_TIERS pairs Tailwind surface keys with their root CSS channel variables
-// and exact RGB triplets for both light and dark themes.
+// and expected channel values or aliases for both light and dark themes.
 const SURFACE_TIERS = [
   ['canvas', '--surface-canvas-rgb', '--surface-canvas', '252 252 254', '10 10 11'],
   ['DEFAULT', '--surface-base-rgb', '--surface-base', '255 255 255', '15 15 16'],
   ['subtle', '--surface-subtle-rgb', '--surface-subtle', '250 250 250', '19 19 21'],
   ['hover', '--surface-hover-rgb', '--surface-hover', '244 244 245', '23 23 26'],
   ['strong', '--surface-strong-rgb', '--surface-strong', '228 228 231', '39 39 42'],
+  [
+    'badge',
+    '--surface-badge-rgb',
+    '--surface-badge',
+    'var(--surface-hover-rgb)',
+    'var(--surface-strong-rgb)',
+  ],
   ['inverse', '--surface-inverse-rgb', '--surface-inverse', '24 24 27', '15 15 16'],
   ['selected', '--surface-selected-rgb', '--surface-selected', '245 251 255', '14 31 35'],
 ] as const
@@ -125,6 +140,7 @@ describe('surface theme', () => {
     '.card',
     '.input',
     '.btn-secondary',
+    '.control-surface',
     '.table th',
     '.dropdown',
     '.action-menu',
@@ -134,10 +150,34 @@ describe('surface theme', () => {
     expect(cssRules(parsedStyle, selector).flatMap(applyTokens)).toContain('bg-surface')
   })
 
-  // Unselected interactive controls, menu items, sidebar links, and table rows must
-  // share the unified hover surface token across both light and dark themes.
+  // Buttons, the global search trigger and closed pickers share the field
+  // hover fill. A second border or shadow change would amplify the contrast.
+  it('keeps neutral control borders stable on hover and distinct when expanded', () => {
+    const [hover] = cssRules(parsedStyle, '.input:read-write:hover:not(:focus)')
+    expect(applyTokens(hover)).toEqual(['bg-surface-hover'])
+    const selector = hover.selectors.find((item) => item.startsWith(':is('))
+    for (const control of ['.btn-secondary', '.control-surface', '.input-trigger']) {
+      expect(selector).toContain(control)
+      expect(
+        cssRules(parsedStyle, control)
+          .flatMap(applyTokens)
+          .filter((token) => token.includes('hover:')),
+      ).toEqual([])
+      expect(
+        cssRules(parsedStyle, `${control}:where([aria-expanded='true'])`).flatMap(applyTokens),
+      ).toEqual(['border-black/[0.22]', 'dark:border-dark-400/80'])
+    }
+    expect(selector).toContain(':disabled')
+    expect(selector).toContain("[aria-expanded='true']")
+    const trigger = parseVue('components/layout/search/GlobalSearchTrigger.vue').elements.find(
+      (element) => attribute(element, 'data-testid') === 'global-search-trigger',
+    )
+    expect(trigger && classes(trigger)).toContain('control-surface')
+  })
+
+  // Unselected menu items, sidebar links, and table rows share the same
+  // hover surface as outlined controls in both light and dark themes.
   it.each([
-    '.btn-secondary',
     '.btn-ghost',
     '.table tbody tr',
     '.dropdown-item',
@@ -149,14 +189,30 @@ describe('surface theme', () => {
     expect(cssRules(parsedStyle, selector).flatMap(applyTokens)).toContain('hover:bg-surface-hover')
   })
 
-  // Recessed tracks, disabled inputs, skeletons, inverse chrome, checkboxes, and
-  // glass utilities must map to their assigned surface tiers without duplicate rules.
+  // The provider menu mixes neutral icons with colored actions. Its edit and
+  // lock tiles should follow the same theme-specific fill as gray table badges.
+  it('shares the gray badge surface with neutral provider menu icons', () => {
+    expect(cssRules(parsedStyle, '.badge-gray').flatMap(applyTokens)).toContain('bg-surface-badge')
+    const { elements } = parseVue('views/admin/providers/ProvidersView.vue')
+    const tiles = elements.filter((element) =>
+      classes(element).includes('provider-tools-menu-icon'),
+    )
+    for (const name of ['edit', 'lock']) {
+      const tile = tiles.find((element) =>
+        element.children.some(
+          (child) => child.type === 1 && child.tag === 'Icon' && attribute(child, 'name') === name,
+        ),
+      )
+      expect(tile && classes(tile)).toContain('bg-surface-badge')
+    }
+  })
+
+  // Several global controls use stronger feedback than resting badges. Keep
+  // recessed inputs, skeletons, progress tracks and inverse surfaces on their
+  // respective tiers as badge colors evolve.
   it('maps recessed, strong, inverse, and translucent component classes to canonical tiers', () => {
     expect(cssRules(parsedStyle, '.input').flatMap(applyTokens)).toEqual(
       expect.arrayContaining(['disabled:bg-surface-subtle', 'disabled:opacity-60']),
-    )
-    expect(cssRules(parsedStyle, '.badge-gray').flatMap(applyTokens)).toEqual(
-      expect.arrayContaining(['bg-surface-hover', 'dark:bg-surface-strong']),
     )
     expect(cssRules(parsedStyle, '.tabs').flatMap(applyTokens)).toContain('bg-surface-subtle')
     expect(cssRules(parsedStyle, '.tab-active').flatMap(applyTokens)).toEqual(
@@ -351,6 +407,7 @@ describe('surface theme', () => {
       '.card',
       '.input',
       '.btn-secondary',
+      '.control-surface',
       '.table-container',
       '.table th',
       '.dropdown',

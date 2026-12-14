@@ -62,7 +62,7 @@
           <div class="space-y-4">
             <div class="flex min-w-0 items-center gap-3">
               <span
-                class="flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-control bg-surface-strong text-gray-700 dark:text-dark-200"
+                class="flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-control bg-surface-badge text-gray-700 dark:text-dark-200"
               >
                 <Icon
                   :name="
@@ -96,7 +96,7 @@
                   route prefix when generating the document preview path.
                 -->
                 <div
-                  class="flex min-h-9 overflow-hidden rounded-control border border-primary-900/10 bg-surface transition duration-fast focus-within:border-black/30 dark:border-dark-600 dark:focus-within:border-dark-400"
+                  class="input-frame flex min-h-9 overflow-hidden rounded-control border-primary-900/10 bg-surface dark:border-dark-600"
                 >
                   <span
                     class="inline-flex flex-shrink-0 items-center border-r border-primary-900/10 bg-surface-subtle px-3 text-sm text-gray-500 dark:border-dark-600 dark:text-dark-400"
@@ -105,12 +105,16 @@
                   </span>
                   <input
                     :id="`login-agreement-${index}-slug`"
+                    :aria-describedby="`login-agreement-${index}-slug-hint`"
                     v-model="doc.id"
                     type="text"
                     class="min-w-0 flex-1 border-0 bg-transparent px-3 text-sm text-ink outline-none placeholder:text-ink-muted focus:ring-0"
                     placeholder="usage-policy"
                   />
                 </div>
+                <p :id="`login-agreement-${index}-slug-hint`" class="input-hint">{{
+                  t('admin.settings.loginAgreement.documentSlugHint')
+                }}</p>
               </div>
             </div>
             <!--

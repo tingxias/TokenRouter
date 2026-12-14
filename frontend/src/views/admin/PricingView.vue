@@ -98,7 +98,7 @@
 
           <template #cell-group_count="{ row }">
             <span
-              class="inline-flex items-center rounded-compact bg-surface-strong px-2 py-0.5 text-xs font-medium text-gray-800 dark:text-gray-300"
+              class="inline-flex items-center rounded-compact bg-surface-badge px-2 py-0.5 text-xs font-medium text-gray-800 dark:text-gray-300"
             >
               {{ (row.group_ids || []).length }}
               {{ t('admin.pricing.groupsUnit', 'groups') }}
@@ -107,7 +107,7 @@
 
           <template #cell-pricing_count="{ row }">
             <span
-              class="inline-flex items-center rounded-compact bg-surface-strong px-2 py-0.5 text-xs font-medium text-gray-800 dark:text-gray-300"
+              class="inline-flex items-center rounded-compact bg-surface-badge px-2 py-0.5 text-xs font-medium text-gray-800 dark:text-gray-300"
             >
               {{ (row.model_pricing || []).length }}
               {{ t('admin.pricing.pricingUnit', 'pricing rules') }}
@@ -324,13 +324,12 @@
                   <label
                     v-for="group in allGroups"
                     :key="group.id"
-                    class="inline-flex max-w-full cursor-pointer items-center gap-2 rounded-control border p-1.5 transition-colors hover:bg-surface-hover"
-                    :class="[
-                      section.group_ids.includes(group.id)
-                        ? 'border-black/30 bg-surface text-gray-900 dark:border-dark-400 dark:bg-surface-subtle dark:text-white'
-                        : 'border-transparent',
-                      isGroupInOtherPricingConfig(group.id) ? 'cursor-not-allowed opacity-40' : '',
-                    ]"
+                    class="inline-flex max-w-full items-center gap-2 rounded-control p-1.5 transition-colors hover:bg-surface-hover"
+                    :class="
+                      isGroupInOtherPricingConfig(group.id)
+                        ? 'cursor-not-allowed opacity-40'
+                        : 'cursor-pointer'
+                    "
                   >
                     <input
                       type="checkbox"
@@ -410,7 +409,7 @@
                         :class="
                           rule.group_ids.includes(gid)
                             ? 'border-black/30 bg-surface text-gray-900 dark:border-dark-400 dark:bg-surface-subtle dark:text-white'
-                            : 'border-gray-200 hover:bg-surface-strong dark:border-dark-600'
+                            : 'control-surface'
                         "
                       >
                         <input
@@ -1536,6 +1535,6 @@ onUnmounted(() => {
 }
 
 .pricing-tab-inactive {
-  @apply border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300 dark:text-gray-400 dark:hover:text-gray-300;
+  @apply border-transparent text-gray-500 hover:bg-surface-hover hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-300;
 }
 </style>

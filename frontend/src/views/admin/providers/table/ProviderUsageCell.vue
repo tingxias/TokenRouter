@@ -91,7 +91,7 @@
           </span>
           <button
             type="button"
-            class="inline-flex items-center gap-0.5 rounded-compact px-1.5 py-0.5 text-xs font-medium text-gray-600 hover:bg-surface-hover hover:text-gray-900 dark:text-dark-300 dark:hover:text-white transition-colors"
+            class="inline-flex items-center gap-0.5 rounded-compact px-1.5 py-0.5 text-xs font-medium text-gray-600 enabled:hover:bg-surface-hover enabled:hover:text-gray-900 dark:text-dark-300 dark:enabled:hover:text-white transition-colors"
             :disabled="activeQueryLoading"
             @click="loadActiveUsage"
           >
@@ -139,7 +139,7 @@
           <template #pre-actions>
             <button
               type="button"
-              class="inline-flex items-center gap-0.5 rounded-compact px-1.5 py-0.5 text-xs font-medium text-gray-600 transition-colors hover:bg-surface-hover hover:text-gray-900 disabled:cursor-not-allowed disabled:opacity-50 dark:text-dark-300 dark:hover:text-white"
+              class="inline-flex items-center gap-0.5 rounded-compact px-1.5 py-0.5 text-xs font-medium text-gray-600 transition-colors enabled:hover:bg-surface-hover enabled:hover:text-gray-900 disabled:cursor-not-allowed disabled:opacity-50 dark:text-dark-300 dark:enabled:hover:text-white"
               :disabled="activeQueryLoading"
               @click="loadActiveUsage"
             >
@@ -302,7 +302,7 @@
       <div v-if="!loading" class="mt-0.5 flex items-center justify-end gap-1.5 lg:justify-start">
         <button
           type="button"
-          class="inline-flex items-center gap-0.5 rounded-compact px-1.5 py-0.5 text-xs font-medium text-gray-600 transition-colors hover:bg-surface-hover hover:text-gray-900 disabled:cursor-not-allowed disabled:opacity-50 dark:text-dark-300 dark:hover:text-white"
+          class="inline-flex items-center gap-0.5 rounded-compact px-1.5 py-0.5 text-xs font-medium text-gray-600 transition-colors enabled:hover:bg-surface-hover enabled:hover:text-gray-900 disabled:cursor-not-allowed disabled:opacity-50 dark:text-dark-300 dark:enabled:hover:text-white"
           :disabled="activeQueryLoading"
           @click="loadActiveUsage"
         >
@@ -481,7 +481,7 @@
         <div
           class="flex flex-wrap items-center justify-end gap-1.5 text-xs text-gray-500 dark:text-gray-400 lg:justify-start"
         >
-          <span class="whitespace-nowrap rounded-compact bg-surface-strong px-1.5 py-0.5">
+          <span class="whitespace-nowrap rounded-compact bg-surface-badge px-1.5 py-0.5">
             {{ qoderQuotaCreditsLabel }}
           </span>
           <span
@@ -492,14 +492,14 @@
           </span>
           <span
             v-if="usageInfo.qoder_quota.snapshot_from_provider"
-            class="whitespace-nowrap rounded-compact bg-surface-strong px-1.5 py-0.5"
+            class="whitespace-nowrap rounded-compact bg-surface-badge px-1.5 py-0.5"
           >
             cached
           </span>
         </div>
         <button
           type="button"
-          class="inline-flex items-center gap-0.5 rounded-compact px-1.5 py-0.5 text-xs font-medium text-gray-600 hover:bg-surface-hover hover:text-gray-900 disabled:cursor-not-allowed disabled:opacity-50 dark:text-dark-300 dark:hover:text-white transition-colors"
+          class="inline-flex items-center gap-0.5 rounded-compact px-1.5 py-0.5 text-xs font-medium text-gray-600 enabled:hover:bg-surface-hover enabled:hover:text-gray-900 disabled:cursor-not-allowed disabled:opacity-50 dark:text-dark-300 dark:enabled:hover:text-white transition-colors"
           :disabled="activeQueryLoading"
           @click="loadActiveUsage"
         >
@@ -521,7 +521,7 @@
         </div>
         <button
           type="button"
-          class="inline-flex items-center gap-0.5 rounded-compact px-1.5 py-0.5 text-xs font-medium text-gray-600 hover:bg-surface-hover hover:text-gray-900 disabled:cursor-not-allowed disabled:opacity-50 dark:text-dark-300 dark:hover:text-white transition-colors"
+          class="inline-flex items-center gap-0.5 rounded-compact px-1.5 py-0.5 text-xs font-medium text-gray-600 enabled:hover:bg-surface-hover enabled:hover:text-gray-900 disabled:cursor-not-allowed disabled:opacity-50 dark:text-dark-300 dark:enabled:hover:text-white transition-colors"
           :disabled="activeQueryLoading"
           @click="loadActiveUsage"
         >

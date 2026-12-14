@@ -4,10 +4,10 @@
       type="button"
       @click="toggle"
       :disabled="disabled"
+      :aria-expanded="isOpen"
       :class="[
         'input input-trigger',
         'text-gray-900 dark:text-gray-100',
-        isOpen && 'select-trigger-open',
         disabled && 'select-trigger-disabled',
       ]"
     >
@@ -90,7 +90,7 @@
                 <!-- Provider count badge -->
                 <span
                   v-if="proxy.provider_count !== undefined"
-                  class="inline-flex flex-shrink-0 items-center rounded-compact bg-surface-strong px-1.5 py-0.5 text-xs text-gray-600 dark:text-gray-400"
+                  class="inline-flex flex-shrink-0 items-center rounded-compact bg-surface-badge px-1.5 py-0.5 text-xs text-gray-600 dark:text-gray-400"
                 >
                   {{ proxy.provider_count }}
                 </span>
@@ -359,14 +359,6 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
-/*
-  The input recipe owns trigger geometry; these rules style open and disabled states.
-  The open state keeps the hover border like Select instead of drawing a halo.
-*/
-.select-trigger-open {
-  @apply border-black/20 dark:border-dark-500;
-}
-
 .select-trigger-disabled {
   @apply cursor-not-allowed bg-surface-subtle opacity-60;
 }

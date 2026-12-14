@@ -104,8 +104,9 @@ docker compose -f deploy/docker-compose.dev.yml up --build
 
 ## 编码约定
 
-- 注释规范：编写、修改或审查手写代码时遵循 [code-comments](../../.agents/skills/code-comments/SKILL.md)（含原无注释代码与私有声明），使用英文并核对实现约束、失败行为与设计原因。审查覆盖新增/修改文件、文件总览及受影响调用方，连贯阅读整文件通过后再报告完成。生成文件由生成命令更新。
-- 文字与文档：文档、提交信息和界面文案遵循 [humanizer](../../.agents/skills/humanizer/SKILL.md)。跨模块不变量同步到 Project Doc，并在关键手写入口标注唯一 `@project-doc` 锚点。
+- 仅在即将编写或修改手写代码、注释或文档字符串时，或用户明确要求审查注释时，加载 [code-comments](../../.agents/skills/code-comments/SKILL.md)。阅读代码、答疑、排查问题、讨论设计和常规代码审查时跳过该技能。排查后需要修复时，在动手修改前加载。
+- 注释使用英文，覆盖原无注释的代码与私有声明。通读新增或修改的文件，检查文件总览和受影响的调用方注释，核对实现约束、失败行为与设计原因。生成文件由生成命令更新。
+- 将跨模块不变量同步到 Project Doc，并在关键手写入口标注唯一的 `@project-doc` 锚点。
 - 前端框架与文案：使用 Vue 3、TypeScript、Pinia、Vue Router、Vue I18n 与自建组件，组件和样式见[前端 UI 规范](../architecture/frontend_ui_conventions.md)。可见文案写入 `src/i18n/locales/` 且中英文 key 一致。
 - 状态、API 与锁文件：API 类型与请求集中在 `src/api/`（ESLint 禁止 `src/views/` 与 `src/components/` 直接调用全局 `fetch`），跨页状态放入 store 或 composable，避免在 view 中重复协议。改动依赖须同步更新 `frontend/pnpm-lock.yaml`（CI 使用冻结锁文件）。
 - 按需 vendor 分包：入口静态依赖会触发 `vendor-misc` 的 `modulepreload`，`frontend/vite.config.ts` 通过 Rolldown `codeSplitting` 将支付页动态导入的 Stripe、Airwallex（加载时预取远程脚本，须与同命名空间依赖同包）以及创作台和认证背景使用的 Fabric、Cropper（含 `@cropper/*`）、Lottie 拆成独立 vendor 包。调整分包后须核对生产构建 `index.html` 的 `modulepreload` 与依赖图，确保仅由对应流程触发加载。
@@ -395,7 +396,7 @@ make security
 
 ### 本地文件与文档维护
 
-- 本地排除文件：`SYNC.md` 与 `refactor/` 受 `.gitignore` 保护不提交；Codex 计划模式按项目指令将计划保存至 `.agents/plans/`（不纳入提交）。勿覆盖来源不明的工作区修改。
+- `.gitignore` 已排除 `SYNC.md` 与 `refactor/`，请勿提交这些本地文件。勿覆盖来源不明的工作区修改。
 - Project Doc 同步：按[工程文档目录](../index.md)评估文档影响，遵循 `project-doc` 上下文复用规则。架构、领域不变量、接口或运维流程变更时同步更新正文、目录与锚点；局部实现细节不单独成文，README 保持精简入口。
 
 ## 同步上游

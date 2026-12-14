@@ -478,7 +478,7 @@ watch(
         </h3>
         <!-- Manual refresh action -->
         <button
-          class="flex h-7 w-7 shrink-0 items-center justify-center rounded-control border border-gray-200 bg-surface p-0 text-xs font-semibold text-gray-700 transition-colors hover:bg-surface-hover disabled:cursor-not-allowed disabled:opacity-50 dark:border-dark-600 dark:text-gray-300"
+          class="flex h-7 w-7 shrink-0 items-center justify-center rounded-control border control-surface p-0 text-xs font-semibold text-gray-700 disabled:cursor-not-allowed disabled:opacity-50 dark:text-gray-300"
           :disabled="loading"
           :title="t('common.refresh')"
           data-test="concurrency-refresh"
@@ -773,7 +773,7 @@ watch(
               </span>
               <span
                 v-else
-                class="inline-flex items-center gap-1 rounded-compact bg-surface-strong px-1.5 py-0.5 text-xs font-medium text-gray-700 dark:text-dark-300"
+                class="inline-flex items-center gap-1 rounded-compact bg-surface-badge px-1.5 py-0.5 text-xs font-medium text-gray-700 dark:text-dark-300"
               >
                 {{ t('admin.ops.providerAvailability.unavailable') }}
               </span>

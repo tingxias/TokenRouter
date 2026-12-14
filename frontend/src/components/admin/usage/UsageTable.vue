@@ -9,7 +9,7 @@
       </span>
       <button
         type="button"
-        class="inline-flex items-center gap-1 rounded-compact px-2 py-1 text-xs font-medium text-gray-600 transition-colors hover:bg-surface-hover hover:text-gray-900 disabled:cursor-not-allowed disabled:opacity-50 dark:text-dark-300 dark:hover:text-white"
+        class="inline-flex items-center gap-1 rounded-compact px-2 py-1 text-xs font-medium text-gray-600 transition-colors enabled:hover:bg-surface-hover enabled:hover:text-gray-900 disabled:cursor-not-allowed disabled:opacity-50 dark:text-dark-300 dark:enabled:hover:text-white"
         :disabled="ipGeoBatchLoading || pendingIpCount === 0"
         @click="handleBatchFetchIpGeo"
       >
@@ -164,7 +164,7 @@
               v-if="showProtocolConversion && row.protocol_conversion"
               type="button"
               data-testid="protocol-conversion-info-button"
-              class="group relative flex h-4 w-4 shrink-0 cursor-help items-center justify-center rounded-full bg-surface-hover text-gray-400 transition-colors hover:bg-surface-strong hover:text-gray-900 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary-500/40 dark:text-gray-500 dark:hover:text-white"
+              class="group relative flex h-4 w-4 shrink-0 cursor-help items-center justify-center rounded-full bg-surface-subtle text-gray-400 transition-colors hover:bg-surface-hover hover:text-gray-900 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary-500/40 dark:text-gray-500 dark:hover:text-white"
               :aria-label="t('requests.protocolConversion.title')"
               :title="t('requests.protocolConversion.title')"
               @mouseenter="showConversionTooltip($event, row)"
@@ -313,7 +313,7 @@
               @mouseleave="hideTokenTooltip"
             >
               <div
-                class="flex h-4 w-4 cursor-help items-center justify-center rounded-full bg-surface-hover transition-colors group-hover:bg-surface-strong"
+                class="flex h-4 w-4 cursor-help items-center justify-center rounded-full bg-surface-subtle transition-colors group-hover:bg-surface-hover"
               >
                 <Icon
                   name="infoCircle"
@@ -360,7 +360,7 @@
                 @mouseleave="hideTooltip"
               >
                 <div
-                  class="flex h-4 w-4 cursor-help items-center justify-center rounded-full bg-surface-hover transition-colors group-hover:bg-surface-strong"
+                  class="flex h-4 w-4 cursor-help items-center justify-center rounded-full bg-surface-subtle transition-colors group-hover:bg-surface-hover"
                 >
                   <Icon
                     name="infoCircle"
@@ -431,7 +431,7 @@
             <button
               v-if="row.detailed_timing"
               type="button"
-              class="group relative flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-surface-hover text-gray-400 transition-colors hover:bg-surface-strong hover:text-gray-900 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary-500/40 dark:text-gray-500 dark:hover:text-white"
+              class="group relative flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-surface-subtle text-gray-400 transition-colors hover:bg-surface-hover hover:text-gray-900 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary-500/40 dark:text-gray-500 dark:hover:text-white"
               :aria-label="t('usage.detailedTiming')"
               :title="t('usage.detailedTiming')"
               @mouseenter="showTimingTooltip($event, row)"
@@ -1057,10 +1057,10 @@
                 getUsageServiceTierLabel(tooltipData?.service_tier, t)
               }}</span>
             </div>
-            <div class="flex items-center justify-between gap-6">
+            <div v-if="showUsageRate" class="flex items-center justify-between gap-6">
               <span class="text-gray-400">{{ t('usage.rate') }}</span>
               <span class="font-semibold text-blue-400"
-                >{{ formatMultiplier(tooltipData?.rate_multiplier || 1) }}x</span
+                >{{ formatMultiplier(tooltipData?.rate_multiplier ?? 1) }}x</span
               >
             </div>
             <div v-if="showStandardCost" class="flex items-center justify-between gap-6">
@@ -1328,6 +1328,8 @@ interface Props {
   serverSideSort?: boolean // server sorting event flag
   defaultSortKey?: string // initial sorted column key
   defaultSortOrder?: 'asc' | 'desc' // initial sort direction value
+  // Only the administrator usage page may show rates hidden by the recorded group.
+  showHiddenRates?: boolean
   showProviderBilling?: boolean // provider charge visibility flag
   // showStandardCost controls detailed standard charge visibility; user pages disable it
   // when presenting only actual user charges.
@@ -1357,6 +1359,7 @@ const props = withDefaults(defineProps<Props>(), {
   serverSideSort: false,
   defaultSortKey: '',
   defaultSortOrder: 'asc',
+  showHiddenRates: false,
   showProviderBilling: true,
   showStandardCost: true,
   showUpstreamEndpoint: true,
@@ -1516,6 +1519,15 @@ const tooltipReady = ref(false)
 const tooltipRef = ref<HTMLElement | null>(null)
 const tooltipPosition = ref<TooltipPosition>({ x: 0, y: 0, arrowY: 0, placement: 'overlay' })
 const tooltipData = ref<AdminUsageLog | null>(null)
+
+// showUsageRate follows the group recorded for this request. When that group
+// cannot be resolved, only administrators can see the historical rate.
+const showUsageRate = computed(() => {
+  const row = tooltipData.value
+  if (!row) return false
+  if (props.showHiddenRates) return true
+  return row.group ? !row.group.hide_rate_multiplier : row.group_id == null
+})
 
 // tokenTooltipVisible, tokenTooltipReady, tokenTooltipRef, tokenTooltipPosition, and
 // tokenTooltipData coordinate the token panel: selection and mounting precede measured
@@ -1772,7 +1784,7 @@ const getRequestTypeBadgeClass = (row: AdminUsageLog): string => {
     return 'bg-violet-100 text-violet-800 dark:bg-violet-900 dark:text-violet-200'
   if (requestType === 'stream')
     return 'bg-blue-100 text-blue-800 dark:bg-blue-900 dark:text-blue-200'
-  if (requestType === 'sync') return 'bg-surface-strong text-gray-800 dark:text-dark-100'
+  if (requestType === 'sync') return 'bg-surface-badge text-gray-800 dark:text-dark-100'
   return 'bg-amber-100 text-amber-800 dark:bg-amber-900 dark:text-amber-200'
 }
 

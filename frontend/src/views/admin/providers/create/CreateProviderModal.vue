@@ -6,39 +6,30 @@
     :body-scroll="false"
     @close="handleClose"
   >
-    <!-- OAuth providers show the configuration and authorization steps. -->
-    <div v-if="isOAuthFlow" class="mb-4 flex shrink-0 items-center justify-center">
-      <div class="flex items-center gap-4">
-        <div class="flex items-center gap-2">
+    <!-- Only the current OAuth step carries the primary color. Completed
+         steps replace their number with a check as authorization advances. -->
+    <div v-if="isOAuthFlow" class="mb-4 flex shrink-0 items-center justify-center gap-4">
+      <template v-for="position in 2" :key="position">
+        <div v-if="position === 2" class="h-0.5 w-8 bg-surface-strong" aria-hidden="true" />
+        <div class="flex items-center gap-2" :aria-current="step === position ? 'step' : undefined">
           <span
-            :class="[
-              'flex h-8 w-8 items-center justify-center rounded-full text-sm font-semibold',
-              step >= 1
-                ? 'bg-gray-900 text-white dark:bg-dark-50 dark:text-dark-900'
-                : 'bg-surface-subtle text-gray-600 dark:text-dark-300',
-            ]"
-            >1</span
+            class="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-sm font-semibold"
+            :class="
+              step > position
+                ? 'badge-success'
+                : step === position
+                  ? 'badge-primary'
+                  : 'bg-surface-subtle text-gray-600 dark:text-dark-300'
+            "
           >
-          <span class="text-sm font-medium text-gray-700 dark:text-gray-300">{{
-            t('admin.providers.oauth.authMethod')
-          }}</span>
+            <Icon v-if="step > position" name="check" size="sm" :animate-on-hover="false" />
+            <template v-else>{{ position }}</template>
+          </span>
+          <span class="text-sm font-medium text-gray-700 dark:text-gray-300">
+            {{ position === 1 ? t('admin.providers.oauth.authMethod') : oauthStepTitle }}
+          </span>
         </div>
-        <div class="h-0.5 w-8 bg-surface-strong" />
-        <div class="flex items-center gap-2">
-          <span
-            :class="[
-              'flex h-8 w-8 items-center justify-center rounded-full text-sm font-semibold',
-              step >= 2
-                ? 'bg-gray-900 text-white dark:bg-dark-50 dark:text-dark-900'
-                : 'bg-surface-subtle text-gray-600 dark:text-dark-300',
-            ]"
-            >2</span
-          >
-          <span class="text-sm font-medium text-gray-700 dark:text-gray-300">{{
-            oauthStepTitle
-          }}</span>
-        </div>
-      </div>
+      </template>
     </div>
 
     <!-- Step one collects provider configuration. -->
@@ -711,7 +702,7 @@
                     'rounded-control border-2 border-dashed px-4 py-4 transition-colors',
                     vertexServiceAccountDragActive
                       ? 'border-gray-900 bg-surface-strong dark:border-dark-300'
-                      : 'border-gray-300 bg-surface-subtle hover:border-gray-400 dark:border-dark-500 dark:hover:border-dark-400',
+                      : 'control-surface bg-surface-subtle',
                   ]"
                   @dragenter.prevent="vertexServiceAccountDragActive = true"
                   @dragover.prevent="vertexServiceAccountDragActive = true"
@@ -5017,6 +5008,6 @@ const handleCookieAuth = async (sessionKey: string) => {
 
 <style scoped>
 .provider-choice-badge {
-  @apply rounded-compact bg-surface-strong px-2 py-0.5 text-xs font-medium text-gray-600 dark:text-gray-300;
+  @apply rounded-compact bg-surface-badge px-2 py-0.5 text-xs font-medium text-gray-600 dark:text-gray-300;
 }
 </style>

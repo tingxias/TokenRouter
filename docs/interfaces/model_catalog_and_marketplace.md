@@ -103,8 +103,9 @@
 - 响应字段 `is_exclusive` 标识专属分组。前端在品牌标签前显示金色皇冠「专属」胶囊并将专属分组置顶，两类内部按后台顺序和 ID 排序，不因临时价格或实时错误重排。
 - 公开市场不读取个人分组权限，个人市场排除 `DisabledPublicGroups` 中的公开分组（与创建 API Key 的分组绑定规则一致），价格沿用分组报价（不叠加个人倍率或团队范围）。切换账户立即清空旧目录，请求代次与账户身份校验阻止迟到响应写回。
 - 展示品牌优先取 `display_brand`，为空时取分组名。公开分组返回描述、品牌、倍率和模型数，不暴露单一上游平台；模型保留自身厂商与能力信息，与展示品牌无关。
-- 分组「基本信息」提供「显示最高优惠标签」和「显示倍率标签」（默认开启），存在 `routing_policy.features_config` 的 `hide_marketplace_max_discount` 和 `hide_marketplace_rate_multiplier`（`true` 隐藏，随创建、编辑、复制保存）。
-- 市场接口将上述开关下发为 `hide_max_discount` 和 `hide_rate_multiplier` 供前端隐藏标题徽章，不影响计价与兑换计算；最高优惠标签仍要求存在有效折扣。
+- 分组「基本信息」的两个展示开关独立，随创建、编辑、复制保存到 `routing_policy.features_config`。仅布尔值 `true` 表示隐藏。「模型广场展示」下的 `hide_marketplace_max_discount` 对应市场响应的 `hide_max_discount`，最高优惠标签还要求存在有效折扣。
+- 「计费与状态 → 向用户显示倍率」使用 `hide_marketplace_rate_multiplier`。市场、可用分组和密钥、使用记录内嵌分组通过 `hide_rate_multiplier` 传递显示偏好。关闭时，模型广场、密钥分组标签、选组和换组菜单、使用记录费用详情均隐藏该组的基础、个人和实际计费倍率。接口保留数值，报价、结算、兑换和管理端展示不变。
+- 用户使用记录和[新生成的 CSV](http_api.md#usage_export_tasks_api) 按请求记录的分组读取当前显示偏好，不使用密钥当前绑定。若记录有分组 ID 但已无法加载分组，也隐藏倍率。用户 CSV 保留列结构，隐藏行的倍率单元格留空。
 - 分组「基本信息」的「模型广场展示」区另提供按需运行数据开关，存在 `routing_policy.features_config.marketplace_runtime_metrics`（含 `ttft`、`tps`、`cache_hit_rate`、`avg_duration` 四项布尔值，默认全部关闭）。市场接口将已开启项按固定顺序下发为 `runtime_metrics`；为空时前端隐藏卡片标题旁的图表入口，服务端拒绝对应查询。
 - 按需运行数据通过 `GET /api/v1/marketplace/groups/:group_id/models/metrics`（公开非专属分组）与 `GET /api/v1/marketplace/available/groups/:group_id/models/metrics`（已登录个人可见分组，`Cache-Control: private, no-store`）按 `(group_id, model)` 查询，最长 90 天（`hour` 粒度限 7 天，默认 48 小时内按小时、超出按天）。响应仅返回该分组已启用的质量指标加权均值与时间桶曲线，不暴露绝对请求数，样本少于 10 条时以 `low_sample=true` 提示。
 
@@ -230,8 +231,8 @@ v2 目录按提供商和完整型号解析服务记录，通过 `canonical_id` �
 
 ### 媒体单价与特例规则
 
-- 价格配置的图片输入、输出单价覆盖每个目录阶梯（仅修改请求副本），手动零值与未填在各档含义一致：图片输入未填或为零按所在档文本输入价计费，图片输出未填或为零则不收图片 token 费。
-- 默认目录的图片输出价区分显式零价与缺失：目录或补充明确给 0 时按免费结算，仅该桶缺失时回退文本输出价。
+- 共享价卡和提供商成本规则分别设置图片输入单价 `image_input_price`。留空时沿用当前档的文本输入价，填 `0` 时免费。单独填写的正数单价只适用于未缓存的图片输入。图片输出单价留空或填 `0` 都免费。
+- 默认目录和补充文件中，图片输入或输出单价为 `0` 时，对应的图片 token 免费。缺少单价时，图片输入沿用文本输入价，图片输出沿用文本输出价。
 - 原厂 Gemini 生图条目（不适用于 Deep Research 和中继）的文本、图像输入与图像输出独立报价，补充文件填补缺失维度且目录现价优先，管理员可通过价格配置覆盖用户单价（见 [Google 官方定价](https://ai.google.dev/gemini-api/docs/pricing)）。
 - 文本输出模型缺少完整文本输入输出价时，token 报价保持未定价，独立媒体价仍可查询，明确零价有效。
 - OpenAI `gpt-image-1-mini` 若同时声明文本输出但只有图像输出价，保留图像输出并使用目录图像 token 费率（见 [OpenAI 模型说明](https://developers.openai.com/api/docs/models/gpt-image-1-mini)）。
@@ -293,7 +294,7 @@ v2 目录按提供商和完整型号解析服务记录，通过 `canonical_id` �
 | 接口 | 用途与规则 |
 | --- | --- |
 | `GET /api/v1/admin/pricing/defaults` | 按模型名、平台、计费模式筛选分页；平台标签仅标明来源，不作为自定义价卡查价维度 |
-| `.../defaults/model`、`.../defaults/models` | 按模型自动填价和统一模型名查询，无需上游平台参数 |
+| `.../defaults/model`、`.../defaults/models` | 按模型自动填价和统一模型名查询，无需上游平台参数。单模型响应在目录缺少图片输入价时省略 `image_input_price`，明确免费时返回 `0` |
 | `POST /api/v1/admin/pricing/defaults/update` | 工具栏蓝色「更新目录」按钮调用：有远程来源时重下目录并加载本地补充，无远程来源时重载本地目录与补充；请求中禁用防重，成功保留筛选重查，失败报错并保持列表 |
 
 查询与展示语义：

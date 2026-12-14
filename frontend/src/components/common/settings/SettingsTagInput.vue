@@ -1,7 +1,5 @@
 <template>
-  <div
-    class="flex min-h-9 flex-wrap items-center gap-2 rounded-control border border-black/8 bg-surface p-2 transition duration-fast focus-within:border-black/30 dark:border-dark-600 dark:focus-within:border-dark-400"
-  >
+  <div class="input-frame flex min-h-9 flex-wrap items-center gap-2 rounded-control bg-surface p-2">
     <span
       v-for="tag in tags"
       :key="tag"
@@ -11,7 +9,7 @@
       <span>{{ tag }}</span>
       <button
         type="button"
-        class="rounded-full text-gray-500 hover:bg-surface-strong hover:text-gray-700 dark:text-dark-300 dark:hover:text-white"
+        class="rounded-full text-gray-500 transition-colors hover:bg-surface-hover hover:text-gray-700 dark:text-dark-300 dark:hover:text-white"
         :aria-label="removeLabel?.(tag)"
         @click="emit('remove', tag)"
       >

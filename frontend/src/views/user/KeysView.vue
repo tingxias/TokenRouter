@@ -53,6 +53,7 @@
               </button>
               <div class="relative" ref="columnDropdownRef">
                 <button
+                  :aria-expanded="showColumnDropdown"
                   @click.stop="showColumnDropdown = !showColumnDropdown"
                   class="btn btn-secondary shrink-0 btn-icon"
                   :title="t('keys.columnSettings')"
@@ -225,6 +226,7 @@
                   v-if="row.group"
                   :name="row.group.display_name || row.group.name"
                   :display-brand="row.group.display_brand"
+                  :show-rate="!row.group.hide_rate_multiplier"
                   :rate-multiplier="row.group.rate_multiplier"
                   :user-rate-multiplier="userGroupRates[row.group.id]"
                 />
@@ -1254,7 +1256,7 @@
                   'rounded-control px-3 py-1.5 text-sm transition-colors',
                   formData.expiration_preset === days
                     ? 'bg-primary-100 text-primary-700 dark:bg-primary-500/8 dark:text-primary-500'
-                    : 'bg-surface-subtle text-gray-600 hover:bg-surface-strong dark:text-gray-400',
+                    : 'bg-surface-subtle text-gray-600 hover:bg-surface-hover dark:text-gray-400',
                 ]"
               >
                 {{
@@ -1268,7 +1270,7 @@
                   'rounded-control px-3 py-1.5 text-sm transition-colors',
                   formData.expiration_preset === 'custom'
                     ? 'bg-primary-100 text-primary-700 dark:bg-primary-500/8 dark:text-primary-500'
-                    : 'bg-surface-subtle text-gray-600 hover:bg-surface-strong dark:text-gray-400',
+                    : 'bg-surface-subtle text-gray-600 hover:bg-surface-hover dark:text-gray-400',
                 ]"
               >
                 {{ t('keys.customDate') }}
@@ -1516,6 +1518,7 @@ import {
   compositeGroupChipClass,
   concurrencyTone,
   formatKeyResetCountdown,
+  type KeyGroupSelectOption as GroupOption,
   resolveKeyGroupWithModels,
   visibleCompositeGroups,
 } from './keys/keysPresentation'
@@ -1545,17 +1548,6 @@ const formatDateTimeLocal = (isoDate: string): string => {
   const pad = (n: number) => n.toString().padStart(2, '0')
   // Omit seconds and milliseconds to match the datetime-local control's precision.
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`
-}
-
-// GroupOption combines a routing-group identity with labels and rates used by the selector.
-interface GroupOption {
-  search_terms?: string[] // Additional group search aliases.
-  value: number // Routing-group numeric identity.
-  label: string // Group display name.
-  description: string | null // Optional group description text.
-  displayBrand: string | null // Optional badge brand identifier.
-  rate: number // Default group billing multiplier.
-  userRate: number | null // Account-specific multiplier when present.
 }
 
 // Route scope, account presentation, clipboard support, and onboarding state connect key-
