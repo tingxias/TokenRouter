@@ -203,6 +203,7 @@ export interface GroupRoutingPolicy {
 // AdminGroup extends public group information with administrator routing and scheduling
 // configuration.
 export interface AdminGroup extends Group {
+  default_image_model?: string // Blank inherits the gateway image model.
   localization?: LocalizedUpdate<{
     display_name: string // Human-readable display name.
     description: string // Human-readable record description.
@@ -211,6 +212,8 @@ export interface AdminGroup extends Group {
   // Configured in administrator forms and returned by administrative group endpoints for
   // policy editing.
   force_openai_fast?: boolean // Fast-mode compatibility switch.
+  // Independent Persistent permission for this group.
+  openai_persistent_enabled?: boolean // Independent reasoning mode permission.
   openai_fast_policy?: GroupOpenAIFastPolicy // Group acceleration policy.
   openai_fast_allowed_tiers?: GroupOpenAIFastTier[] // Permitted OpenAI accelerated tiers.
   openai_fast_disallowed_action?: GroupOpenAIFastDisallowedAction // Disallowed accelerated tier action.
@@ -272,6 +275,8 @@ export interface CreateGroupRequest {
   session_isolation_enabled?: boolean // Group session isolation.
 
   force_openai_fast?: boolean // Fast-mode compatibility switch.
+  // Omitting this permission allows Persistent on a newly created group, independently of its fixed effort ceiling.
+  openai_persistent_enabled?: boolean // Independent reasoning mode permission.
   openai_fast_policy?: GroupOpenAIFastPolicy // Group acceleration policy.
   openai_fast_allowed_tiers?: GroupOpenAIFastTier[] // Permitted OpenAI accelerated tiers.
   openai_fast_disallowed_action?: GroupOpenAIFastDisallowedAction // Disallowed accelerated tier action.
@@ -295,6 +300,7 @@ export interface CreateGroupRequest {
   models_list_config?: ModelsListConfig // Explicit model list configuration.
   availability_probe_config?: GroupAvailabilityProbeConfig // Group availability probe settings.
   protocol_fallbacks?: Partial<Record<ProtocolID, ProtocolID[]>> // Ordered protocol fallback choices.
+  default_image_model?: string // Blank inherits the gateway image model.
   responses_image_policy?: 'inherit' | 'enabled' | 'disabled' | 'block' // Responses image admission policy.
   allowed_protocols?: ProtocolID[] // Admitted client protocol identifiers.
   allow_messages_dispatch?: boolean // Messages dispatch compatibility switch.
@@ -331,6 +337,8 @@ export interface UpdateGroupRequest {
   status?: 'active' | 'inactive' // Current lifecycle state.
 
   force_openai_fast?: boolean // Fast-mode compatibility switch.
+  // Omitting this field preserves the saved permission, including an explicit denial of Persistent.
+  openai_persistent_enabled?: boolean // Independent reasoning mode permission.
   openai_fast_policy?: GroupOpenAIFastPolicy // Group acceleration policy.
   openai_fast_allowed_tiers?: GroupOpenAIFastTier[] // Permitted OpenAI accelerated tiers.
   openai_fast_disallowed_action?: GroupOpenAIFastDisallowedAction // Disallowed accelerated tier action.
@@ -354,6 +362,7 @@ export interface UpdateGroupRequest {
   models_list_config?: ModelsListConfig // Explicit model list configuration.
   availability_probe_config?: GroupAvailabilityProbeConfig // Group availability probe settings.
   protocol_fallbacks?: Partial<Record<ProtocolID, ProtocolID[]>> // Ordered protocol fallback choices.
+  default_image_model?: string // Blank inherits the gateway image model.
   responses_image_policy?: 'inherit' | 'enabled' | 'disabled' | 'block' // Responses image admission policy.
   allowed_protocols?: ProtocolID[] // Admitted client protocol identifiers.
   allow_messages_dispatch?: boolean // Messages dispatch compatibility switch.

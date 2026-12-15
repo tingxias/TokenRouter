@@ -439,6 +439,7 @@
         v-model="form.allowed_protocols"
         v-model:fallbacks="form.protocol_fallbacks"
         v-model:image-policy="form.responses_image_policy"
+        v-model:default-image-model="form.default_image_model"
       />
       <SettingsSection>
         <SettingToggleRow
@@ -629,6 +630,13 @@
         </Collapse>
       </SettingsSection>
       <SettingsSection :title="t('admin.groups.settings.reasoning')">
+        <SettingToggleRow
+          :id="`${idPrefix}-openai-persistent`"
+          v-model="form.openai_persistent_enabled"
+          :label="t('admin.groups.form.openaiPersistent')"
+          :hint="t('admin.groups.form.openaiPersistentHint')"
+          setting="openai_persistent_enabled"
+        />
         <ReasoningEffortPolicyFields
           ref="reasoningRef"
           data-group-field="reasoning"

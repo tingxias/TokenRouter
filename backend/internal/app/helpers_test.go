@@ -1263,11 +1263,10 @@ func newOpenAIImageChatRejectionHandlerWithPricingConfig(t *testing.T, pricingCo
 	t.Helper()
 	gatewayService, gatewayServiceChoices, _ := newOpenAIExecutionAndSelectionFixture(
 		nil, nil, nil, nil, nil, nil,
-		nil, nil, nil, newOpenAIExecutionCredentialsForTest(nil,
-			nil), nil, nil, pricingConfigService, nil, nil, responseHeaderFilterForTest(nil), nil, nil, nil,
+		nil, nil, nil, newOpenAIExecutionCredentialsForTest(nil), nil, nil, pricingConfigService, nil, nil, responseHeaderFilterForTest(nil), nil, nil, nil,
 	)
 	gatewayService.Recorder = newHTTPCompletionFixture(nil, nil, nil,
-		nil, nil, pricingConfigService, nil, true)
+		nil, nil, pricingConfigService, nil)
 
 	return newOpenAIImageChatRejectionHandlerWithService(t, &httptestkit.ConcurrencyHooks{}, gatewayService, newExecutionAvailabilityForTest(nil,
 
@@ -1296,9 +1295,8 @@ func newOpenAIImageChatRejectionHandlerWithService(t *testing.T, cache *httptest
 
 // newHTTPCompletionFixture binds a recorder to supplied logs, pricing, funding
 // cache, activity, and health observers. A nil config selects multiplier one;
-// otherwise the configured multiplier is used, and openAI chooses the recording
-// mode.
-func newHTTPCompletionFixture(cfg *config.Config, logs usage.UsageLogRepository, calculator *billing.Calculator, eligibility *billing.Eligibility, activity completion.ProviderActivity, modelConfigs *routing.PricingConfigService, health completion.HealthObserver, openAI bool) *completion.Recorder {
+// otherwise the configured multiplier is used.
+func newHTTPCompletionFixture(cfg *config.Config, logs usage.UsageLogRepository, calculator *billing.Calculator, eligibility *billing.Eligibility, activity completion.ProviderActivity, modelConfigs *routing.PricingConfigService, health completion.HealthObserver) *completion.Recorder {
 	f := gatewaytestkit.NewRecording(logs, &gatewaytestkit.SettlementStore{}, nil, false)
 	f.Dependencies.Calculator = calculator
 	f.Dependencies.Health = health
@@ -1309,7 +1307,7 @@ func newHTTPCompletionFixture(cfg *config.Config, logs usage.UsageLogRepository,
 	if cfg != nil {
 		f.Options.DefaultMultiplier = cfg.Billing.FallbackRateMultiplier
 	}
-	return f.Core(nil, openAI)
+	return f.Core(nil)
 }
 
 // Go submits work through Source.Background when that callback is configured,
@@ -1941,18 +1939,9 @@ func newHTTPModeration(t *testing.T, settings moderation.SettingRepository, repo
 	return core
 }
 
-// newOpenAIExecutionCredentialsForTest binds provider rereads and the supplied
-// Grok token source when present. Nil inputs leave their callbacks unset,
-// letting credential tests distinguish an absent capability from an
-// unsuccessful repository read.
-func newOpenAIExecutionCredentialsForTest(repo gatewayprovider.ExecutionProviderStore, grok *providercore.GrokTokenSource) *providercore.OpenAIExecutionCredentials {
+// newOpenAIExecutionCredentialsForTest binds an optional Grok token source.
+func newOpenAIExecutionCredentialsForTest(grok *providercore.GrokTokenSource) *providercore.OpenAIExecutionCredentials {
 	out := &providercore.OpenAIExecutionCredentials{}
-	if repo != nil {
-		out.Parent = func(ctx context.Context, id int64) (*providercore.Record, error) {
-			value, err := repo.GetByID(ctx, id)
-			return gatewayprovider.ExecutionRecord(value), err
-		}
-	}
 	if grok != nil {
 		out.Grok = grok.GetAccessToken
 	}
@@ -2726,10 +2715,9 @@ func newGrokCredentialFailoverHandler(t *testing.T, mode string) (*gatewayHTTPEn
 	completionInput3 := &providercore.DeferredService{}
 	gateway, gatewayChoices, gatewayCredentialPort := newOpenAIExecutionAndSelectionFixture(
 		repo, nil, cfg, nil, nil, nil, upstream,
-		nil, completionInput3, newOpenAIExecutionCredentialsForTest(repo,
-			provider), provider, nil, nil, nil, nil, responseHeaderFilterForTest(cfg), nil, nil, nil,
+		nil, completionInput3, newOpenAIExecutionCredentialsForTest(provider), provider, nil, nil, nil, nil, responseHeaderFilterForTest(cfg), nil, nil, nil,
 	)
-	gateway.Recorder = newHTTPCompletionFixture(cfg, nil, completionInput2, billingCache, completionInput3, nil, nil, true)
+	gateway.Recorder = newHTTPCompletionFixture(cfg, nil, completionInput2, billingCache, completionInput3, nil, nil)
 
 	cache := &httptestkit.ConcurrencyHooks{
 		AcquireUserSlotFn:     func(context.Context, int64, int, string) (bool, error) { return true, nil },
@@ -3506,7 +3494,6 @@ func newGatewayRoutesTestRouterWithGroup(cfg *config.Config, group *routing.Grou
 		nil,
 		nil,
 		nil,
-		nil,
 		cfg,
 	)
 
@@ -3934,7 +3921,7 @@ func legacyBackendModeReader(s *admission.BackendMode) routeidentity.BackendMode
 // Settings is unused; the checks inspect the loaded key, its group assignment,
 // and the composite no-group marker, and record client-business and ingress
 // rejection observations.
-func legacyRouteMiddleware(auth keyhttp.APIKeyAuthMiddleware, keys *apikey.APIKeyService, subscriptions *billing.SubscriptionService, ops *opscore.OpsService, settings *routing.RuntimeSettings, cfg *config.Config) gatewayhttp.RouteMiddleware {
+func legacyRouteMiddleware(auth keyhttp.APIKeyAuthMiddleware, keys *apikey.APIKeyService, subscriptions *billing.SubscriptionService, ops *opscore.OpsService, cfg *config.Config) gatewayhttp.RouteMiddleware {
 	var native *apikey.APIKeyService
 	if keys != nil {
 		native = keys
@@ -3978,7 +3965,6 @@ func RegisterGatewayRoutes(
 	apiKeyService *apikey.APIKeyService,
 	subscriptionService *billing.SubscriptionService,
 	opsService *opscore.OpsService,
-	settingService *routing.RuntimeSettings,
 	cfg *config.Config,
 ) {
 	// Build enabled text receivers around one request activity so route
@@ -4050,7 +4036,7 @@ func RegisterGatewayRoutes(
 	if h.PublicUsage != nil {
 		publicUsage = h.PublicUsage.Usage
 	}
-	gatewayhttp.RegisterGatewayRoutes(r, gatewayhttp.RouteEndpoints{CountTokens: countTokensHTTP, GeminiNative: geminiNativeHTTP, OpenAIText: openAITextHTTP, OpenAITokens: openAITokensHTTP, ResponsesWS: responsesWSHTTP.ResponsesWebSocket, Models: modelsHTTP, Messages: messagesHTTP, Media: mediaHTTP, Auxiliary: auxiliaryHTTP, Live: liveHTTP, Search: searchHTTP, PublicUsage: publicUsage}, legacyRouteMiddleware(apiKeyAuth, apiKeyService, subscriptionService, opsService, settingService, cfg))
+	gatewayhttp.RegisterGatewayRoutes(r, gatewayhttp.RouteEndpoints{CountTokens: countTokensHTTP, GeminiNative: geminiNativeHTTP, OpenAIText: openAITextHTTP, OpenAITokens: openAITokensHTTP, ResponsesWS: responsesWSHTTP.ResponsesWebSocket, Models: modelsHTTP, Messages: messagesHTTP, Media: mediaHTTP, Auxiliary: auxiliaryHTTP, Live: liveHTTP, Search: searchHTTP, PublicUsage: publicUsage}, legacyRouteMiddleware(apiKeyAuth, apiKeyService, subscriptionService, opsService, cfg))
 }
 
 // CheckKey returns billing-service unavailability for every token-count fixture
@@ -5668,8 +5654,8 @@ func newProtocolLabRouter(tb testing.TB, opts labOptions) *protocolLabRouter {
 	recording.Dependencies.Prices = prices
 	recording.GroupPolicies = pricingConfigs
 	recorders := GatewayCompletionRecorders{
-		Forward: recording.Core(nil, false),
-		OpenAI:  recording.Core(nil, true),
+		Forward: recording.Core(nil),
+		OpenAI:  recording.Core(nil),
 	}
 	source.Recorder = recorders.OpenAI
 
@@ -5878,7 +5864,7 @@ func newProtocolLabRouter(tb testing.TB, opts labOptions) *protocolLabRouter {
 	// Leave legacyRouteMiddleware's Ops argument nil so its typed-nil concrete
 	// ErrorLogQueue stays inactive while router-level OpsErrorLoggerMiddleware
 	// dispatches captured entries to the caller's OpsQueue interface.
-	middleware := legacyRouteMiddleware(auth, keys, nil, nil, readers.Routing, cfg)
+	middleware := legacyRouteMiddleware(auth, keys, nil, nil, cfg)
 	middleware.GoogleAPIKeyAuth = gin.HandlerFunc(auth)
 	// Bind readers.Attributes into request context so group ModelAttributeRules
 	// and IR ConversionDialect share the active catalog and profile view.
@@ -6142,7 +6128,6 @@ func buildProtocolLabAntigravityExecutor(
 		Store:      store,
 		Transport:  transport,
 		Gateway:    readers.Gateway,
-		Routing:    readers.Routing,
 		Sticky:     cache,
 		ToolCalls:  toolCalls,
 		Enter:      activity.Enter,

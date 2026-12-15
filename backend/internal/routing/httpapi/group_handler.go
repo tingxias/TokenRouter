@@ -105,6 +105,7 @@ type CreateGroupRequest struct {
 	// inheritance from provider and global settings for Responses image
 	// handling.
 	ResponsesImagePolicy string `json:"responses_image_policy"` // Responses image tool policy
+	DefaultImageModel    string `json:"default_image_model"`    // Empty inherits the default image model.
 	// LegacyAllowedClientProtocols is selected when AllowedProtocols is absent;
 	// a supplied complete protocol set takes precedence over this compatibility
 	// input.
@@ -154,6 +155,9 @@ type CreateGroupRequest struct {
 	// values disable this group gate; user-group overrides take precedence, and
 	// a positive user-wide RPM allowance still applies independently.
 	RPMLimit int `json:"rpm_limit"` // group requests per minute
+	// OpenAIPersistentEnabled defaults to true on creation. Updates retain the
+	// saved permission when the field is omitted.
+	OpenAIPersistentEnabled *bool `json:"openai_persistent_enabled"`
 	// MaxReasoningEffort supplies the ceiling for effort in supported OpenAI or
 	// Anthropic request fields; an empty input leaves that ceiling unconfigured.
 	MaxReasoningEffort string `json:"max_reasoning_effort"` // requested reasoning effort ceiling
@@ -245,7 +249,8 @@ type UpdateGroupRequest struct {
 	// ResponsesImagePolicy retains the stored setting for an empty string;
 	// supply inherit to select provider/global inheritance when clearing a prior
 	// policy.
-	ResponsesImagePolicy string `json:"responses_image_policy"` // Responses image tool policy
+	ResponsesImagePolicy string  `json:"responses_image_policy"` // Responses image tool policy
+	DefaultImageModel    *string `json:"default_image_model"`    // Empty inherits the default image model.
 	// LegacyAllowedClientProtocols is selected when AllowedProtocols is absent;
 	// a supplied complete protocol set takes precedence over this compatibility
 	// input.
@@ -302,6 +307,9 @@ type UpdateGroupRequest struct {
 	// precedence, and a positive user-wide allowance remains independently
 	// applicable.
 	RPMLimit *int `json:"rpm_limit"` // group requests per minute
+	// OpenAIPersistentEnabled defaults to true on creation. Updates retain the
+	// saved permission when the field is omitted.
+	OpenAIPersistentEnabled *bool `json:"openai_persistent_enabled"`
 	// MaxReasoningEffort retains the stored ceiling when nil; an empty string
 	// clears the cap on effort from supported OpenAI or Anthropic request fields.
 	MaxReasoningEffort *string `json:"max_reasoning_effort"` // requested reasoning effort ceiling
@@ -565,6 +573,7 @@ func (h *GroupHandler) Create(c *gin.Context) {
 		AllowedProtocols:                req.AllowedProtocols,
 		ProtocolFallbacks:               req.ProtocolFallbacks,
 		ResponsesImagePolicy:            req.ResponsesImagePolicy,
+		DefaultImageModel:               req.DefaultImageModel,
 		AllowMessagesDispatch:           req.AllowMessagesDispatch,
 		AllowLive:                       req.AllowLive,
 		ForceOpenAIFast:                 req.ForceOpenAIFast,
@@ -582,6 +591,7 @@ func (h *GroupHandler) Create(c *gin.Context) {
 		ModelsListConfig:                req.ModelsListConfig,
 		AvailabilityProbeConfig:         req.AvailabilityProbeConfig,
 		RPMLimit:                        req.RPMLimit,
+		OpenAIPersistentEnabled:         req.OpenAIPersistentEnabled,
 		MaxReasoningEffort:              req.MaxReasoningEffort,
 		MaxReasoningEffortOverLimit:     req.MaxReasoningEffortOverLimit,
 		ReasoningEffortMappings:         req.ReasoningEffortMappings,
@@ -710,6 +720,7 @@ func (h *GroupHandler) Update(c *gin.Context) {
 		AllowedProtocols:                req.AllowedProtocols,
 		ProtocolFallbacks:               req.ProtocolFallbacks,
 		ResponsesImagePolicy:            req.ResponsesImagePolicy,
+		DefaultImageModel:               req.DefaultImageModel,
 		AllowMessagesDispatch:           req.AllowMessagesDispatch,
 		AllowLive:                       req.AllowLive,
 		ForceOpenAIFast:                 req.ForceOpenAIFast,
@@ -727,6 +738,7 @@ func (h *GroupHandler) Update(c *gin.Context) {
 		ModelsListConfig:                req.ModelsListConfig,
 		AvailabilityProbeConfig:         req.AvailabilityProbeConfig,
 		RPMLimit:                        req.RPMLimit,
+		OpenAIPersistentEnabled:         req.OpenAIPersistentEnabled,
 		MaxReasoningEffort:              req.MaxReasoningEffort,
 		MaxReasoningEffortOverLimit:     req.MaxReasoningEffortOverLimit,
 		ReasoningEffortMappings:         req.ReasoningEffortMappings,

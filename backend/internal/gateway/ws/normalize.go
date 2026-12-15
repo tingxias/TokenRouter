@@ -9,6 +9,7 @@ import (
 	"github.com/tidwall/gjson"
 
 	"github.com/TokenFlux/TokenRouter/internal/gateway/requeststate"
+	wire "github.com/TokenFlux/TokenRouter/internal/protocol/openai"
 	"github.com/TokenFlux/TokenRouter/internal/protocol/wirejson"
 )
 
@@ -229,15 +230,6 @@ func (s *RequestNormalizer) Normalize(ctx context.Context, raw []byte, applyUser
 			p.Log(fmt.Sprintf("ingress_ws_codex_image_tool_stripped_by_policy provider_id=%d", o.ProviderID))
 		}
 	}
-	// Use the resolved provider model for Spark image compatibility, preventing
-	// client aliases from hiding tool declarations that its selected upstream
-	// model cannot accept.
-	if stripped, changed, stripErr := p.StripSparkImages(normalized, upstreamModel); stripErr != nil {
-		return ClientPayload{}, p.CloseError(1008, "invalid websocket request payload", stripErr)
-	} else if changed {
-		normalized = stripped
-		p.Log(fmt.Sprintf("ingress_ws_codex_spark_image_tool_stripped provider_id=%d", o.ProviderID))
-	}
 	// Inspect group-model image intent while returning actual upstream-model
 	// bytes, so group permission and image billing do not borrow a provider alias
 	// as their eligibility identifier.
@@ -312,7 +304,14 @@ func ApplyReasoningEffortPolicy(payload []byte, hooks *OpenAIIngressHooks, reque
 	if hooks == nil || (hooks.MaxReasoningEffort == "" && len(hooks.ReasoningEffortMappings) == 0) {
 		return payload, nil
 	}
-	updated, changed, err := requeststate.ApplyOpenAIReasoningEffortPolicyForModel(
+	// A previous update already passed the group's policy. Mapping the pinned
+	// root here would rewrite cached history or reject the wrong mode.
+	if hooks.Chain.InheritsEffort(payload) {
+		return payload, nil
+	}
+	ctx := requeststate.WithResponsesFeatures(context.Background(), wire.ResponsesFeatures{Codex: hooks.Chain.Codex()})
+	updated, changed, err := requeststate.ApplyOpenAIReasoningEffortPolicyForContext(
+		ctx,
 		payload,
 		hooks.MaxReasoningEffort,
 		hooks.ReasoningEffortMappings,

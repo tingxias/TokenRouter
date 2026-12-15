@@ -86,6 +86,7 @@ type Selection struct {
 // Executor prepares current group rules and provider capacity for creative
 // execution attempts.
 type Executor struct {
+	MaxOutputBytes int64 // per-file limit shared with the platform adapters
 	// shared model attribute resolution service
 	Attributes *routing.ModelAttributeService
 	// required current group rules reader
@@ -103,6 +104,7 @@ type Executor struct {
 // preparedExecution retains a selected provider and fixed upstream model for
 // one attempt.
 type preparedExecution struct {
+	maxOutputBytes int64 // execution snapshot of the output budget
 	// selection retains callbacks while model fixes the validated upstream name.
 	// The worker owns provider capacity separately and keeps both values stable
 	// until the target returns or its execution context is cancelled.
@@ -141,7 +143,14 @@ func (e *Executor) Prepare(ctx context.Context, run CreativeRun) (*CreativeExecu
 	if !allowed {
 		return nil, CreativeNonRetryableError("creative model %s is restricted by group %d", run.Model, run.GroupID)
 	}
-	platforms := PreferredPlatformsForModel(groupModel, "")
+	var referenceHint, authorHint string
+	if session := routing.ModelAttributesFromContext(ctx); session != nil {
+		if resolved, resolveErr := session.Resolve(ctx, run.GroupID, modelrules.Target{Platform: PlatformOpenAI, Model: groupModel}); resolveErr == nil {
+			referenceHint = resolved.ReferenceModel
+			authorHint = resolved.CanonicalAuthor
+		}
+	}
+	platforms := PreferredPlatformsForModel(groupModel, "", referenceHint, authorHint)
 	if run.Platform != "" {
 		if e.AllowMixedPlatforms {
 			ordered := []string{run.Platform}
@@ -221,7 +230,21 @@ func (e *Executor) Prepare(ctx context.Context, run CreativeRun) (*CreativeExecu
 			lastErr = CreativeNonRetryableError("creative upstream model %s is unavailable for group %d", model, run.GroupID)
 			continue
 		}
-		return &CreativeExecution{ProviderID: selection.ProviderID, Platform: selection.Platform, UpstreamModel: model, ReleaseFunc: selection.Release, Target: NewExecutionTarget(selection, model, e.Timeout)}, nil
+		var referenceModel string
+		if selection.attributes != nil {
+			referenceModel = selection.attributes.ReferenceModel
+			if referenceModel == "" {
+				referenceModel = selection.attributes.Target.AttributeModel
+			}
+		}
+		return &CreativeExecution{
+			ProviderID:     selection.ProviderID,
+			Platform:       selection.Platform,
+			UpstreamModel:  model,
+			ReferenceModel: referenceModel,
+			ReleaseFunc:    selection.Release,
+			Target:         newExecutionTarget(selection, model, e.Timeout, e.MaxOutputBytes),
+		}, nil
 	}
 	if lastErr != nil {
 		return nil, lastErr
@@ -236,22 +259,43 @@ func (e *Executor) IsRetryable(err error) bool { return IsRetryableCreativeError
 // PreferredPlatformsForModel orders candidate execution platforms so mixed
 // groups try a model family's native protocol first (such as Gemini
 // GenerateContent for Gemini and Nano Banana models) before cross-protocol
-// OpenAI relays.
-func PreferredPlatformsForModel(model, thinkingLevel string) []string {
-	lower := strings.ToLower(strings.TrimSpace(model))
-	lower = strings.TrimPrefix(lower, "models/")
-	switch {
-	case strings.TrimSpace(thinkingLevel) != "",
-		strings.HasPrefix(lower, "gemini-"),
-		strings.HasPrefix(lower, "google/"),
-		strings.Contains(lower, "nano-banana"):
+// OpenAI relays. Optional resolved reference_model or canonical author hints
+// are evaluated ahead of raw model aliases.
+func PreferredPlatformsForModel(model, thinkingLevel string, hints ...string) []string {
+	if strings.TrimSpace(thinkingLevel) != "" {
 		return []string{PlatformGemini, PlatformOpenAI, PlatformGrok}
-	case strings.HasPrefix(lower, "grok-"),
-		strings.HasPrefix(lower, "xai/"):
-		return []string{PlatformGrok, PlatformOpenAI, PlatformGemini}
-	default:
-		return []string{PlatformOpenAI, PlatformGemini, PlatformGrok}
 	}
+	candidates := make([]string, 0, len(hints)+1)
+	candidates = append(candidates, hints...)
+	candidates = append(candidates, model)
+	for _, candidate := range candidates {
+		lower := strings.ToLower(strings.TrimSpace(candidate))
+		if lower == "" {
+			continue
+		}
+		bare := lower
+		if slash := strings.LastIndex(bare, "/"); slash >= 0 {
+			bare = bare[slash+1:]
+		}
+		switch {
+		case lower == "google",
+			strings.HasPrefix(lower, "google/"),
+			strings.HasPrefix(bare, "gemini-"),
+			strings.Contains(bare, "nano-banana"):
+			return []string{PlatformGemini, PlatformOpenAI, PlatformGrok}
+		case lower == "xai",
+			strings.HasPrefix(lower, "xai/"),
+			strings.HasPrefix(bare, "grok-"):
+			return []string{PlatformGrok, PlatformOpenAI, PlatformGemini}
+		case lower == "openai",
+			strings.HasPrefix(lower, "openai/"),
+			strings.HasPrefix(bare, "gpt-image-"),
+			strings.HasPrefix(bare, "chatgpt-image"),
+			strings.HasPrefix(bare, "dall-e-"):
+			return []string{PlatformOpenAI, PlatformGemini, PlatformGrok}
+		}
+	}
+	return []string{PlatformOpenAI, PlatformGemini, PlatformGrok}
 }
 
 // NewExecutionTarget retains selection and model for a prepared execution
@@ -259,10 +303,15 @@ func PreferredPlatformsForModel(model, thinkingLevel string) []string {
 // selection callbacks and captured attributes stable until execution
 // completes.
 func NewExecutionTarget(selection *Selection, model string, timeout time.Duration) ExecutionTarget {
+	return newExecutionTarget(selection, model, timeout, CreativeMaxOutputBytes)
+}
+
+// newExecutionTarget freezes attempt limits before dispatch.
+func newExecutionTarget(selection *Selection, model string, timeout time.Duration, limit int64) ExecutionTarget {
 	if timeout <= 0 {
 		timeout = 5 * time.Minute
 	}
-	return &preparedExecution{selection: selection, model: model, timeout: timeout}
+	return &preparedExecution{selection: selection, model: model, timeout: timeout, maxOutputBytes: limit}
 }
 
 // Execute invokes the prepared upstream model and returns one normalized image
@@ -352,7 +401,7 @@ func (t *preparedExecution) Execute(ctx context.Context, run CreativeRun, payloa
 		if attemptResult == nil {
 			return nil, CreativeNonRetryableError("creative executor returned no result")
 		}
-		outputs, normErr := NormalizeCreativeOutputs(attemptResult.Outputs)
+		outputs, normErr := normalizeCreativeOutputs(attemptResult.Outputs, t.maxOutputBytes)
 		if normErr != nil {
 			return nil, normErr
 		}
@@ -369,6 +418,12 @@ func (t *preparedExecution) Execute(ctx context.Context, run CreativeRun, payloa
 		if attemptResult.UpstreamModel == "" {
 			attemptResult.UpstreamModel = model
 		}
+		if attemptResult.ReferenceModel == "" && s.attributes != nil {
+			attemptResult.ReferenceModel = s.attributes.ReferenceModel
+			if attemptResult.ReferenceModel == "" {
+				attemptResult.ReferenceModel = s.attributes.Target.AttributeModel
+			}
+		}
 		return attemptResult, nil
 	}
 	if s.Execute == nil {
@@ -376,7 +431,7 @@ func (t *preparedExecution) Execute(ctx context.Context, run CreativeRun, payloa
 	}
 	outputs, err := s.Execute(ctx, run, payload, model)
 	if err == nil {
-		outputs, err = NormalizeCreativeOutputs(outputs)
+		outputs, err = normalizeCreativeOutputs(outputs, t.maxOutputBytes)
 	}
 	if err == nil && run.FrameCount > 0 && (len(outputs) != 1 || outputs[0].Mime != "image/gif") {
 		err = CreativeImageResultError("INVALID_IMAGE_RESPONSE", "platform did not return GIF output")
@@ -387,10 +442,18 @@ func (t *preparedExecution) Execute(ctx context.Context, run CreativeRun, payloa
 	if err != nil {
 		return nil, err
 	}
+	var referenceModel string
+	if s.attributes != nil {
+		referenceModel = s.attributes.ReferenceModel
+		if referenceModel == "" {
+			referenceModel = s.attributes.Target.AttributeModel
+		}
+	}
 	return &CreativeExecuteResult{
-		Outputs:       outputs,
-		ProviderID:    s.ProviderID,
-		Platform:      s.Platform,
-		UpstreamModel: model,
+		Outputs:        outputs,
+		ProviderID:     s.ProviderID,
+		Platform:       s.Platform,
+		UpstreamModel:  model,
+		ReferenceModel: referenceModel,
 	}, nil
 }

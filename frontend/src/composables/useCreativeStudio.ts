@@ -264,7 +264,7 @@ export function useCreativeStudio() {
    * quality, complexity, background, style, inputFidelity, and thinkingLevel are
    * optional model parameters normalized to empty strings when unsupported.
    */
-  const quality = ref('medium')
+  const quality = ref('')
   const complexity = ref('')
   const background = ref('auto')
   const style = ref('')
@@ -748,7 +748,8 @@ export function useCreativeStudio() {
     if (qualities.length === 0) {
       quality.value = ''
     } else if (!qualities.includes(quality.value)) {
-      quality.value = qualities.includes('medium') ? 'medium' : (qualities[0] ?? '')
+      const preferred = option.size_mode === 'resolution_and_aspect' ? 'auto' : 'medium'
+      quality.value = qualities.includes(preferred) ? preferred : (qualities[0] ?? '')
     }
 
     const complexities = option.complexities ?? []
@@ -1529,11 +1530,20 @@ export function useCreativeStudio() {
     runId: string,
     outputIndex: number,
     workspaceId: string,
+    expectedBytes?: number,
   ): Promise<Blob> {
     const maxAttempts = 3
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
       try {
-        return await getCreativeRunOutputContent(runId, outputIndex, workspaceId)
+        const blob = await getCreativeRunOutputContent(runId, outputIndex, workspaceId)
+        // A truncated transfer can still deliver a successful HTTP status.
+        if (
+          blob.size === 0 ||
+          (expectedBytes && expectedBytes > 0 && blob.size !== expectedBytes)
+        ) {
+          throw new Error('Incomplete creative image download')
+        }
+        return blob
       } catch (error) {
         const status = Number(
           (
@@ -1603,9 +1613,23 @@ export function useCreativeStudio() {
          * asset index before downloading the same output again.
          */
         let asset = assets.get(key) ?? outputAssetMap.value.get(key)
+        if (
+          asset &&
+          output.byte_size &&
+          output.byte_size > 0 &&
+          asset.blob.size !== output.byte_size
+        ) {
+          assets.delete(key)
+          asset = undefined
+        }
         if (asset) assets.set(key, asset)
         if (!asset) {
-          const blob = await fetchOutputWithRetry(run.id, output.output_index, activeWorkspaceId)
+          const blob = await fetchOutputWithRetry(
+            run.id,
+            output.output_index,
+            activeWorkspaceId,
+            output.byte_size,
+          )
           if (!isWorkspaceCurrent(activeWorkspaceId, activeWorkspaceGeneration)) return
           asset = {
             key,

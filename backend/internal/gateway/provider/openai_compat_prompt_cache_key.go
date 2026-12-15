@@ -16,9 +16,8 @@ import (
 
 // openai_compat_prompt_cache_key.go derives stable compatibility cache keys
 // from conversation prefixes and cache anchors.
-// Compatibility cache identity follows stable request content rather than the
-// entire growing conversation. Chat seeds include system text, the first user
-// content, and selected model/tool configuration; ordinary Anthropic seeds use
+// Chat seeds include leading system/developer instructions, the first user
+// content, and selected model/tool configuration. Ordinary Anthropic seeds use
 // the same opening-content approach, while explicit ephemeral anchors select a
 // separate identity path.
 //
@@ -34,71 +33,109 @@ import (
 // content and configuration, distinguishing them from explicit Anthropic anchor keys.
 const compatPromptCacheKeyPrefix = "compat_cc_"
 
-// ShouldAutoInjectPromptCacheKeyForCompat recognizes automatic-key model
-// identities after trimming and case folding. Exact gpt-6-astra, gpt-5
-// prefixes, and names containing codex qualify; other GPT-6 spellings and
-// vendor-prefixed Astra names do not.
-func ShouldAutoInjectPromptCacheKeyForCompat(model string) bool {
-	trimmed := strings.TrimSpace(strings.ToLower(model))
-	return trimmed == "gpt-6-astra" || strings.HasPrefix(trimmed, "gpt-5") || strings.Contains(trimmed, "codex")
+// chatCacheKeySeed collects configuration and opening messages in wire order.
+// A closed instruction prefix can still be waiting for its first user message.
+type chatCacheKeySeed struct {
+	parts        []string
+	prefixClosed bool
 }
 
-// DeriveCompatPromptCacheKey hashes opening Chat content and selected request
-// configuration for compatibility caching. Nil requests return empty, and a
-// blank mappedModel uses the trimmed request model.
-//
-// The seed includes effort, tool choice, serializable tool/function
-// declarations, every system message, and the first user message. Later user
-// and assistant turns stay outside this seed so appended history can reuse a
-// stable opening identity. Failed declaration encoding omits that seed
-// component, while NormalizeCompatSeedJSON defines how each accepted JSON
-// component is normalized before hashing.
+// ShouldAutoInjectPromptCacheKeyForCompat recognizes automatic-key model
+// identities after trimming and case folding. Bare GPT-5 and GPT-6/GPT-6.x
+// family identifiers and names containing codex qualify; vendor-prefixed relay
+// spellings and underscore aliases do not.
+func ShouldAutoInjectPromptCacheKeyForCompat(model string) bool {
+	trimmed := strings.TrimSpace(strings.ToLower(model))
+	return isGPT6CompatModel(trimmed) || strings.HasPrefix(trimmed, "gpt-5") || strings.Contains(trimmed, "codex")
+}
+
+// isGPT6CompatModel reports whether a lowercase, unprefixed model name belongs
+// to the GPT-6 or GPT-6.<minor> family without matching numeric lookalikes such
+// as "gpt-60".
+func isGPT6CompatModel(model string) bool {
+	if model == "gpt-6" || strings.HasPrefix(model, "gpt-6-") {
+		return model != "gpt-6-"
+	}
+	afterDot, ok := strings.CutPrefix(model, "gpt-6.")
+	if !ok || afterDot == "" {
+		return false
+	}
+	digits := 0
+	for digits < len(afterDot) && afterDot[digits] >= '0' && afterDot[digits] <= '9' {
+		digits++
+	}
+	if digits == 0 {
+		return false
+	}
+	return digits == len(afterDot) || (afterDot[digits] == '-' && digits+1 < len(afterDot))
+}
+
+// DeriveCompatPromptCacheKey adapts typed Chat input to the same seed as the
+// wire path. A declaration that cannot be encoded contributes no seed part.
 func DeriveCompatPromptCacheKey(req *protocolopenai.ChatCompletionsRequest, mappedModel string) string {
 	if req == nil {
 		return ""
 	}
 
+	var tools, functions []byte
+	if len(req.Tools) > 0 {
+		tools, _ = json.Marshal(req.Tools)
+	}
+	if len(req.Functions) > 0 {
+		functions, _ = json.Marshal(req.Functions)
+	}
+	seed := newChatCacheKeySeed(req.Model, mappedModel, req.ReasoningEffort, req.ToolChoice, tools, functions)
+	for _, msg := range req.Messages {
+		if seed.addMessage(msg.Role, msg.Content) {
+			break
+		}
+	}
+	return seed.key()
+}
+
+// newChatCacheKeySeed preserves the configuration order used by existing Chat keys.
+func newChatCacheKeySeed(model, mappedModel, effort string, toolChoice, tools, functions []byte) chatCacheKeySeed {
 	normalizedModel := strings.TrimSpace(mappedModel)
 	if normalizedModel == "" {
-		normalizedModel = strings.TrimSpace(req.Model)
+		normalizedModel = strings.TrimSpace(model)
 	}
+	parts := []string{"model=" + normalizedModel}
+	if effort != "" {
+		parts = append(parts, "reasoning_effort="+strings.TrimSpace(effort))
+	}
+	if len(toolChoice) > 0 {
+		parts = append(parts, "tool_choice="+canonicalCompatSeedValue(toolChoice))
+	}
+	if compatRawArrayNonEmpty(tools) {
+		parts = append(parts, "tools="+canonicalCompatSeedValue(tools))
+	}
+	if compatRawArrayNonEmpty(functions) {
+		parts = append(parts, "functions="+canonicalCompatSeedValue(functions))
+	}
+	return chatCacheKeySeed{parts: parts}
+}
 
-	seedParts := []string{"model=" + normalizedModel}
-	if req.ReasoningEffort != "" {
-		seedParts = append(seedParts, "reasoning_effort="+strings.TrimSpace(req.ReasoningEffort))
-	}
-	if len(req.ToolChoice) > 0 {
-		seedParts = append(seedParts, "tool_choice="+protocolopenai.NormalizeCompatSeedJSON(req.ToolChoice))
-	}
-	// Tool declarations participate when serializable; a failed JSON encoding leaves
-	// the remaining opening-content seed usable, with no declaration component added.
-	if len(req.Tools) > 0 {
-		if raw, err := json.Marshal(req.Tools); err == nil {
-			seedParts = append(seedParts, "tools="+protocolopenai.NormalizeCompatSeedJSON(raw))
+// addMessage uses the same instruction boundary and system label as Chat
+// session hashing. It returns true once the first user completes the seed.
+// @project-doc docs/interfaces/openai_upstream.md#openai_session_identity
+func (s *chatCacheKeySeed) addMessage(role string, content []byte) bool {
+	switch strings.TrimSpace(role) {
+	case "system", "developer":
+		if !s.prefixClosed {
+			s.parts = append(s.parts, "system="+canonicalCompatSeedValue(content))
 		}
+	case "user":
+		s.parts = append(s.parts, "first_user="+canonicalCompatSeedValue(content))
+		return true
+	default:
+		s.prefixClosed = true
 	}
-	// Legacy function declarations use the same serializable-seed rule as tools;
-	// encoding failure retains the other seed parts instead of rejecting cache identity.
-	if len(req.Functions) > 0 {
-		if raw, err := json.Marshal(req.Functions); err == nil {
-			seedParts = append(seedParts, "functions="+protocolopenai.NormalizeCompatSeedJSON(raw))
-		}
-	}
+	return false
+}
 
-	firstUserCaptured := false
-	for _, msg := range req.Messages {
-		switch strings.TrimSpace(msg.Role) {
-		case "system":
-			seedParts = append(seedParts, "system="+protocolopenai.NormalizeCompatSeedJSON(msg.Content))
-		case "user":
-			if !firstUserCaptured {
-				seedParts = append(seedParts, "first_user="+protocolopenai.NormalizeCompatSeedJSON(msg.Content))
-				firstUserCaptured = true
-			}
-		}
-	}
-
-	return compatPromptCacheKeyPrefix + upstream.HashSensitiveValueForLog(strings.Join(seedParts, "|"))
+// key retains the compatibility namespace and digest format for both paths.
+func (s *chatCacheKeySeed) key() string {
+	return compatPromptCacheKeyPrefix + upstream.HashSensitiveValueForLog(strings.Join(s.parts, "|"))
 }
 
 // DeriveAnthropicCompatPromptCacheKey prefers an ephemeral-text anchor key
@@ -223,15 +260,8 @@ func DeriveAnthropicCacheControlPromptCacheKey(req *protocolanthropic.AnthropicR
 	return fmt.Sprintf("anthropic-cache-%x", sum[:16])
 }
 
-// DeriveCompatPromptCacheKeyBytes hashes opening Chat content and request
-// configuration directly from raw JSON bytes using jsontext without decoding
-// into subset structs or map[string]any. Empty or non-object bodies return "".
-//
-// The seed matches DeriveCompatPromptCacheKey's opening-content boundaries:
-// resolved model, non-empty reasoning_effort, tool_choice, non-empty tools and
-// functions arrays, all system messages, and the first user message. Each JSON
-// component is canonicalized via jsontext.Value.Canonicalize so whitespace
-// layout differences hash identically while 64-bit integer precision survives.
+// DeriveCompatPromptCacheKeyBytes reads Chat seed fields directly from the
+// wire without decoding the full transcript. Empty or non-object bodies return "".
 func DeriveCompatPromptCacheKeyBytes(body []byte, mappedModel string) string {
 	if len(body) == 0 {
 		return ""
@@ -277,49 +307,22 @@ func DeriveCompatPromptCacheKeyBytes(body []byte, mappedModel string) string {
 		}
 	}
 
-	normalizedModel := strings.TrimSpace(mappedModel)
-	if normalizedModel == "" {
-		normalizedModel = strings.TrimSpace(reqModel)
-	}
-
-	seedParts := []string{"model=" + normalizedModel}
-	if reasoningEffort != "" {
-		seedParts = append(seedParts, "reasoning_effort="+strings.TrimSpace(reasoningEffort))
-	}
-	if len(toolChoiceRaw) > 0 {
-		seedParts = append(seedParts, "tool_choice="+canonicalCompatSeedValue(toolChoiceRaw))
-	}
-	if compatRawArrayNonEmpty(toolsRaw) {
-		seedParts = append(seedParts, "tools="+canonicalCompatSeedValue(toolsRaw))
-	}
-	if compatRawArrayNonEmpty(functionsRaw) {
-		seedParts = append(seedParts, "functions="+canonicalCompatSeedValue(functionsRaw))
-	}
-
+	seed := newChatCacheKeySeed(reqModel, mappedModel, reasoningEffort, toolChoiceRaw, toolsRaw, functionsRaw)
 	if len(messagesRaw) > 0 {
 		msgDec := jsontext.NewDecoder(bytes.NewReader(messagesRaw), jsontext.AllowInvalidUTF8(true))
 		if arrTok, err := msgDec.ReadToken(); err == nil && arrTok.Kind() == '[' {
-			firstUserCaptured := false
 			for msgDec.PeekKind() != ']' {
 				msgVal, err := msgDec.ReadValue()
 				if err != nil {
 					break
 				}
-				role, contentVal := extractCompatMessageRoleAndContent(msgVal)
-				switch strings.TrimSpace(role) {
-				case "system":
-					seedParts = append(seedParts, "system="+canonicalCompatSeedValue(contentVal))
-				case "user":
-					if !firstUserCaptured {
-						seedParts = append(seedParts, "first_user="+canonicalCompatSeedValue(contentVal))
-						firstUserCaptured = true
-					}
+				if seed.addMessage(extractCompatMessageRoleAndContent(msgVal)) {
+					break
 				}
 			}
 		}
 	}
-
-	return compatPromptCacheKeyPrefix + upstream.HashSensitiveValueForLog(strings.Join(seedParts, "|"))
+	return seed.key()
 }
 
 // DeriveAnthropicCompatPromptCacheKeyBytes derives an Anthropic compatibility

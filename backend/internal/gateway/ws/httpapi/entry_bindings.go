@@ -170,6 +170,7 @@ func (p openAIWSHTTPBackend) Access(c *gin.Context) (*gatewayws.EntryKey, bool) 
 	}
 	if key.Group != nil {
 		out.Group = &gatewayws.EntryGroup{
+			OpenAIPersistentDisabled:    !key.Group.AllowsOpenAIPersistent(),
 			MaxReasoningEffort:          key.Group.MaxReasoningEffort,
 			MaxReasoningEffortOverLimit: key.Group.MaxReasoningEffortOverLimit,
 			ReasoningEffortMappings:     append([]routing.ReasoningEffortMapping(nil), key.Group.ReasoningEffortMappings...),
@@ -457,6 +458,9 @@ func (p *openAIWSEntryAdapter) AuthorizeTurn(ctx context.Context) error {
 	if key == nil || key.Group == nil || !key.Group.AllowsClientProtocol(protocol.ProtocolResponsesWebSocket) {
 		return errors.New("responses websocket protocol is not allowed by group")
 	}
+	if requeststate.ResponsesFeatures(ctx).Persistent && !key.Group.AllowsOpenAIPersistent() {
+		return gatewayws.ErrPersistentReasoningDisabled
+	}
 	funding, err := admission.ResolveFundingFromKey(ctx, key, p.bindings.Subscriptions, true)
 	if err != nil {
 		return err
@@ -555,7 +559,6 @@ func (p *openAIWSEntryAdapter) Select(ctx context.Context, previous, hash, model
 		out.Provider = &gatewayws.EntryProvider{
 			ProviderSnapshot: provider.ProviderSnapshot{ID: a.Record.ID, Platform: a.Record.Platform, Type: a.Record.Type, Concurrency: a.Record.Concurrency, RequestIDHeader: provider.UpstreamRequestIDHeaderName(a.View())},
 			Name:             a.Record.Name,
-			Shadow:           a.View().IsShadow(),
 		}
 		out.Target = &openAIWSEntryTarget{root: p, provider: a, selection: selection}
 	}
@@ -865,6 +868,7 @@ func (t *openAIWSEntryTarget) Run(ctx context.Context, client gatewayws.ClientSo
 		return errors.New("unsupported websocket HTTP frame adapter")
 	}
 	old := &gatewayws.OpenAIIngressHooks{
+		Chain:                       hooks.Chain,
 		ContextForTurn:              hooks.ContextForTurn,
 		ClientLifecycleContext:      hooks.ClientLifecycleContext,
 		InitialRequestModel:         hooks.InitialRequestModel,

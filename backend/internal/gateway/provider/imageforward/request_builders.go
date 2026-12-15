@@ -5,16 +5,17 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"mime/multipart"
 	"strconv"
 	"strings"
 	"time"
 
-	"github.com/tidwall/gjson"
-
 	"github.com/TokenFlux/TokenRouter/internal/billing/pricing"
 	"github.com/TokenFlux/TokenRouter/internal/creative"
+	"github.com/TokenFlux/TokenRouter/internal/modelcatalog"
+	"github.com/TokenFlux/TokenRouter/internal/protocol"
 	geminiwire "github.com/TokenFlux/TokenRouter/internal/protocol/gemini"
 	"github.com/TokenFlux/TokenRouter/internal/upstream"
 	gemininative "github.com/TokenFlux/TokenRouter/internal/upstream/gemini"
@@ -32,10 +33,11 @@ import (
 
 // ResolveOpenAIWireSize converts a saved creative image_size and aspect_ratio
 // into an OpenAI wire size parameter. Explicit "auto" and positive
-// "WIDTHxHEIGHT" tokens pass through verbatim; resolution tiers ("512", "1K",
-// "2K", "4K", "8K") used by resolution_and_aspect models on OpenAI-compatible
-// relays or pre-upgrade queued tasks scale proportionally to 16-pixel multiples.
-func ResolveOpenAIWireSize(imageSize, aspectRatio string, upstreamModels ...string) string {
+// "WIDTHxHEIGHT" tokens pass through verbatim; when resolved MediaCapabilities
+// declare an ImageSizeMode, custom_dimensions, pixel_presets, and
+// resolution_and_aspect rules govern geometry selection before model-prefix
+// fallbacks run for uncatalogued routes.
+func ResolveOpenAIWireSize(imageSize, aspectRatio string, upstreamModel string, mediaCaps ...*modelcatalog.MediaCapabilities) string {
 	trimmed := strings.TrimSpace(imageSize)
 	if strings.EqualFold(trimmed, "auto") {
 		return "auto"
@@ -43,14 +45,28 @@ func ResolveOpenAIWireSize(imageSize, aspectRatio string, upstreamModels ...stri
 	if w, h, ok := creative.ParsePixelDimensions(trimmed); ok {
 		return creative.FormatPixelDimensions(w, h)
 	}
-	var upstreamModel string
-	if len(upstreamModels) > 0 {
-		upstreamModel = strings.ToLower(strings.TrimSpace(upstreamModels[0]))
-	}
 	ratio := strings.TrimSpace(aspectRatio)
-	isGPTImage1 := strings.HasPrefix(upstreamModel, "gpt-image-1") || strings.HasPrefix(upstreamModel, "openai/gpt-image-1") || strings.Contains(upstreamModel, "chatgpt-image")
-	isGPTImage2 := strings.HasPrefix(upstreamModel, "gpt-image-2") || strings.HasPrefix(upstreamModel, "openai/gpt-image-2")
-	isDallE3 := strings.Contains(upstreamModel, "dall-e-3")
+	var media *modelcatalog.MediaCapabilities
+	if len(mediaCaps) > 0 {
+		media = mediaCaps[0]
+	}
+	if media != nil && media.ImageSizeMode != nil && *media.ImageSizeMode != "" {
+		switch *media.ImageSizeMode {
+		case modelcatalog.ImageSizeModeCustomDimensions:
+			return resolveGPTImage2FallbackSize(trimmed, ratio)
+		case modelcatalog.ImageSizeModePixelPresets:
+			if preset := selectPixelPresetForRatio(media.ImageSizes, ratio); preset != "" {
+				return preset
+			}
+		case modelcatalog.ImageSizeModeResolutionAndAspect:
+			return resolveProportionalTierSize(trimmed, ratio)
+		}
+	}
+
+	normalizedModel := strings.ToLower(strings.TrimSpace(upstreamModel))
+	isGPTImage1 := strings.HasPrefix(normalizedModel, "gpt-image-1") || strings.HasPrefix(normalizedModel, "openai/gpt-image-1") || strings.Contains(normalizedModel, "chatgpt-image")
+	isGPTImage2 := strings.HasPrefix(normalizedModel, "gpt-image-2") || strings.HasPrefix(normalizedModel, "openai/gpt-image-2")
+	isDallE3 := strings.Contains(normalizedModel, "dall-e-3")
 
 	if isGPTImage1 {
 		switch ratio {
@@ -75,10 +91,16 @@ func ResolveOpenAIWireSize(imageSize, aspectRatio string, upstreamModels ...stri
 	if isGPTImage2 {
 		return resolveGPTImage2FallbackSize(trimmed, ratio)
 	}
-	if strings.EqualFold(trimmed, "512") {
+	return resolveProportionalTierSize(trimmed, ratio)
+}
+
+// resolveProportionalTierSize scales resolution tier labels ("512", "1K", "2K",
+// "4K", "8K") to 16-pixel-aligned dimensions matching ratio.
+func resolveProportionalTierSize(sizeHint, ratio string) string {
+	if strings.EqualFold(sizeHint, "512") {
 		return formatProportionalTierDimensions(512, ratio)
 	}
-	tier := pricing.NormalizeImageBillingTierOrDefault(trimmed)
+	tier := pricing.NormalizeImageBillingTierOrDefault(sizeHint)
 	switch tier {
 	case pricing.ImageBillingSize8K:
 		return formatProportionalTierDimensions(8192, ratio)
@@ -89,6 +111,48 @@ func ResolveOpenAIWireSize(imageSize, aspectRatio string, upstreamModels ...stri
 	default:
 		return formatProportionalTierDimensions(1024, ratio)
 	}
+}
+
+// selectPixelPresetForRatio chooses a declared WIDTHxHEIGHT preset matching the
+// landscape, portrait, or square orientation of ratio, returning empty when
+// presets contain no parseable pixel dimensions.
+func selectPixelPresetForRatio(presets []string, ratio string) string {
+	rw, rh := 1.0, 1.0
+	if ratio != "" && !strings.EqualFold(ratio, "auto") {
+		if parsedW, parsedH, ok := parseAspectRatioPair(ratio); ok {
+			rw, rh = parsedW, parsedH
+		}
+	}
+	var squareFallback, firstValid string
+	for _, raw := range presets {
+		pw, ph, ok := creative.ParsePixelDimensions(raw)
+		if !ok {
+			continue
+		}
+		formatted := creative.FormatPixelDimensions(pw, ph)
+		if firstValid == "" {
+			firstValid = formatted
+		}
+		switch {
+		case rw > rh && pw > ph:
+			return formatted
+		case rh > rw && ph > pw:
+			return formatted
+		case rw == rh && pw == ph:
+			if formatted == "1024x1024" {
+				return formatted
+			}
+			squareFallback = formatted
+		case pw == ph:
+			if squareFallback == "" || formatted == "1024x1024" {
+				squareFallback = formatted
+			}
+		}
+	}
+	if squareFallback != "" {
+		return squareFallback
+	}
+	return firstValid
 }
 
 // resolveGPTImage2FallbackSize maps legacy tier labels onto valid 16-pixel
@@ -198,6 +262,19 @@ func UsesOpenAILegacyResponseFormat(model string) bool {
 	return strings.HasPrefix(lower, "dall-e") || strings.Contains(lower, "/dall-e")
 }
 
+// UsesOpenAILegacyResponseFormatForMedia reports whether an OpenAI Images route
+// requires response_format="b64_json" instead of output_format. Explicit empty
+// OutputFormats paired with disabled OutputCompression on resolved
+// MediaCapabilities identifies legacy DALL-E payloads across reference_model
+// aliases before falling back to UsesOpenAILegacyResponseFormat.
+func UsesOpenAILegacyResponseFormatForMedia(model string, media *modelcatalog.MediaCapabilities) bool {
+	if media != nil && media.OutputFormats != nil && len(media.OutputFormats) == 0 &&
+		media.OutputCompression != nil && !*media.OutputCompression {
+		return true
+	}
+	return UsesOpenAILegacyResponseFormat(model)
+}
+
 // ResolveRequestedOutputFormat returns the normalized lowercase output format
 // ("png", "jpeg", "webp", or "gif") from payload or run MIME metadata.
 func ResolveRequestedOutputFormat(run creative.CreativeRun, payload creative.CreativeRunPayload) string {
@@ -213,7 +290,7 @@ func ResolveRequestedOutputFormat(run creative.CreativeRun, payload creative.Cre
 // BuildOpenAIRequest encodes a JSON generation body or a multipart edit/inpaint
 // form for upstreamModel, preserving model-native dimensions, format,
 // compression, background, quality, complexity, style, and input_fidelity controls.
-func BuildOpenAIRequest(run creative.CreativeRun, payload creative.CreativeRunPayload, upstreamModel string) ([]byte, string, error) {
+func BuildOpenAIRequest(run creative.CreativeRun, payload creative.CreativeRunPayload, upstreamModel string, mediaCaps ...*modelcatalog.MediaCapabilities) ([]byte, string, error) {
 	imageSize := strings.TrimSpace(payload.ImageSize)
 	if imageSize == "" {
 		imageSize = run.ImageSize
@@ -222,9 +299,13 @@ func BuildOpenAIRequest(run creative.CreativeRun, payload creative.CreativeRunPa
 	if aspectRatio == "" {
 		aspectRatio = run.AspectRatio
 	}
-	wireSize := ResolveOpenAIWireSize(imageSize, aspectRatio, upstreamModel)
+	var media *modelcatalog.MediaCapabilities
+	if len(mediaCaps) > 0 {
+		media = mediaCaps[0]
+	}
+	wireSize := ResolveOpenAIWireSize(imageSize, aspectRatio, upstreamModel, mediaCaps...)
 	outputFormat := ResolveRequestedOutputFormat(run, payload)
-	legacyDallE := UsesOpenAILegacyResponseFormat(upstreamModel)
+	legacyDallE := UsesOpenAILegacyResponseFormatForMedia(upstreamModel, media)
 
 	if run.Operation == creative.CreativeOperationGenerate {
 		bodyMap := map[string]any{
@@ -469,6 +550,9 @@ func BuildGrokRequest(run creative.CreativeRun, payload creative.CreativeRunPayl
 		}
 	}
 	resolution := "2k"
+	if strings.EqualFold(imageSize, "1.5K") {
+		resolution = "1.5k"
+	}
 	if pricing.NormalizeImageBillingTierOrDefault(imageSize) == pricing.ImageBillingSize1K || strings.EqualFold(imageSize, "512") {
 		resolution = "1k"
 	}
@@ -520,36 +604,43 @@ func ParseOpenAIShapedImageOutputs(
 	body []byte,
 	fetchImage func(context.Context, string) (string, error),
 ) ([]creative.CreativeOutput, error) {
-	if !gjson.ValidBytes(body) {
-		return nil, creative.CreativeImageResultError(creative.CreativeErrorCodeInvalidImageOutput, "Upstream service returned malformed image JSON.")
+	response := upstream.NewImageResponse(protocol.ImageLimits{})
+	doc, raw, err := response.InspectImages(body)
+	if err != nil || raw != nil {
+		return nil, creative.CreativeImageResultError(creative.CreativeErrorCodeInvalidImageResponse, "")
 	}
-	data := gjson.GetBytes(body, "data")
-	if !data.IsArray() || len(data.Array()) == 0 {
-		return nil, creative.CreativeImageResultError(creative.CreativeErrorCodeInvalidImageOutput, "Upstream service returned an empty image data list.")
-	}
-	for _, item := range data.Array() {
-		b64 := strings.TrimSpace(item.Get("b64_json").String())
-		if b64 == "" {
+	return consumeImageOutputs(ctx, doc, response, fetchImage)
+}
+
+// consumeImageOutputs borrows verified item spans until the first usable
+// file is decoded. A failed generation is never resubmitted for a download.
+func consumeImageOutputs(ctx context.Context, doc *upstream.ImageDocument, response *upstream.ImageResponse, fetchImage func(context.Context, string) (string, error)) ([]creative.CreativeOutput, error) {
+	for _, item := range doc.Items {
+		if len(item.Encoded) == 0 {
 			continue
 		}
-		decoded, err := upstream.DecodeBase64Image(b64)
-		if err != nil || len(decoded.Bytes) == 0 {
+		decoded, err := response.Decode(item.Encoded)
+		if err != nil {
+			if failure, ok := errors.AsType[*upstream.ImageFailure](err); ok && failure.Code == upstream.ImageOutputTooLarge {
+				return nil, err
+			}
 			continue
 		}
 		return []creative.CreativeOutput{{Index: 0, Bytes: decoded.Bytes, Mime: decoded.Mime}}, nil
 	}
-	for _, item := range data.Array() {
-		rawURL := strings.TrimSpace(item.Get("url").String())
-		if rawURL == "" {
+	for _, item := range doc.Items {
+		if len(item.URL) == 0 {
 			continue
 		}
+		rawURL := string(item.URL)
 		if fetchImage != nil {
-			// Retry temporary CDN download failures up to three times without
-			// repeating the billable image generation POST.
 			for attempt := 0; attempt < 3 && ctx.Err() == nil; attempt++ {
 				encoded, err := fetchImage(ctx, rawURL)
 				if err == nil {
-					decoded, decodeErr := upstream.DecodeBase64Image(encoded)
+					decoded, decodeErr := response.Decode([]byte(encoded))
+					if failure, ok := errors.AsType[*upstream.ImageFailure](decodeErr); ok && failure.Code == upstream.ImageOutputTooLarge {
+						return nil, decodeErr
+					}
 					if decodeErr == nil && len(decoded.Bytes) > 0 {
 						return []creative.CreativeOutput{{Index: 0, Bytes: decoded.Bytes, Mime: decoded.Mime}}, nil
 					}
@@ -564,9 +655,9 @@ func ParseOpenAIShapedImageOutputs(
 				}
 			}
 		}
-		return nil, creative.CreativeImageResultError(creative.CreativeErrorCodeImageDownloadFailed, "")
+		return nil, upstream.ImageDownloadFailure()
 	}
-	return nil, creative.CreativeImageResultError(creative.CreativeErrorCodeInvalidImageOutput, "")
+	return nil, upstream.InvalidImageOutput("Upstream image data could not be decoded")
 }
 
 // fileExtensionForMIME maps image MIME types to standard multipart filename suffixes.

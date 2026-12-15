@@ -227,6 +227,8 @@ func TestDuplicateGroupCopiesConfigurationDeeplyAndResetsRuntimeState(t *testing
 		ModelsListConfig:            routing.GroupModelsListConfig{Enabled: true, Models: []string{"gpt-5.4", "gpt-5-mini"}},
 		AvailabilityProbeConfig:     routing.GroupAvailabilityProbeConfig{Enabled: true, ModelID: "gpt-5.4", Prompt: "ping", TimeoutSeconds: 15, Protocol: protocol.ProtocolOpenAIResponses},
 		RPMLimit:                    99,
+		DefaultImageModel:           "configured-image",
+		OpenAIPersistentDisabled:    true,
 		MaxReasoningEffort:          "medium",
 		MaxReasoningEffortOverLimit: routing.ReasoningEffortOverLimitDeny,
 		ReasoningEffortMappings:     []routing.ReasoningEffortMapping{{From: "max", To: "xhigh"}},
@@ -269,6 +271,8 @@ func TestDuplicateGroupCopiesConfigurationDeeplyAndResetsRuntimeState(t *testing
 	require.Equal(t, source.ModelsListConfig, duplicate.ModelsListConfig)
 	require.Equal(t, source.AvailabilityProbeConfig, duplicate.AvailabilityProbeConfig)
 	require.Equal(t, source.RPMLimit, duplicate.RPMLimit)
+	require.True(t, duplicate.OpenAIPersistentDisabled)
+	require.Equal(t, "configured-image", duplicate.DefaultImageModel)
 	require.Equal(t, source.MaxReasoningEffort, duplicate.MaxReasoningEffort)
 	require.Equal(t, source.MaxReasoningEffortOverLimit, duplicate.MaxReasoningEffortOverLimit)
 	require.Equal(t, source.ReasoningEffortMappings, duplicate.ReasoningEffortMappings)

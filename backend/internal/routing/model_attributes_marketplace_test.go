@@ -89,3 +89,116 @@ func TestResolveMarketplaceGroupsBatchAndProtocolUnions(t *testing.T) {
 	require.Empty(t, empty)
 	require.Equal(t, 2, repo.batchCalls)
 }
+
+// TestResolveMarketplaceGroupsVideoReadProtocolsHonorsOverrides checks client
+// video_read protocol advertisement across profile reference models, explicit
+// responses.video_read overrides, and outer tool_call disabling rules.
+func TestResolveMarketplaceGroupsVideoReadProtocolsHonorsOverrides(t *testing.T) {
+	yes, no := true, false
+	repo := &attributeRepoFixture{groups: map[int64]*ModelAttributeConfig{
+		1: {
+			Status: StatusActive,
+			Rules: []ModelAttributeRule{
+				{Models: []string{"astra-proxy"}, ReferenceModel: "gpt-6.3-astra"},
+			},
+		},
+		2: {
+			Status: StatusActive,
+			Rules: []ModelAttributeRule{
+				{Models: []string{"gpt-6.3-astra"}, Attributes: modelcatalog.Attributes{ToolCall: &no}},
+			},
+		},
+		3: {
+			Status: StatusActive,
+			Rules: []ModelAttributeRule{
+				{Models: []string{"custom-video-model"}, Attributes: modelcatalog.Attributes{Responses: &modelcatalog.ResponsesCapabilities{VideoRead: &yes}}},
+			},
+		},
+		4: {
+			Status: StatusActive,
+			Rules: []ModelAttributeRule{
+				{Models: []string{"gpt-6.3-astra"}, Attributes: modelcatalog.Attributes{Responses: &modelcatalog.ResponsesCapabilities{VideoRead: &no}}},
+			},
+		},
+	}}
+	service := ModelAttributeService{Repo: repo, Catalog: ModelAttributeCatalog{View: testkit.OfflineView}}
+	groups := map[int64][]RequestableModel{
+		1: {{
+			ID: "astra-alias",
+			AttributeTargets: []modelrules.Target{
+				{Platform: "openai", ProviderType: "apikey", Model: "astra-proxy", BaseURL: "https://relay.example/v1", ClientProtocol: "openai_responses", UpstreamProtocol: "openai_responses"},
+				{Platform: "openai", ProviderType: "apikey", Model: "astra-proxy", BaseURL: "https://relay.example/v1", ClientProtocol: "openai_responses_websocket", UpstreamProtocol: "openai_responses"},
+				{Platform: "openai", ProviderType: "apikey", Model: "astra-proxy", BaseURL: "https://relay.example/v1", ClientProtocol: "openai_chat_completions", UpstreamProtocol: "openai_chat_completions"},
+			},
+		}},
+		2: {{
+			ID: "gpt-6.3-astra",
+			AttributeTargets: []modelrules.Target{
+				{Platform: "openai", ProviderType: "apikey", Model: "gpt-6.3-astra", ClientProtocol: "openai_responses", UpstreamProtocol: "openai_responses"},
+			},
+		}},
+		3: {{
+			ID: "custom-video-model",
+			AttributeTargets: []modelrules.Target{
+				{Platform: "openai", ProviderType: "apikey", Model: "custom-video-model", BaseURL: "https://relay.example/v1", ClientProtocol: "openai_responses", UpstreamProtocol: "openai_responses"},
+				{Platform: "openai", ProviderType: "apikey", Model: "custom-video-model", BaseURL: "https://relay.example/v1", ClientProtocol: "openai_chat_completions", UpstreamProtocol: "openai_chat_completions"},
+			},
+		}},
+		4: {{
+			ID: "gpt-6.3-astra",
+			AttributeTargets: []modelrules.Target{
+				{Platform: "openai", ProviderType: "apikey", Model: "gpt-6.3-astra", ClientProtocol: "openai_responses", UpstreamProtocol: "openai_responses"},
+			},
+		}},
+	}
+	resolved, err := service.ResolveMarketplaceGroups(context.Background(), groups)
+	require.NoError(t, err)
+	require.Equal(
+		t,
+		[]capability.ProtocolID{capability.ProtocolOpenAIResponses, capability.ProtocolResponsesWebSocket},
+		resolved[1]["astra-alias"].VideoReadProtocols,
+	)
+	require.Empty(t, resolved[2]["gpt-6.3-astra"].VideoReadProtocols)
+	require.Equal(
+		t,
+		[]capability.ProtocolID{capability.ProtocolOpenAIResponses},
+		resolved[3]["custom-video-model"].VideoReadProtocols,
+	)
+	require.Empty(t, resolved[4]["gpt-6.3-astra"].VideoReadProtocols)
+}
+
+// TestResolveMarketplaceGroupsCanonicalAuthorUnanimity verifies that unanimous
+// verified catalog or reference_model authorship populates Author while
+// conflicting multi-vendor routes omit it.
+func TestResolveMarketplaceGroupsCanonicalAuthorUnanimity(t *testing.T) {
+	repo := &attributeRepoFixture{groups: map[int64]*ModelAttributeConfig{
+		1: {
+			Status: StatusActive,
+			Rules: []ModelAttributeRule{
+				{Models: []string{"relay-claude"}, ReferenceModel: "claude-opus-4-7"},
+			},
+		},
+	}}
+	service := ModelAttributeService{Repo: repo, Catalog: ModelAttributeCatalog{View: testkit.OfflineView}}
+	groups := map[int64][]RequestableModel{
+		1: {
+			{
+				ID: "flagship-coding",
+				AttributeTargets: []modelrules.Target{
+					{Platform: "anthropic", ProviderType: "apikey", BaseURL: "https://relay.example", Model: "relay-claude"},
+				},
+			},
+			{
+				ID: "mixed-router",
+				AttributeTargets: []modelrules.Target{
+					{Platform: "openai", ProviderType: "apikey", Model: "gpt-5.4"},
+					{Platform: "anthropic", ProviderType: "apikey", Model: "claude-opus-4-7"},
+				},
+			},
+		},
+	}
+	resolved, err := service.ResolveMarketplaceGroups(context.Background(), groups)
+	require.NoError(t, err)
+	require.Equal(t, "anthropic", resolved[1]["flagship-coding"].Author)
+	require.Empty(t, resolved[1]["mixed-router"].Author)
+}

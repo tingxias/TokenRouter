@@ -17,6 +17,7 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/protocol/wirejson"
 	"github.com/TokenFlux/TokenRouter/internal/routing"
 	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
+	"github.com/TokenFlux/TokenRouter/internal/upstream/openai"
 )
 
 // input_tokens.go validates Responses input-token requests and prepares mapped
@@ -112,6 +113,14 @@ func (h *OpenAITokensHandler) ResponsesInputTokens(c *gin.Context) {
 		return
 	}
 	reqModel := strings.TrimSpace(modelResult.String())
+	codex := openai.IsCodexOfficialClientByHeaders(c.GetHeader("User-Agent"), c.GetHeader("originator"))
+	if outcome := bindResponsesFeatures(c, apiKey, body, codex); outcome.status != 0 {
+		if outcome.policyDenied {
+			h.backend.PolicyDenied(c)
+		}
+		h.errorResponse(c, outcome.status, outcome.kind, outcome.message)
+		return
+	}
 	prevField := wirejson.ParseView(body).Get("previous_response_id")
 	if prevField.Exists() && prevField.Type != gjson.Null && prevField.Type != gjson.String {
 		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "previous_response_id must be a string")

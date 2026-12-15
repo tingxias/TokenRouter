@@ -1322,11 +1322,6 @@ func TestAPIContracts(t *testing.T) {
 					"default_user_api_key_limit": 100,
 					"default_user_rpm_limit": 0,
 					"default_subscriptions": [],
-					"enable_model_fallback": false,
-					"fallback_model_anthropic": "claude-3-5-sonnet-20241022",
-					"fallback_model_antigravity": "gemini-2.5-pro",
-					"fallback_model_gemini": "gemini-2.5-pro",
-						"fallback_model_openai": "gpt-4o",
 						"footer_links": [],
 						"footer_text": "",
 						"home_featured_models": [],
@@ -1720,11 +1715,6 @@ func TestAPIContracts(t *testing.T) {
 					"default_user_api_key_limit": 100,
 					"default_user_rpm_limit": 0,
 					"default_subscriptions": [],
-					"enable_model_fallback": false,
-					"fallback_model_anthropic": "claude-3-5-sonnet-20241022",
-					"fallback_model_openai": "gpt-4o",
-					"fallback_model_gemini": "gemini-2.5-pro",
-					"fallback_model_antigravity": "gemini-2.5-pro",
 					"footer_links": [],
 					"footer_text": "",
 						"home_featured_models": [],
@@ -2731,12 +2721,6 @@ func (s *stubProviderRepo) AutoPauseExpiredProviders(ctx context.Context, now ti
 // unimplemented-operation error.
 func (s *stubProviderRepo) BindGroups(ctx context.Context, providerID int64, groupIDs []int64) error {
 	return errors.New("not implemented")
-}
-
-// ListShadowsByParent rejects shadow lookup with the fixture's
-// unimplemented-operation error.
-func (s *stubProviderRepo) ListShadowsByParent(ctx context.Context, parentID int64) ([]*gatewayprovider.ExecutionProvider, error) {
-	return nil, errors.New("not implemented")
 }
 
 // ListSchedulable rejects scheduling enumeration with the fixture's
@@ -4025,6 +4009,11 @@ func (r *stubUsageLogRepo) GetDashboardStatsWithRange(ctx context.Context, start
 // GetDashboardPublicStats rejects public dashboard aggregation with the
 // fixture's unimplemented-operation error.
 func (r *stubUsageLogRepo) GetDashboardPublicStats(ctx context.Context, start, end time.Time, useAggregates bool) (*usagecore.DashboardPublicStats, error) {
+	return nil, errors.New("not implemented")
+}
+
+// GetPerformanceTrend rejects timing aggregation in the list-only fixture.
+func (r *stubUsageLogRepo) GetPerformanceTrend(context.Context, usagecore.PerformanceTrendQuery) (*usagecore.PerformanceTrend, error) {
 	return nil, errors.New("not implemented")
 }
 

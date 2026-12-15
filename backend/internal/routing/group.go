@@ -28,6 +28,9 @@ import (
 // Group scheduler names select basic or advanced provider ordering after
 // admission checks complete.
 const (
+	// DefaultImageModel is inherited by groups without an explicit selection.
+	DefaultImageModel = "gpt-image-2.6-sunburst"
+
 	// GroupSchedulerTypeBasic selects basic provider ordering.
 	GroupSchedulerTypeBasic GroupSchedulerType = "basic"
 	// GroupSchedulerTypeAdvanced selects the shared advanced scoring rules.
@@ -110,6 +113,18 @@ func (g *Group) IsActive() bool {
 // restricted groups delegate surface membership checks to accessview.GroupConfig.
 func (g *Group) AllowsClaudeCodeClient(detected protocol.ClaudeCodeClientType) bool {
 	return (*accessview.GroupConfig)(g).AllowsClaudeCodeClient(detected)
+}
+
+// AllowsOpenAIPersistent reports whether this group permits OpenAI Responses
+// persistent reasoning. Nil and zero-value groups return true.
+func (g *Group) AllowsOpenAIPersistent() bool {
+	return (*accessview.GroupConfig)(g).AllowsOpenAIPersistent()
+}
+
+// SetOpenAIPersistentEnabled updates the group's OpenAI Responses persistent
+// reasoning permission from positive database or API configuration values.
+func (g *Group) SetOpenAIPersistentEnabled(enabled bool) {
+	(*accessview.GroupConfig)(g).SetOpenAIPersistentEnabled(enabled)
 }
 
 // EffectiveClaudeCodeAllowedClients returns a detached copy of the group's
@@ -203,4 +218,13 @@ func CloneGroup(g *Group) *Group {
 // result.
 func GroupAllowsResponsesImages(group *Group) bool {
 	return group == nil || group.ResponsesImagePolicy != "" || group.AllowImageGeneration
+}
+
+// EffectiveImageModel resolves inheritance only after admission has selected a group.
+// @project-doc docs/domains/gateway_policy_controls.md#group_routing_policy
+func (g *Group) EffectiveImageModel() string {
+	if g != nil && strings.TrimSpace(g.DefaultImageModel) != "" {
+		return strings.TrimSpace(g.DefaultImageModel)
+	}
+	return DefaultImageModel
 }

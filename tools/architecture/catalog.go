@@ -158,7 +158,7 @@ internal/protocol/openai internal/routing internal/routing/capability internal/r
 internal/server/httpx internal/server/middleware internal/settings`, Tests: `internal/config internal/gateway/media
 internal/testutil/rediscontainer internal/testutil/sqlite internal/upstream/grok
 internal/upstream/openai`},
-		"internal/config": {Production: `internal/config/... internal/identity/authconfig internal/scheduler/policy
+		"internal/config": {Production: `internal/config/... internal/identity/authconfig internal/protocol internal/scheduler/policy
 internal/server/clientip/policy internal/server/httpconfig`, Tests: ""},
 		"internal/creative": {Production: `internal/provider/modelrules internal/server/adminapi internal/modelcatalog ent/... internal/provider internal/provider/provider internal/billing internal/billing/pricing
 internal/creative/... internal/identity/httpapi/authctx internal/infra/postgres/... internal/infra/redis/... internal/infra/telemetry/... internal/pkg/
@@ -387,10 +387,10 @@ internal/upstream/usagecontract internal/upstream/usageview`, Tests: ""},
 		"internal/upstream/gemini": {Production: `internal/infra/httpclient/... internal/infra/telemetry/... internal/pkg/ internal/protocol
 internal/protocol/anthropic internal/protocol/convert internal/protocol/gemini
 internal/protocol/google internal/protocol/ir internal/protocol/openai internal/protocol/sse internal/upstream internal/upstream/gemini/...`, Tests: "internal/protocol/testkit"},
-		"internal/upstream/grok": {Production: `internal/modelcatalog internal/egress/urlpolicy internal/infra/httpclient/... internal/pkg/ internal/protocol
+		"internal/upstream/grok": {Production: `internal/provider/modelrules internal/modelcatalog internal/egress/urlpolicy internal/infra/httpclient/... internal/pkg/ internal/protocol
 internal/protocol/convert internal/protocol/grok internal/protocol/ir
 internal/protocol/openai internal/protocol/sse internal/protocol/wirejson
-internal/upstream internal/upstream/grok/... internal/upstream/usageview`, Tests: "internal/provider/modelrules internal/modelcatalog/testkit"},
+internal/upstream internal/upstream/grok/... internal/upstream/usageview`, Tests: "internal/modelcatalog/testkit"},
 		"internal/upstream/kimi": {Production: `internal/upstream/internal/usageclient internal/upstream/kimi/... internal/upstream/usagecontract
 internal/upstream/usageview`, Tests: ""},
 		"internal/upstream/minimax": {Production: `internal/upstream/internal/usageclient internal/upstream/minimax/... internal/upstream/usagecontract
@@ -431,7 +431,6 @@ internal/upstream/zhipu/...`, Tests: ""},
 
 	ioFileExceptions = map[string]string{
 		"internal/mcp/httpapi/oauth_integration_test.go":     "database/sql",
-		"internal/provider/health_spark.go":                  "net/http",
 		"internal/backup/backup_external_test.go":            "database/sql",
 		"internal/gateway/httpapi/live_test.go":              "database/sql",
 		"internal/moderation/helpers_test.go":                "database/sql",
@@ -467,7 +466,7 @@ internal/upstream/zhipu/...`, Tests: ""},
 		// Catalogue readers and offline capability fixtures receive permissions only
 		// in the production or test files that consume them.
 		{Scope: "internal/modelcatalog", Imports: "internal/provider/modelrules", Files: "testkit/catalog.go"},
-		{Scope: "internal/gateway/provider", Imports: "internal/modelcatalog", Files: "selection/candidate_policy_test.go model_qualification_test.go model_display.go model_attributes.go responses_effort.go grok_codec_test.go model_attributes_test.go googleforward/gemini_attempts_external_test.go grokforward/contracts.go grokforward/responses.go modelidentity/thinking.go"},
+		{Scope: "internal/gateway/provider", Imports: "internal/modelcatalog", Files: "selection/candidate_policy_test.go model_qualification_test.go model_display.go model_attributes.go responses_effort.go grok_codec_test.go model_attributes_test.go googleforward/gemini_attempts_external_test.go grokforward/contracts.go grokforward/responses.go imageforward/attempts.go imageforward/request_builders.go imageforward/request_builders_test.go modelidentity/thinking.go"},
 		{Scope: "internal/gateway/provider", Imports: "internal/modelcatalog/testkit", Files: "grok_codec_test.go model_attributes_test.go creative_catalog_test.go imageforward/runner_test.go model_qualification_test.go selection/candidate_policy_test.go selection/probes_test.go googleforward/gemini_attempts_external_test.go googleforward/helpers_external_test.go"},
 		{Scope: "internal/provider/httpapi", Imports: "internal/modelcatalog/testkit", Files: "management_catalog_test.go provider_probe_scenario_test.go"},
 		// Token persistence tests round-trip real ciphertext through the migrated store and identity service.
@@ -483,7 +482,7 @@ internal/upstream/zhipu/...`, Tests: ""},
 		{Scope: "internal/testutil/rediscontainer", Imports: "github.com/testcontainers/testcontainers-go github.com/testcontainers/testcontainers-go/wait", Files: "run.go"},
 		{Scope: "migrations", Imports: "internal/infra/postgres github.com/lib/pq github.com/testcontainers/testcontainers-go/modules/postgres", Files: "platform_independent_groups_integration_test.go platform_independent_pricing_integration_test.go provider_names_integration_test.go product_brand_integration_test.go antigravity_retirement_integration_test.go user_localization_integration_test.go responses_ws_integration_test.go request_lookup_integration_test.go provider_balance_alert_integration_test.go usage_performance_integration_test.go custom_video_resolution_integration_test.go system_model_usage_integration_test.go payment_currency_exchange_rates_integration_test.go"},
 		{Scope: "internal/usage/postgres", Imports: "internal/ops/postgres", Files: "platform_snapshot_scenario_integration_test.go"},
-		{Scope: "internal/provider", Imports: "internal/provider/provider", Files: "admin_edit_external_test.go helpers_external_test.go shadow_external_test.go"},
+		{Scope: "internal/provider", Imports: "internal/provider/provider", Files: "admin_edit_external_test.go helpers_external_test.go"},
 		{Scope: "internal/apikey", Imports: "internal/apikey/postgres", Files: "admin_external_test.go"},
 		{Scope: "internal/apikey/postgres", Imports: "internal/billing/postgres internal/usage/postgres/query", Files: "key_store.go"},
 		{Scope: "internal/backup", Imports: "internal/backup/provider internal/infra/postgres", Files: "backup_external_test.go"},

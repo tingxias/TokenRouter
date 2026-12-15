@@ -144,11 +144,13 @@ type ModelMarketplaceModel struct {
 	// Attributes points to a value copy of the callback's attribute result. Its
 	// nested pointers and slices follow that supplied storage, so public consumers
 	// treat the presentation as read-only.
-	Attributes *EffectiveModelAttributes // optional resolved route attribute value
+	Attributes         *EffectiveModelAttributes // optional resolved route attribute value
+	VideoReadProtocols []capability.ProtocolID   // entries supporting client video reads
 	// ProtocolAttributes contains available ranges by client protocol. The values
 	// borrow callback storage and remain read-only while the response is encoded.
 	ProtocolAttributes map[capability.ProtocolID]modelcatalog.Presentation // per-protocol display attribute ranges
 	ID                 string                                              // public request model ID
+	Author             string                                              // unanimous verified canonical author ID
 	// DisplayName uses the resolved attribute's non-nil display-name value,
 	// including an explicitly empty string. Otherwise public assembly retains the
 	// label supplied in the model definition.
@@ -285,7 +287,7 @@ type MarketplaceQuoteRequest struct {
 // MarketplaceTierPolicy returns the non-standard token tiers reachable on one
 // resolved target under the group's OpenAI and Anthropic policies without
 // requiring an authenticated API key.
-type MarketplaceTierPolicy func(modelrules.Target, GroupOpenAIFastSettings, GroupAnthropicPolicySettings) pricing.ServiceTierSupport
+type MarketplaceTierPolicy func(modelrules.Target, *[]string, GroupOpenAIFastSettings, GroupAnthropicPolicySettings) pricing.ServiceTierSupport
 
 // MarketplacePrices supplies model quotes and optional legacy modality
 // metadata.
@@ -931,15 +933,19 @@ func (s *Marketplace) buildPublicModelsWithQuoter(
 	for _, modelDef := range modelDefs {
 		pricing := pricing.UnknownDisplayPricing()
 		if quoteFn != nil && !modelDef.PricingAmbiguous {
-			pricing = s.requestableModelPricingWithGroupState(ctx, group, openAISettings, anthropicSettings, modelDef, tierPolicy, quoteFn)
+			pricing = s.requestableModelPricingWithGroupState(ctx, group, openAISettings, anthropicSettings, modelDef, attributes[modelDef.ID].serviceTiers, tierPolicy, quoteFn)
 		}
 		var inputModalities, outputModalities []string
 		var presentation *EffectiveModelAttributes
 		var protocolAttributes map[capability.ProtocolID]modelcatalog.Presentation
+		var videoProtocols []capability.ProtocolID
+		var author string
 		if s.options.Attributes != nil {
 			if value, ok := attributes[modelDef.ID]; ok {
 				presentation = &value.Presentation
 				protocolAttributes = value.Protocols
+				videoProtocols = value.VideoReadProtocols
+				author = value.Author
 				attrs := value.Presentation
 				if attrs.DisplayName != nil {
 					modelDef.DisplayName = *attrs.DisplayName
@@ -952,15 +958,18 @@ func (s *Marketplace) buildPublicModelsWithQuoter(
 				}
 			}
 		} else {
-			// Legacy modality metadata is used only when no attribute reader is
-			// installed, keeping a failed authoritative read from silently changing
-			// display data sources.
+			// Legacy modality metadata and default model rules are used only when no
+			// attribute reader is installed, keeping a failed authoritative read from
+			// silently changing display data sources.
 			inputModalities, outputModalities = s.ModelModalities(modelDef)
+			videoProtocols = videoReadProtocols(modelDef.AttributeTargets)
 		}
 
 		models = append(models, ModelMarketplaceModel{
 			ID:                 modelDef.ID,
+			Author:             author,
 			Attributes:         presentation,
+			VideoReadProtocols: videoProtocols,
 			ProtocolAttributes: protocolAttributes,
 			DisplayName:        modelDef.DisplayName,
 			Pricing:            pricing,
@@ -1016,7 +1025,7 @@ func (s *Marketplace) requestableModelPricing(ctx context.Context, group *Group,
 	if s.prices == nil {
 		return pricing.UnknownDisplayPricing()
 	}
-	return s.requestableModelPricingWithGroupState(ctx, group, group.EffectiveOpenAIFastSettings(), group.EffectiveAnthropicPolicySettings(), model, policy, s.prices.Quote)
+	return s.requestableModelPricingWithGroupState(ctx, group, group.EffectiveOpenAIFastSettings(), group.EffectiveAnthropicPolicySettings(), model, nil, policy, s.prices.Quote)
 }
 
 // requestableModelPricingWithGroupState quotes one definition using the group's
@@ -1029,6 +1038,7 @@ func (s *Marketplace) requestableModelPricingWithGroupState(
 	openAISettings GroupOpenAIFastSettings,
 	anthropicSettings GroupAnthropicPolicySettings,
 	model MarketplaceModelDef,
+	tiers map[modelrules.TargetKey]*[]string,
 	policy MarketplaceTierPolicy,
 	quoteFn func(context.Context, MarketplaceQuoteRequest) pricing.ModelDisplayPricing,
 ) pricing.ModelDisplayPricing {
@@ -1038,7 +1048,7 @@ func (s *Marketplace) requestableModelPricingWithGroupState(
 	}
 	var serviceTiers *pricing.ServiceTierSupport
 	if len(model.AttributeTargets) > 0 {
-		supported := marketplaceRouteServiceTiers(openAISettings, anthropicSettings, model.AttributeTargets, policy)
+		supported := marketplaceRouteServiceTiers(openAISettings, anthropicSettings, model.AttributeTargets, tiers, policy)
 		serviceTiers = &supported
 	}
 	return quoteFn(ctx, MarketplaceQuoteRequest{
@@ -1052,10 +1062,10 @@ func (s *Marketplace) requestableModelPricingWithGroupState(
 // marketplaceRouteServiceTiers computes the union of non-standard token service
 // tiers that at least one resolved group route can execute and settle using the
 // group's precomputed OpenAI and Anthropic policies.
-func marketplaceRouteServiceTiers(openAISettings GroupOpenAIFastSettings, anthropicSettings GroupAnthropicPolicySettings, targets []modelrules.Target, policy MarketplaceTierPolicy) pricing.ServiceTierSupport {
+func marketplaceRouteServiceTiers(openAISettings GroupOpenAIFastSettings, anthropicSettings GroupAnthropicPolicySettings, targets []modelrules.Target, tiers map[modelrules.TargetKey]*[]string, policy MarketplaceTierPolicy) pricing.ServiceTierSupport {
 	var out pricing.ServiceTierSupport
 	for _, target := range targets {
-		tier := policy(target, openAISettings, anthropicSettings)
+		tier := policy(target, tiers[target.Key()], openAISettings, anthropicSettings)
 		out.Fast = out.Fast || tier.Fast
 		out.Ultrafast = out.Ultrafast || tier.Ultrafast
 		if out.Fast && out.Ultrafast {
@@ -1325,4 +1335,23 @@ func (s *Marketplace) appendDeepSeekToolModels(
 		})
 	}
 	return out
+}
+
+// videoReadProtocols lists entries whose upstream route resolves client
+// video_read support under default model rules when no attribute service is
+// installed.
+func videoReadProtocols(targets []modelrules.Target) []capability.ProtocolID {
+	var view modelrules.View
+	var entries []capability.ProtocolID
+	for _, target := range targets {
+		if !view.Resolve(target, modelcatalog.Attributes{}).AdvertisesResponsesVideoRead() {
+			continue
+		}
+		client := capability.ProtocolID(target.ClientProtocol)
+		if !slices.Contains(entries, client) {
+			entries = append(entries, client)
+		}
+	}
+	slices.Sort(entries)
+	return entries
 }

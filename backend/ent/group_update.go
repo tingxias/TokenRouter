@@ -467,6 +467,20 @@ func (_u *GroupUpdate) SetNillableResponsesImagePolicy(v *string) *GroupUpdate {
 	return _u
 }
 
+// SetDefaultImageModel sets the "default_image_model" field.
+func (_u *GroupUpdate) SetDefaultImageModel(v string) *GroupUpdate {
+	_u.mutation.SetDefaultImageModel(v)
+	return _u
+}
+
+// SetNillableDefaultImageModel sets the "default_image_model" field if the given value is not nil.
+func (_u *GroupUpdate) SetNillableDefaultImageModel(v *string) *GroupUpdate {
+	if v != nil {
+		_u.SetDefaultImageModel(*v)
+	}
+	return _u
+}
+
 // SetAllowLive sets the "allow_live" field.
 func (_u *GroupUpdate) SetAllowLive(v bool) *GroupUpdate {
 	_u.mutation.SetAllowLive(v)
@@ -693,6 +707,20 @@ func (_u *GroupUpdate) SetNillableRpmLimit(v *int) *GroupUpdate {
 // AddRpmLimit adds value to the "rpm_limit" field.
 func (_u *GroupUpdate) AddRpmLimit(v int) *GroupUpdate {
 	_u.mutation.AddRpmLimit(v)
+	return _u
+}
+
+// SetOpenaiPersistentEnabled sets the "openai_persistent_enabled" field.
+func (_u *GroupUpdate) SetOpenaiPersistentEnabled(v bool) *GroupUpdate {
+	_u.mutation.SetOpenaiPersistentEnabled(v)
+	return _u
+}
+
+// SetNillableOpenaiPersistentEnabled sets the "openai_persistent_enabled" field if the given value is not nil.
+func (_u *GroupUpdate) SetNillableOpenaiPersistentEnabled(v *bool) *GroupUpdate {
+	if v != nil {
+		_u.SetOpenaiPersistentEnabled(*v)
+	}
 	return _u
 }
 
@@ -1238,6 +1266,9 @@ func (_u *GroupUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 	if value, ok := _u.mutation.ResponsesImagePolicy(); ok {
 		_spec.SetField(group.FieldResponsesImagePolicy, field.TypeString, value)
 	}
+	if value, ok := _u.mutation.DefaultImageModel(); ok {
+		_spec.SetField(group.FieldDefaultImageModel, field.TypeString, value)
+	}
 	if value, ok := _u.mutation.AllowLive(); ok {
 		_spec.SetField(group.FieldAllowLive, field.TypeBool, value)
 	}
@@ -1293,6 +1324,9 @@ func (_u *GroupUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 	}
 	if value, ok := _u.mutation.AddedRpmLimit(); ok {
 		_spec.AddField(group.FieldRpmLimit, field.TypeInt, value)
+	}
+	if value, ok := _u.mutation.OpenaiPersistentEnabled(); ok {
+		_spec.SetField(group.FieldOpenaiPersistentEnabled, field.TypeBool, value)
 	}
 	if value, ok := _u.mutation.MaxReasoningEffort(); ok {
 		_spec.SetField(group.FieldMaxReasoningEffort, field.TypeString, value)
@@ -2066,6 +2100,20 @@ func (_u *GroupUpdateOne) SetNillableResponsesImagePolicy(v *string) *GroupUpdat
 	return _u
 }
 
+// SetDefaultImageModel sets the "default_image_model" field.
+func (_u *GroupUpdateOne) SetDefaultImageModel(v string) *GroupUpdateOne {
+	_u.mutation.SetDefaultImageModel(v)
+	return _u
+}
+
+// SetNillableDefaultImageModel sets the "default_image_model" field if the given value is not nil.
+func (_u *GroupUpdateOne) SetNillableDefaultImageModel(v *string) *GroupUpdateOne {
+	if v != nil {
+		_u.SetDefaultImageModel(*v)
+	}
+	return _u
+}
+
 // SetAllowLive sets the "allow_live" field.
 func (_u *GroupUpdateOne) SetAllowLive(v bool) *GroupUpdateOne {
 	_u.mutation.SetAllowLive(v)
@@ -2292,6 +2340,20 @@ func (_u *GroupUpdateOne) SetNillableRpmLimit(v *int) *GroupUpdateOne {
 // AddRpmLimit adds value to the "rpm_limit" field.
 func (_u *GroupUpdateOne) AddRpmLimit(v int) *GroupUpdateOne {
 	_u.mutation.AddRpmLimit(v)
+	return _u
+}
+
+// SetOpenaiPersistentEnabled sets the "openai_persistent_enabled" field.
+func (_u *GroupUpdateOne) SetOpenaiPersistentEnabled(v bool) *GroupUpdateOne {
+	_u.mutation.SetOpenaiPersistentEnabled(v)
+	return _u
+}
+
+// SetNillableOpenaiPersistentEnabled sets the "openai_persistent_enabled" field if the given value is not nil.
+func (_u *GroupUpdateOne) SetNillableOpenaiPersistentEnabled(v *bool) *GroupUpdateOne {
+	if v != nil {
+		_u.SetOpenaiPersistentEnabled(*v)
+	}
 	return _u
 }
 
@@ -2867,6 +2929,9 @@ func (_u *GroupUpdateOne) sqlSave(ctx context.Context) (_node *Group, err error)
 	if value, ok := _u.mutation.ResponsesImagePolicy(); ok {
 		_spec.SetField(group.FieldResponsesImagePolicy, field.TypeString, value)
 	}
+	if value, ok := _u.mutation.DefaultImageModel(); ok {
+		_spec.SetField(group.FieldDefaultImageModel, field.TypeString, value)
+	}
 	if value, ok := _u.mutation.AllowLive(); ok {
 		_spec.SetField(group.FieldAllowLive, field.TypeBool, value)
 	}
@@ -2922,6 +2987,9 @@ func (_u *GroupUpdateOne) sqlSave(ctx context.Context) (_node *Group, err error)
 	}
 	if value, ok := _u.mutation.AddedRpmLimit(); ok {
 		_spec.AddField(group.FieldRpmLimit, field.TypeInt, value)
+	}
+	if value, ok := _u.mutation.OpenaiPersistentEnabled(); ok {
+		_spec.SetField(group.FieldOpenaiPersistentEnabled, field.TypeBool, value)
 	}
 	if value, ok := _u.mutation.MaxReasoningEffort(); ok {
 		_spec.SetField(group.FieldMaxReasoningEffort, field.TypeString, value)

@@ -1,6 +1,7 @@
 package requeststate
 
 import (
+	"context"
 	"errors"
 	"strings"
 
@@ -28,19 +29,34 @@ import (
 // from general JSON or provider-capability validation.
 
 // ExtractOpenAIReasoningEffortFromBody returns the canonical reporting effort
-// from nested reasoning.effort or the flat compatibility spelling. A blank
+// from the latest reasoning selection, including hosted Persistent. A blank
 // nested value permits the flat field; missing, none, minimal or unrecognized
 // reporting values return nil after normalization.
 func ExtractOpenAIReasoningEffortFromBody(body []byte) *string {
-	reasoningEffort := firstNonBlankStringField(body, "reasoning.effort", "reasoning_effort")
-	if reasoningEffort != "" {
-		normalized := openai.NormalizeRecordedReasoningEffort(reasoningEffort)
+	return ResponsesEffort(body, false)
+}
+
+// ResponsesEffort identifies the active reporting label for one Responses
+// request. Codex identity disambiguates disabled when a continuation omits
+// tool declarations. Persistent is a reporting value outside the effort ranks.
+func ResponsesEffort(body []byte, codex bool) *string {
+	return ResponsesEffortFromSelection(openai.SelectedReasoning(body, codex))
+}
+
+// ResponsesEffortFromSelection normalizes an already parsed Responses reasoning
+// selection into its optional reporting label without rescanning request bytes.
+func ResponsesEffortFromSelection(selected openai.ResponseReasoning) *string {
+	if selected.Persistent() {
+		effort := selected.Effort
+		return &effort
+	}
+	if selected.Effort != "" {
+		normalized := openai.NormalizeRecordedReasoningEffort(selected.Effort)
 		if normalized == "" {
 			return nil
 		}
 		return &normalized
 	}
-
 	return nil
 }
 
@@ -72,23 +88,58 @@ func ExtractGeminiReasoningEffortFromBody(body []byte) *string {
 // nonblank OpenAI, Anthropic output_config, or Gemini thinkingLevel effort;
 // missing or unrecognized values return nil, and model suffixes supply no value.
 func CanonicalRequestedReasoningEffort(body []byte) *string {
+	return RequestedResponsesEffort(body, false)
+}
+
+// RequestedReasoningEffortForContext captures pre-policy client effort using
+// any admitted Responses client identity and pre-parsed selection on ctx. When
+// ctx holds an admitted selection from the same pre-policy body, it avoids
+// rescanning the JSON document.
+func RequestedReasoningEffortForContext(ctx context.Context, body []byte) *string {
+	features := ResponsesFeatures(ctx)
+	if features.Reasoning != (openai.ResponseReasoning{}) {
+		return RequestedResponsesEffortFromSelection(body, features.Reasoning)
+	}
+	return RequestedResponsesEffort(body, features.Codex)
+}
+
+// RequestedResponsesEffort returns the requested usage label before policy.
+// The original client identity identifies Codex continuations whose disabled
+// effort selects Persistent without repeating the clock namespace.
+func RequestedResponsesEffort(body []byte, codex bool) *string {
+	return RequestedResponsesEffortFromSelection(body, openai.SelectedReasoning(body, codex))
+}
+
+// RequestedResponsesEffortFromSelection resolves the pre-policy client usage
+// label from an already parsed Responses reasoning selection, falling back to
+// Anthropic and Gemini effort spellings when no Responses update took control.
+func RequestedResponsesEffortFromSelection(body []byte, selected openai.ResponseReasoning) *string {
+	if selected.Persistent() {
+		effort := selected.Effort
+		return &effort
+	}
+	if selected.UpdatePath != "" {
+		return canonicalEffort(selected.Effort)
+	}
+	if selected.Effort != "" {
+		return canonicalEffort(selected.Effort)
+	}
 	raw := firstNonBlankStringField(
 		body,
-		"reasoning.effort",
-		"reasoning_effort",
 		"output_config.effort",
 		"generationConfig.thinkingConfig.thinkingLevel",
 		"generation_config.thinking_config.thinking_level",
 	)
-	if raw != "" {
-		canonical := routing.NormalizeRequestedOpenAIReasoningEffort(raw)
-		if canonical == "" {
-			return nil
-		}
-		return &canonical
-	}
+	return canonicalEffort(raw)
+}
 
-	return nil
+// canonicalEffort returns a recognized client label for an explicit selection.
+func canonicalEffort(raw string) *string {
+	value := routing.NormalizeRequestedOpenAIReasoningEffort(raw)
+	if value == "" {
+		return nil
+	}
+	return &value
 }
 
 // ExtractOpenAIServiceTier normalizes a string service_tier from a decoded
@@ -200,6 +251,12 @@ func ValidateOpenAIReasoningEffort(body []byte, requestedModel string) error {
 // back to compatible spellings; unrecognized or absent fields return empty,
 // and neither model names nor thinking budgets are inferred.
 func ExtractRoutingReasoningEffort(body []byte, clientProtocol protocol.ProtocolID) string {
+	return ExtractRoutingReasoningEffortForContext(context.Background(), body, clientProtocol)
+}
+
+// ExtractRoutingReasoningEffortForContext resolves the active provider-mapping
+// effort label while preserving Codex client disambiguation carried on ctx.
+func ExtractRoutingReasoningEffortForContext(ctx context.Context, body []byte, clientProtocol protocol.ProtocolID) string {
 	if len(body) == 0 {
 		return ""
 	}
@@ -210,6 +267,10 @@ func ExtractRoutingReasoningEffort(body []byte, clientProtocol protocol.Protocol
 	case protocol.ProtocolOpenAIChatCompletions:
 		paths = []string{"reasoning_effort", "reasoning.effort"}
 	case protocol.ProtocolOpenAIResponses, protocol.ProtocolResponsesWebSocket, protocol.ProtocolResponsesCompact:
+		selected := openai.SelectedReasoning(body, ResponsesFeatures(ctx).Codex)
+		if selected.Persistent() || selected.UpdatePath != "" {
+			return protocol.NormalizeReasoningEffort(selected.Effort)
+		}
 		paths = []string{"reasoning.effort", "reasoning_effort"}
 	case protocol.ProtocolGeminiGenerateContent:
 		paths = []string{
@@ -237,13 +298,24 @@ func ExtractRoutingReasoningEffort(body []byte, clientProtocol protocol.Protocol
 	return ""
 }
 
-// StripWireReasoningEffort removes wire effort fields for wireProtocol from a
+// StripWireReasoningEffort removes the active wire effort for wireProtocol from a
 // JSON request body after an effort-scoped model mapping has encoded the level
 // into the upstream model ID. Empty parent objects left behind by removal are
 // also deleted so strict upstreams do not reject empty containers; empty input
 // or bodies without matching fields are returned unchanged.
 func StripWireReasoningEffort(body []byte, wireProtocol protocol.ProtocolID) []byte {
+	return StripWireReasoningEffortForContext(context.Background(), body, wireProtocol)
+}
+
+// StripWireReasoningEffortForContext removes the active wire effort using Codex
+// identity and continuation-inheritance flags bound on ctx. Inherited WebSocket
+// updates leave the delta's pinned root untouched.
+func StripWireReasoningEffortForContext(ctx context.Context, body []byte, wireProtocol protocol.ProtocolID) []byte {
 	if len(body) == 0 {
+		return body
+	}
+	features := ResponsesFeatures(ctx)
+	if features.InheritedEffort {
 		return body
 	}
 	deletePath := func(current []byte, path string) ([]byte, bool) {
@@ -282,6 +354,24 @@ func StripWireReasoningEffort(body []byte, wireProtocol protocol.ProtocolID) []b
 			out = deleteIfEmptyObject(next, "reasoning")
 		}
 	case protocol.ProtocolOpenAIResponses, protocol.ProtocolResponsesWebSocket, protocol.ProtocolResponsesCompact:
+		selected := openai.SelectedReasoning(body, features.Codex)
+		if selected.Persistent() {
+			return body
+		}
+		if selected.UpdatePath != "" {
+			// A mapped update owns the current setting. Leave prefix controls
+			// untouched and remove the update itself only if it lost its last field.
+			next, changed := deletePath(out, selected.Path)
+			if !changed {
+				return out
+			}
+			out = deleteIfEmptyObject(next, selected.UpdatePath+".reasoning")
+			item := gjson.GetBytes(out, selected.UpdatePath)
+			if len(item.Map()) == 1 && item.Get("type").String() == "configuration_update" {
+				out, _ = deletePath(out, selected.UpdatePath)
+			}
+			return out
+		}
 		if next, changed := deletePath(out, "reasoning.effort"); changed {
 			out = deleteIfEmptyObject(next, "reasoning")
 		}

@@ -72,6 +72,12 @@ func (s *OpenAIResponsesExecutor) Forward(ctx context.Context, c *gin.Context, p
 	if routeErr != nil {
 		return nil, routeErr
 	}
+	if requeststate.ResponsesFeatures(ctx).Native() {
+		if err := gatewayprovider.CheckResponsesFeatures(ctx, provider, requeststate.NewOpenAIRequestView(body).Model); err != nil {
+			WriteOpenAIModelAttributeError(c, err, c.Writer.Written())
+			return nil, err
+		}
+	}
 	profile := openAIForwardProfile(provider)
 	attemptPrepStart := time.Now()
 	prepared, err := openaiexecution.PreparePrelude(ctx, body, profile, openAIForwardPreludeAdapter{s: s, c: c, provider: provider, ctx: ctx})
@@ -206,10 +212,15 @@ func (s *OpenAIResponsesExecutor) Forward(ctx context.Context, c *gin.Context, p
 	}
 	SetOpsUpstreamModel(c, upstreamModel)
 
-	reasoningEffort := requeststate.ExtractOpenAIReasoningEffortFromBody(body)
+	reasoningEffort := requeststate.ResponsesEffort(body, isCodexCLI)
 	// The mapped model guides enabled-thinking display effort after request
 	// transformation; this usage fallback does not add another outgoing reasoning control.
-	reasoningEffort = gatewayprovider.ApplyThinkingEnabledFallback(reasoningEffort, body, reqModel)
+	reasoningEffort = gatewayprovider.ApplyThinkingEnabledFallbackWithResolution(
+		reasoningEffort,
+		body,
+		gatewayprovider.ExecutionModelResolution(ctx, provider, reqModel, s.modelAttributes()),
+		reqModel,
+	)
 	reasoningEffortValue := ""
 	if reasoningEffort != nil {
 		reasoningEffortValue = *reasoningEffort
@@ -226,7 +237,7 @@ func (s *OpenAIResponsesExecutor) Forward(ctx context.Context, c *gin.Context, p
 		ImageBillingModel: imageBillingModel, ImageSizeTier: imageSizeTier, ImageInputSize: imageInputSize,
 		ImageMainModelAdapted: transformed.ImageMainModelAdapted,
 		DefaultInstructions:   transformed.DefaultInstructions,
-		Stream:                reqStream, OAuth: provider.View().IsOAuth(), Shadow: provider.View().IsShadow(), Grok: provider.View().IsGrok(), StartedAt: startTime,
+		Stream:                reqStream, OAuth: provider.View().IsOAuth(), Grok: provider.View().IsGrok(), StartedAt: startTime,
 	}
 	exchange := openai.HTTPExchangeOptions{
 		StartedAt:          startTime,

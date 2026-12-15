@@ -453,12 +453,46 @@ function videoPricingRows(pricing: MarketplaceModelPricing): PricingRow[] {
   }))
 }
 
-// imagePricingRows emits finite, nonnegative image prices. Explicit zero values
-// remain visible as free tiers, while 4K is shown only when the resolved model
-// attributes declare it as a supported size.
+// imagePricingRows emits image prices and source-image fees with explicit zeroes.
+// The resolved model attributes gate 4K and 8K output rows, including quality tiers.
 function imagePricingRows(model: MarketplaceModel): PricingRow[] {
   const pricing = model.pricing
   const supportedSizes = model.attributes?.media?.image_sizes ?? []
+  const rows: PricingRow[] = []
+  const inputPrice = pricing.input_price_per_image
+  if (typeof inputPrice === 'number' && Number.isFinite(inputPrice) && inputPrice >= 0) {
+    rows.push({
+      key: 'input_image',
+      label: t('marketplace.sourceImage'),
+      value: formatPerImage(inputPrice),
+    })
+  }
+
+  if (pricing.image_prices_by_quality && Object.keys(pricing.image_prices_by_quality).length > 0) {
+    for (const [quality, prices] of Object.entries(pricing.image_prices_by_quality)) {
+      for (const [size, price] of Object.entries(prices).sort(
+        ([left], [right]) => parseFloat(left) - parseFloat(right),
+      )) {
+        const normalizedSize = size.toUpperCase()
+        if (
+          (normalizedSize === '4K' || normalizedSize === '8K') &&
+          !supportedSizes.includes(normalizedSize)
+        ) {
+          continue
+        }
+        if (typeof price !== 'number' || !Number.isFinite(price) || price < 0) {
+          continue
+        }
+        rows.push({
+          key: quality + size,
+          label: `${size} · ${quality}`,
+          value: formatPerImage(price),
+        })
+      }
+    }
+    return rows
+  }
+
   const values = [
     { key: '1k', label: '1K', price: pricing.image_price_1k },
     { key: '2k', label: '2K', price: pricing.image_price_2k },
@@ -470,19 +504,20 @@ function imagePricingRows(model: MarketplaceModel): PricingRow[] {
     values.push({ key: '8k', label: '8K', price: pricing.image_price_8k })
   }
 
-  return values.flatMap((item) => {
-    if (typeof item.price !== 'number' || !Number.isFinite(item.price) || item.price < 0) {
-      return []
-    }
-
-    return [
-      {
-        key: item.key,
-        label: item.label,
-        value: formatPerImage(item.price),
-      },
-    ]
-  })
+  return rows.concat(
+    values.flatMap((item) => {
+      if (typeof item.price !== 'number' || !Number.isFinite(item.price) || item.price < 0) {
+        return []
+      }
+      return [
+        {
+          key: item.key,
+          label: item.label,
+          value: formatPerImage(item.price),
+        },
+      ]
+    }),
+  )
 }
 
 // Quote availability gates the whole disclosure; interval indexes refer to the

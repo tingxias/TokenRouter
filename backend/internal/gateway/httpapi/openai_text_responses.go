@@ -170,6 +170,15 @@ func (h *OpenAITextHandler) Responses(c *gin.Context) {
 		writeClientGroupFallbackError(c, err, h.errorResponse)
 		return
 	}
+	isCodexClient := openai.IsCodexOfficialClientByHeaders(c.GetHeader("User-Agent"), c.GetHeader("originator")) || h.options.ForceCodexCLI
+	if outcome := bindResponsesFeatures(c, apiKey, body, isCodexClient); outcome.status != 0 {
+		recordIngressValidate()
+		if outcome.policyDenied {
+			h.backend.PolicyDenied(c)
+		}
+		h.errorResponse(c, outcome.status, outcome.kind, outcome.message)
+		return
+	}
 	if cappedBody, changed, policyErr := h.backend.Reasoning(c, apiKey, body); policyErr != nil {
 		recordIngressValidate()
 		h.backend.PolicyDenied(c)
@@ -178,7 +187,6 @@ func (h *OpenAITextHandler) Responses(c *gin.Context) {
 	} else if changed {
 		body = cappedBody
 	}
-	isCodexClient := openai.IsCodexOfficialClientByHeaders(c.GetHeader("User-Agent"), c.GetHeader("originator")) || h.options.ForceCodexCLI
 	// Repair automation, delegation, and official Codex standalone missing-call-ID
 	// outputs in one pass; session identity retains the pre-repair bytes.
 	bootstrapStart := time.Now()
@@ -271,7 +279,7 @@ func (h *OpenAITextHandler) Responses(c *gin.Context) {
 	// effort_model_mapping rules participate in route resolution and selection.
 	c.Request = c.Request.WithContext(requeststate.WithRoutingReasoningEffort(
 		c.Request.Context(),
-		requeststate.ExtractRoutingReasoningEffort(body, protocol.ProtocolOpenAIResponses),
+		requeststate.ExtractRoutingReasoningEffortForContext(c.Request.Context(), body, protocol.ProtocolOpenAIResponses),
 	))
 	// Group model G controls image concurrency and endpoint capability; client model R identifies logs and
 	// sessions.

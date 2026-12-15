@@ -91,7 +91,7 @@ func TestOpenCodePublicResponsesContinuation(t *testing.T) {
 				funds := &gatewaytestkit.SettlementStore{}
 				recording := gatewaytestkit.NewRecording(logs, funds, nil, false)
 				recording.Options.DefaultMultiplier = 1
-				source.Recorder = recording.Core(nil, true)
+				source.Recorder = recording.Core(nil)
 				user := &identity.User{ID: 7, Balance: 100, Status: "active"}
 				keys := testkit.NewService(&openCodeHTTPKeys{key: &apikey.APIKey{ID: 8, Key: "client-secret", Status: "active", UserID: user.ID, User: user, GroupID: &groupID, Group: group, BillingMode: "balance"}}, nil, nil, nil, nil, nil, cfg)
 				t.Cleanup(keys.Stop)
@@ -100,7 +100,7 @@ func TestOpenCodePublicResponsesContinuation(t *testing.T) {
 				resources := provideOpenAIHTTPResources(scheduler.NewConcurrencyService(nil), cfg)
 				endpoints := newGatewayHTTPEndpoints(gatewayHTTPFixtureInput{Source: source, Credentials: credentials, Choices: choices, Config: cfg, Funding: newFundingAdmissionFixture(eligibility, cfg), Keys: keys, Concurrency: resources.Concurrency, MaxSwitches: 2})
 				auth := provideAPIKeyAuth(keys, nil, cfg)
-				guards := gatewayhttp.NewRouteGuards(legacyRouteMiddleware(auth, keys, nil, nil, nil, cfg))
+				guards := gatewayhttp.NewRouteGuards(legacyRouteMiddleware(auth, keys, nil, nil, cfg))
 				router := gin.New()
 				router.POST("/v1/responses", gin.HandlerFunc(auth), guards.RequireGroupClientProtocol(protocol.ProtocolOpenAIResponses, gatewayhttp.GroupClientProtocolErrorOpenAI), endpoints.Responses)
 				send := func(body string) *httptest.ResponseRecorder {
@@ -232,7 +232,7 @@ func TestOpenAIAPIKeyPublicResponsesContinuationRequiresExplicitSwitch(t *testin
 			funds := &gatewaytestkit.SettlementStore{}
 			recording := gatewaytestkit.NewRecording(logs, funds, nil, false)
 			recording.Options.DefaultMultiplier = 1
-			source.Recorder = recording.Core(nil, true)
+			source.Recorder = recording.Core(nil)
 			user := &identity.User{ID: 9, Balance: 100, Status: "active"}
 			keys := testkit.NewService(&openCodeHTTPKeys{key: &apikey.APIKey{ID: 10, Key: "client-key", Status: "active", UserID: user.ID, User: user, GroupID: &groupID, Group: group, BillingMode: "balance"}}, nil, nil, nil, nil, nil, cfg)
 			t.Cleanup(keys.Stop)
@@ -241,7 +241,7 @@ func TestOpenAIAPIKeyPublicResponsesContinuationRequiresExplicitSwitch(t *testin
 			resources := provideOpenAIHTTPResources(scheduler.NewConcurrencyService(nil), cfg)
 			endpoints := newGatewayHTTPEndpoints(gatewayHTTPFixtureInput{Source: source, Credentials: credentials, Choices: choices, Config: cfg, Funding: newFundingAdmissionFixture(eligibility, cfg), Keys: keys, Concurrency: resources.Concurrency, MaxSwitches: 2})
 			auth := provideAPIKeyAuth(keys, nil, cfg)
-			guards := gatewayhttp.NewRouteGuards(legacyRouteMiddleware(auth, keys, nil, nil, nil, cfg))
+			guards := gatewayhttp.NewRouteGuards(legacyRouteMiddleware(auth, keys, nil, nil, cfg))
 			router := gin.New()
 			router.POST("/v1/responses", gin.HandlerFunc(auth), guards.RequireGroupClientProtocol(protocol.ProtocolOpenAIResponses, gatewayhttp.GroupClientProtocolErrorOpenAI), endpoints.Responses)
 			send := func(body string) *httptest.ResponseRecorder {
@@ -369,7 +369,7 @@ func TestOpenAIResponsesInputTokensContinuation(t *testing.T) {
 			funds := &gatewaytestkit.SettlementStore{}
 			recording := gatewaytestkit.NewRecording(logs, funds, nil, false)
 			recording.Options.DefaultMultiplier = 1
-			source.Recorder = recording.Core(nil, true)
+			source.Recorder = recording.Core(nil)
 			user := &identity.User{ID: 11, Balance: 100, Status: "active"}
 			keys := testkit.NewService(&openCodeHTTPKeys{key: &apikey.APIKey{ID: 12, Key: "count-client-key", Status: "active", UserID: user.ID, User: user, GroupID: &groupID, Group: group, BillingMode: "balance"}}, nil, nil, nil, nil, nil, cfg)
 			t.Cleanup(keys.Stop)
@@ -381,7 +381,7 @@ func TestOpenAIResponsesInputTokensContinuation(t *testing.T) {
 			endpoints := newGatewayHTTPEndpoints(gatewayHTTPFixtureInput{Source: source, Credentials: credentials, Choices: choices, Config: cfg, Funding: funding, Keys: keys, Concurrency: resources.Concurrency, MaxSwitches: 2})
 			tokensHandler := provideOpenAITokensHTTP(source.Auxiliary, funding, keys, concurrency, nil, cfg, nil, nil, nil, choices, gatewayprovider.NewRoutePlanner(nil))
 			auth := provideAPIKeyAuth(keys, nil, cfg)
-			guards := gatewayhttp.NewRouteGuards(legacyRouteMiddleware(auth, keys, nil, nil, nil, cfg))
+			guards := gatewayhttp.NewRouteGuards(legacyRouteMiddleware(auth, keys, nil, nil, cfg))
 			router := gin.New()
 			router.POST("/v1/responses", gin.HandlerFunc(auth), guards.RequireGroupClientProtocol(protocol.ProtocolOpenAIResponses, gatewayhttp.GroupClientProtocolErrorOpenAI), endpoints.Responses)
 			router.POST("/v1/responses/input_tokens", gin.HandlerFunc(auth), guards.RequireGroupClientProtocol(protocol.ProtocolOpenAIResponses, gatewayhttp.GroupClientProtocolErrorOpenAI), tokensHandler.ResponsesInputTokens)
@@ -530,7 +530,7 @@ func TestOpenAIResponsesContinuation_ClientDisconnectAfterResponseID(t *testing.
 		funds := &gatewaytestkit.SettlementStore{}
 		recording := gatewaytestkit.NewRecording(logs, funds, nil, false)
 		recording.Options.DefaultMultiplier = 1
-		source.Recorder = recording.Core(nil, true)
+		source.Recorder = recording.Core(nil)
 
 		user := &identity.User{ID: 7, Balance: 100, Status: "active"}
 		keys := testkit.NewService(&openCodeHTTPKeys{key: &apikey.APIKey{ID: 8, Key: "client-secret", Status: "active", UserID: user.ID, User: user, GroupID: &groupID, Group: group, BillingMode: "balance"}}, nil, nil, nil, nil, nil, cfg)
@@ -540,7 +540,7 @@ func TestOpenAIResponsesContinuation_ClientDisconnectAfterResponseID(t *testing.
 		resources := provideOpenAIHTTPResources(scheduler.NewConcurrencyService(nil), cfg)
 		endpoints := newGatewayHTTPEndpoints(gatewayHTTPFixtureInput{Source: source, Credentials: credentials, Choices: choices, Config: cfg, Funding: newFundingAdmissionFixture(eligibility, cfg), Keys: keys, Concurrency: resources.Concurrency, MaxSwitches: 2})
 		auth := provideAPIKeyAuth(keys, nil, cfg)
-		guards := gatewayhttp.NewRouteGuards(legacyRouteMiddleware(auth, keys, nil, nil, nil, cfg))
+		guards := gatewayhttp.NewRouteGuards(legacyRouteMiddleware(auth, keys, nil, nil, cfg))
 		router := gin.New()
 		router.POST("/v1/responses", gin.HandlerFunc(auth), guards.RequireGroupClientProtocol(protocol.ProtocolOpenAIResponses, gatewayhttp.GroupClientProtocolErrorOpenAI), endpoints.Responses)
 
@@ -696,7 +696,7 @@ func TestOpenAIResponsesContinuation_ClientDisconnectAfterResponseID(t *testing.
 		funds := &gatewaytestkit.SettlementStore{}
 		recording := gatewaytestkit.NewRecording(logs, funds, nil, false)
 		recording.Options.DefaultMultiplier = 1
-		source.Recorder = recording.Core(nil, true)
+		source.Recorder = recording.Core(nil)
 
 		user := &identity.User{ID: 9, Balance: 100, Status: "active"}
 		keys := testkit.NewService(&openCodeHTTPKeys{key: &apikey.APIKey{ID: 10, Key: "client-secret-2", Status: "active", UserID: user.ID, User: user, GroupID: &groupID, Group: group, BillingMode: "balance"}}, nil, nil, nil, nil, nil, cfg)
@@ -706,7 +706,7 @@ func TestOpenAIResponsesContinuation_ClientDisconnectAfterResponseID(t *testing.
 		resources := provideOpenAIHTTPResources(scheduler.NewConcurrencyService(nil), cfg)
 		endpoints := newGatewayHTTPEndpoints(gatewayHTTPFixtureInput{Source: source, Credentials: credentials, Choices: choices, Config: cfg, Funding: newFundingAdmissionFixture(eligibility, cfg), Keys: keys, Concurrency: resources.Concurrency, MaxSwitches: 2})
 		auth := provideAPIKeyAuth(keys, nil, cfg)
-		guards := gatewayhttp.NewRouteGuards(legacyRouteMiddleware(auth, keys, nil, nil, nil, cfg))
+		guards := gatewayhttp.NewRouteGuards(legacyRouteMiddleware(auth, keys, nil, nil, cfg))
 		router := gin.New()
 		router.POST("/v1/responses", gin.HandlerFunc(auth), guards.RequireGroupClientProtocol(protocol.ProtocolOpenAIResponses, gatewayhttp.GroupClientProtocolErrorOpenAI), endpoints.Responses)
 

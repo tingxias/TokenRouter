@@ -10,11 +10,10 @@ import (
 // platform.go combines service policies with model encoding rules and protocol
 // adapter restrictions for resolved routes.
 // Model metadata and request encoding rules have different sources. Catalog
-// and supplement attributes describe the complete model and take precedence
-// over code-level media registrations. Model encoding rules select sampling
-// conditions and payload restrictions, while service policies supply
-// authentication restrictions, converted thinking limits, and fill-missing
-// media defaults before administrator overrides can replace attribute fields.
+// and supplement attributes supply full model and media capabilities, model
+// encoding rules select sampling conditions and payload restrictions, and
+// service policies apply authentication constraints and converted thinking
+// limits before administrator overrides can replace attribute fields.
 //
 // Adapter restrictions apply after those overrides because the chosen
 // converter still determines which modalities and media parameters it can
@@ -27,9 +26,10 @@ import (
 // Platform token defaults supply converted Antigravity thinking/output limits
 // and the initial Ollama output parameter cap.
 const (
-	AntigravityAdaptiveBudget     = 24576 // tokens
-	AntigravityDefaultOutputLimit = 64000 // tokens
-	OllamaDefaultOutputLimit      = 65535 // tokens
+	AntigravityAdaptiveBudget       = 24576 // tokens
+	AntigravityDefaultOutputLimit   = 64000 // tokens
+	AntigravityNonClaudeOutputLimit = 65000 // tokens
+	OllamaDefaultOutputLimit        = 65535 // tokens
 )
 
 // applyPlatform patches attributes and encoding rules for the detected
@@ -37,22 +37,22 @@ const (
 // retaining the target's outbound model and resolved protocol identifiers.
 //
 // Model encoding rules run before service authentication and endpoint variants
-// select their own sampling, thinking, signature, and media behavior. Platform
+// select their own sampling, thinking, and signature behavior. Platform
 // attribute sources are recorded when the patch is merged; later administrator
 // overrides can replace them before adapter restrictions run. Nonpositive
 // Ollama caps leave the output clamping rule disabled.
 // @project-doc docs/interfaces/model_catalog_and_marketplace.md#model_attributes
-func (r *Resolution) applyPlatform() {
+func (r *Resolution) applyPlatform(entry modelcatalog.Entry, hasReference bool) {
 	t := r.Target
-	_, model := t.modelEncodingIdentity()
+	author, model := t.encodingIdentity(r.CanonicalAuthor, hasReference)
 	patch := modelcatalog.Attributes{}
 	conditions := modelcatalog.ParameterConditions{}
-	r.applyModelEncoding(&patch, conditions)
+	r.applyModelEncoding(author, model, hasReference, &patch, conditions)
 	switch t.servicePlatform() {
 	case "openai":
 		r.applyOpenAIAccess(model, &patch)
 	case "anthropic":
-		r.applyAnthropicAccess(model, conditions)
+		r.applyAnthropicAccess(model, entry, conditions)
 	case "antigravity":
 		r.antigravityPatch(&patch)
 	case "kimi":
@@ -67,7 +67,7 @@ func (r *Resolution) applyPlatform() {
 	case "minimax":
 		r.Rules.SignatureMode = "passback"
 	}
-	r.applyMessagesEncoding(conditions)
+	r.applyMessagesEncoding(author, model, conditions)
 	if len(conditions) > 0 {
 		patch.Conditions = &conditions
 	}
@@ -85,18 +85,22 @@ func (r *Resolution) applyPlatform() {
 		}
 	}
 	r.patch(patch, "platform")
-	// Fill only unset media fields from registered family defaults so catalog
-	// and supplement declarations remain authoritative while unbundled models
-	// still obtain baseline media parameters.
-	if fallback := MediaForModel(t.servicePlatform(), model); fallback != nil {
-		mergedMedia, filled := modelcatalog.FillMissingMedia(r.Attributes.Media, fallback)
-		r.Attributes.Media = mergedMedia
+	responsesPlatform := ""
+	if t.usesCanonicalIdentity() {
+		responsesPlatform = author
+		if responsesPlatform == "" {
+			responsesPlatform = "unverified"
+		}
+	}
+	if fallback := ResponsesForModel(responsesPlatform, model); fallback != nil {
+		mergedResponses, filled := modelcatalog.FillMissingResponses(r.Attributes.Responses, fallback)
+		r.Attributes.Responses = mergedResponses
 		if len(filled) > 0 {
-			if _, exists := r.Sources["media"]; !exists {
-				r.Sources["media"] = "platform"
+			if _, exists := r.Sources["responses"]; !exists {
+				r.Sources["responses"] = "platform"
 			}
 			for _, field := range filled {
-				r.Sources["media."+field] = "platform"
+				r.Sources["responses."+field] = "platform"
 			}
 		}
 	}
@@ -115,10 +119,14 @@ func (r *Resolution) applyPlatform() {
 func (r *Resolution) applyAdapter() {
 	t := r.Target
 	patch := modelcatalog.Attributes{}
-	if t.ClientProtocol != "" && t.UpstreamProtocol != "" && t.ClientProtocol != t.UpstreamProtocol && !strings.Contains(t.ClientProtocol, "images_") && !strings.Contains(t.ClientProtocol, "videos_") {
+	if t.ClientProtocol != "" && t.UpstreamProtocol != "" && t.ClientProtocol != t.UpstreamProtocol &&
+		(!isOpenAIResponsesProtocol(t.ClientProtocol) || !isOpenAIResponsesProtocol(t.UpstreamProtocol)) &&
+		!strings.Contains(t.ClientProtocol, "images_") && !strings.Contains(t.ClientProtocol, "videos_") {
 		// Text protocol conversion has a narrower representation than a catalog
-		// modality declaration. Restrict known lists after configuration so
-		// unsupported audio, video, and PDF choices disappear.
+		// modality declaration, whereas native Responses HTTP, WebSocket, and Compact
+		// routes preserve the same item envelope. Restrict known lists after
+		// configuration so unsupported audio, video, and PDF choices disappear on
+		// lossy conversions.
 		allowed := []string{"text", "image"}
 		if r.Attributes.InputModalities != nil {
 			patch.InputModalities = modelcatalog.IntersectStrings(r.Attributes.InputModalities, &allowed)

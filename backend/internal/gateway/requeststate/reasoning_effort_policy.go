@@ -7,6 +7,7 @@ import (
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 
+	"github.com/TokenFlux/TokenRouter/internal/protocol/openai"
 	"github.com/TokenFlux/TokenRouter/internal/routing"
 )
 
@@ -107,7 +108,7 @@ func withOpenAIReasoningEffortPolicyForModel(ctx context.Context, maxEffort stri
 // ApplyOpenAIReasoningEffortPolicyFromContext applies captured policy to the
 // supplied body and reports its rewrite result. Missing or nil context returns
 // the same slice with false and no error; a bound policy retains its captured
-// model scope.
+// model scope and any Responses Codex or inheritance markers on ctx.
 func ApplyOpenAIReasoningEffortPolicyFromContext(ctx context.Context, body []byte) ([]byte, bool, error) {
 	if ctx == nil {
 		return body, false, nil
@@ -116,7 +117,7 @@ func ApplyOpenAIReasoningEffortPolicyFromContext(ctx context.Context, body []byt
 	if !ok {
 		return body, false, nil
 	}
-	return ApplyOpenAIReasoningEffortPolicyForModel(body, policy.maxEffort, policy.mappings, policy.overLimit, policy.requestModel)
+	return ApplyOpenAIReasoningEffortPolicyForContext(ctx, body, policy.maxEffort, policy.mappings, policy.overLimit, policy.requestModel)
 }
 
 // ApplyOpenAIReasoningEffortPolicy maps explicit effort before capping or
@@ -128,18 +129,31 @@ func ApplyOpenAIReasoningEffortPolicy(body []byte, maxEffort string, mappings []
 }
 
 // ApplyOpenAIReasoningEffortPolicyForModel maps supported explicit field
-// spellings and then applies a recognized group ceiling. Nonblank requestModel
-// supplies mapping scope; otherwise the current body model is used, and absent
-// or nonstring effort fields stay unchanged.
+// spellings and then applies a recognized group ceiling without request-context
+// Codex disambiguation.
+func ApplyOpenAIReasoningEffortPolicyForModel(body []byte, maxEffort string, mappings []routing.ReasoningEffortMapping, overLimit, requestModel string) ([]byte, bool, error) {
+	return ApplyOpenAIReasoningEffortPolicyForContext(context.Background(), body, maxEffort, mappings, overLimit, requestModel)
+}
+
+// ApplyOpenAIReasoningEffortPolicyForContext maps supported explicit field
+// spellings and then applies a recognized group ceiling while honoring Codex
+// identity and inherited continuation markers bound on ctx. Nonblank
+// requestModel supplies mapping scope; otherwise the current body model is
+// used, and absent or nonstring effort fields stay unchanged.
 //
-// Each field receives one scoped mapping before rank normalization and ceiling
+// The latest explicit configuration update selects the active effort when
+// present. Each active field receives a scoped mapping before rank and ceiling
 // handling. A deny result returns the original body and false even after
 // earlier temporary field updates, so callers do not adopt a partial rewrite
 // from a rejected request. Individual sjson failures are ignored and later
 // fields continue, allowing successful edits to be returned together. Omitted
 // effort is never synthesized, and an unrecognized ceiling without mappings
 // leaves the body untouched.
-func ApplyOpenAIReasoningEffortPolicyForModel(body []byte, maxEffort string, mappings []routing.ReasoningEffortMapping, overLimit, requestModel string) ([]byte, bool, error) {
+func ApplyOpenAIReasoningEffortPolicyForContext(ctx context.Context, body []byte, maxEffort string, mappings []routing.ReasoningEffortMapping, overLimit, requestModel string) ([]byte, bool, error) {
+	features := ResponsesFeatures(ctx)
+	if features.InheritedEffort {
+		return body, false, nil
+	}
 	maxRank, hasMax := routing.ReasoningEffortRank(maxEffort)
 	if len(body) == 0 || (!hasMax && len(mappings) == 0) {
 		return body, false, nil
@@ -152,13 +166,23 @@ func ApplyOpenAIReasoningEffortPolicyForModel(body []byte, maxEffort string, map
 	canonicalMax := routing.NormalizeMaxReasoningEffort(maxEffort)
 	result := body
 	changed := false
-	for _, path := range []string{
+	paths := []string{
 		"reasoning.effort",
 		"reasoning_effort",
 		"output_config.effort",
 		"generationConfig.thinkingConfig.thinkingLevel",
 		"generation_config.thinking_config.thinking_level",
-	} {
+	}
+	// Codex pins the initial effort for cache reuse. Apply group policy only
+	// to the latest selection so historical updates never change retroactively.
+	selected := openai.SelectedReasoning(body, features.Codex)
+	if selected.Persistent() {
+		return body, false, nil
+	}
+	if selected.UpdatePath != "" {
+		paths = []string{selected.Path}
+	}
+	for _, path := range paths {
 		field := gjson.GetBytes(result, path)
 		if !field.Exists() || field.Type != gjson.String {
 			continue

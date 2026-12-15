@@ -217,6 +217,8 @@ func (Group) Fields() []ent.Field {
 		// and global policy; enabled, disabled, and block select the other
 		// supported handling modes.
 		field.String("responses_image_policy").Default("inherit"),
+		// Empty inherits the runtime image model and never freezes a release default.
+		field.String("default_image_model").Default(""),
 		// allow_live mirrors the Live entry in allowed_protocols.
 		// NormalizeGroupProtocolPolicy writes this compatibility value alongside
 		// the other derived protocol permissions before repository persistence.
@@ -316,6 +318,12 @@ func (Group) Fields() []ent.Field {
 		field.Int("rpm_limit").
 			Default(0).
 			Comment("Per-user RPM limit in this group; zero disables the group limit. The user-wide limit still applies"),
+
+		// Persistent mode has an independent admission switch. Existing and new
+		// groups accept it unless an administrator explicitly disables it.
+		field.Bool("openai_persistent_enabled").
+			Default(true).
+			Comment("Allow persistent reasoning on OpenAI Responses requests"),
 
 		// max_reasoning_effort and max_reasoning_effort_over_limit govern effort
 		// capping after reasoning_effort_mappings. An empty maximum imposes no cap;

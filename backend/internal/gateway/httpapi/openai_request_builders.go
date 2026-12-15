@@ -72,7 +72,8 @@ func (s *OpenAIRequests) responseOptions(ctx context.Context, c *gin.Context, pr
 			return s.Identity.Headers(ctx, provider, token)
 		},
 		ProviderHeaders: func(ctx context.Context, headers http.Header) error {
-			return gatewayprovider.CredentialChatGPTHeaders(ctx, s.Providers, headers, provider)
+			provideradapter.SetChatGPTAccountHeaders(headers, provider.View())
+			return nil
 		},
 		UsesCodex:      provider.View().UsesOpenAICodexProtocol,
 		IsCompact:      func() bool { return IsOpenAIResponsesCompactPath(c) },
@@ -205,7 +206,7 @@ func stripOpenAIWireEffortIfMatched(ctx context.Context, c *gin.Context, provide
 	if !gatewayprovider.ExecutionModelPolicy(provider).ShouldStripWireEffort(ctx, model) {
 		return body
 	}
-	return requeststate.StripWireReasoningEffort(body, wireProtocol)
+	return requeststate.StripWireReasoningEffortForContext(ctx, body, wireProtocol)
 }
 
 // applyDeepSeekOutboundUserID delegates DeepSeek per-user digest injection

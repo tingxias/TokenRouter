@@ -129,7 +129,12 @@ func (p *wsPassthroughAdapter) StripOutboundEffort(ctx context.Context, routingM
 	if p == nil || p.provider == nil || len(body) == 0 {
 		return body
 	}
-	effort := requeststate.ExtractRoutingReasoningEffort(body, protocol.ProtocolResponsesWebSocket)
+	// An inherited update is already encoded by the parent response. The
+	// delta contains only its pinned root, which is not the mapped control.
+	if p.InheritsEffort(body) {
+		return body
+	}
+	effort := p.RoutingEffort(body)
 	sourceModel := strings.TrimSpace(routingModel)
 	if sourceModel == "" {
 		if plan, ok := requeststate.RoutePlanFromContext(ctx); ok {
@@ -146,7 +151,8 @@ func (p *wsPassthroughAdapter) StripOutboundEffort(ctx context.Context, routingM
 	if !gatewayprovider.ExecutionModelPolicy(p.provider).WithEffort(effort).ShouldStripWireEffort(ctx, sourceModel) {
 		return body
 	}
-	return requeststate.StripWireReasoningEffort(body, protocol.ProtocolResponsesWebSocket)
+	stripCtx := requeststate.WithResponsesFeatures(ctx, openaicore.ResponsesFeatures{Codex: p.Codex})
+	return requeststate.StripWireReasoningEffortForContext(stripCtx, body, protocol.ProtocolResponsesWebSocket)
 }
 
 // IsLite reports whether this client frame requests Responses Lite handling.
@@ -574,7 +580,7 @@ func (p *wsPassthroughAdapter) FirstOutputFailure(ctx context.Context, d gateway
 
 // FirstOutputTimeout returns the shared output service's budget for this
 // reasoning effort label. Unconfigured or nonpositive base settings return
-// zero; high, xhigh and max use a positive high-effort override when available.
+// zero; high, xhigh, max and persistent use a positive high-effort override when available.
 func (p *wsPassthroughAdapter) FirstOutputTimeout(effort string) time.Duration {
 	return p.service.Output.FirstOutputTimeout(effort)
 }

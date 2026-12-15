@@ -108,6 +108,18 @@ func RunEntry(ctx context.Context, p EntryPorts, in EntryInput, client ClientSoc
 		p.Close(1008, "model is required in first response.create payload")
 		return
 	}
+	chain := NewResponseChain(in.Codex)
+	features, featureErr := chain.Inspect(firstMessage)
+	if featureErr != nil {
+		p.Close(1008, featureErr.Error())
+		return
+	}
+	if features.Persistent && !apiKey.Group.AllowsOpenAIPersistent() {
+		p.PolicyDenied()
+		p.Close(1008, PersistentReasoningDisabledReason)
+		return
+	}
+	ctx = requeststate.WithResponsesFeatures(ctx, features)
 	clientReqModel := reqModel
 	telemetry.UpdateRequest(requestRecords.next, func(record *telemetry.RequestRecord) { record.Model = clientReqModel })
 	ctx, reqModel = p.Redirect(ctx, clientReqModel)
@@ -185,7 +197,8 @@ func RunEntry(ctx context.Context, p EntryPorts, in EntryInput, client ClientSoc
 	// effort capture and over-limit close behavior.
 	effortPreview := firstMessage
 	if apiKey.Group != nil && (apiKey.Group.MaxReasoningEffort != "" || len(apiKey.Group.ReasoningEffortMappings) > 0) {
-		if updated, changed, policyErr := requeststate.ApplyOpenAIReasoningEffortPolicyForModel(
+		if updated, changed, policyErr := requeststate.ApplyOpenAIReasoningEffortPolicyForContext(
+			ctx,
 			firstMessage,
 			apiKey.Group.MaxReasoningEffort,
 			apiKey.Group.ReasoningEffortMappings,
@@ -197,7 +210,7 @@ func RunEntry(ctx context.Context, p EntryPorts, in EntryInput, client ClientSoc
 	}
 	// Capture first-turn reasoning effort before planning so provider
 	// effort_model_mapping rules participate in initial selection and routing.
-	ctx = requeststate.WithRoutingReasoningEffort(ctx, requeststate.ExtractRoutingReasoningEffort(effortPreview, protocol.ProtocolResponsesWebSocket))
+	ctx = requeststate.WithRoutingReasoningEffort(ctx, requeststate.ExtractRoutingReasoningEffortForContext(ctx, effortPreview, protocol.ProtocolResponsesWebSocket))
 	// Save the group mapping before detecting image intent, so group-level model
 	// eligibility decides the permission check rather than a later provider alias.
 	ctx, groupMappingWS := p.Plan(ctx, reqModel)
@@ -323,31 +336,6 @@ func RunEntry(ctx context.Context, p EntryPorts, in EntryInput, client ClientSoc
 		EntryFallbackSeed(subject.UserID, apiKey.ID, apiKey.GroupID),
 	)
 	var cyberBlockedThisConn atomic.Bool
-	// Dedicated passthrough relays read client frames while upstream turn
-	// completion callbacks record finished response IDs. Synchronize the
-	// connection-owned response set so later turns on the same authenticated
-	// socket can continue their own warmups and completions without racing.
-	var connOwnedResponsesMu sync.RWMutex
-	connOwnedResponses := make(map[string]struct{}, 4)
-	recordConnOwnedResponse := func(id string) {
-		id = strings.TrimSpace(id)
-		if id == "" {
-			return
-		}
-		connOwnedResponsesMu.Lock()
-		connOwnedResponses[id] = struct{}{}
-		connOwnedResponsesMu.Unlock()
-	}
-	isConnOwnedResponse := func(id string) bool {
-		id = strings.TrimSpace(id)
-		if id == "" {
-			return false
-		}
-		connOwnedResponsesMu.RLock()
-		_, ok := connOwnedResponses[id]
-		connOwnedResponsesMu.RUnlock()
-		return ok
-	}
 	explicitSessionHash := p.ExplicitHash(firstMessage)
 	if explicitSessionHash != "" {
 		if err := p.Isolate(ctx, "openai", explicitSessionHash); err != nil {
@@ -550,6 +538,7 @@ func RunEntry(ctx context.Context, p EntryPorts, in EntryInput, client ClientSoc
 			return telemetry.WithRequestProvider(ctx, provider.ID, provider.RequestIDHeader)
 		}
 		hooks := &EntryHooks{
+			Chain:                       chain,
 			ContextForTurn:              func(turn int) context.Context { return attemptRecords.context(contextForAttempt(), turn) },
 			TurnStarted:                 func(turn int, _ time.Time) { _ = attemptRecords.context(contextForAttempt(), turn) },
 			ClientLifecycleContext:      clientLifecycleCtx,
@@ -578,8 +567,13 @@ func RunEntry(ctx context.Context, p EntryPorts, in EntryInput, client ClientSoc
 				if requestedModel == "" {
 					requestedModel = clientReqModel
 				}
+				turnFeatures, err := chain.Inspect(payload)
+				if err != nil {
+					return "", p.CloseError(1008, err.Error(), err)
+				}
+				attemptRecords.setFeatures(turn, turnFeatures)
 				turnCtx, redirectedModel := p.Redirect(attemptRecords.context(ctx, turn), requestedModel)
-				turnCtx = requeststate.WithRoutingReasoningEffort(turnCtx, requeststate.ExtractRoutingReasoningEffort(payload, protocol.ProtocolResponsesWebSocket))
+				turnCtx = requeststate.WithRoutingReasoningEffort(turnCtx, chain.RoutingEffort(payload, in.Codex))
 				// Build this turn's route plan after Key redirection, so image intent and
 				// selected-provider eligibility use the current group model while the
 				// client identifier remains separate.
@@ -618,6 +612,15 @@ func RunEntry(ctx context.Context, p EntryPorts, in EntryInput, client ClientSoc
 				if err := wirejson.ValidateRequestObject(payload); err != nil {
 					return payload, p.CloseError(1008, "invalid websocket request payload", err)
 				}
+				turnFeatures, err := chain.Inspect(payload)
+				if err != nil {
+					return payload, p.CloseError(1008, err.Error(), err)
+				}
+				if turnFeatures.Persistent && !apiKey.Group.AllowsOpenAIPersistent() {
+					p.PolicyDenied()
+					return payload, p.CloseError(1008, PersistentReasoningDisabledReason, ErrPersistentReasoningDisabled)
+				}
+				attemptRecords.setFeatures(turn, turnFeatures)
 				rewrittenPayload, rewriteErr := modeltrace.RewriteAPIKeyAdditionalModels(payload, apiKey.ModelMapping)
 				if rewriteErr != nil {
 					return payload, p.CloseError(1008, "invalid websocket tool model", rewriteErr)
@@ -649,7 +652,7 @@ func RunEntry(ctx context.Context, p EntryPorts, in EntryInput, client ClientSoc
 					}
 					// Responses produced earlier on this socket already belong to its
 					// authenticated user; check shared group ownership for any external ID.
-					if !isConnOwnedResponse(payloadPreviousResponseID) {
+					if !chain.Owns(payloadPreviousResponseID) {
 						owned, ownershipErr := p.ValidateOwner(ctx, payloadPreviousResponseID)
 						if ownershipErr != nil {
 							reqLog.Warn("openai.websocket_previous_response_owner_lookup_failed", EntryError(ownershipErr))
@@ -690,9 +693,14 @@ func RunEntry(ctx context.Context, p EntryPorts, in EntryInput, client ClientSoc
 				// After waiting for the user slot, reauthenticate identity, protocol
 				// permission, and funding before Key or provider admission; release that
 				// user slot if verification fails.
-				if err := p.AuthorizeTurn(ctx); err != nil {
+				admissionCtx := attemptRecords.context(contextForAttempt(), turn)
+				if err := p.AuthorizeTurn(admissionCtx); err != nil {
 					if userReleaseFunc != nil {
 						userReleaseFunc()
+					}
+					if errors.Is(err, ErrPersistentReasoningDisabled) {
+						p.PolicyDenied()
+						return p.CloseError(1008, PersistentReasoningDisabledReason, err)
 					}
 					return p.CloseError(1008, "API key or billing eligibility changed; reconnect required", err)
 				}
@@ -734,7 +742,9 @@ func RunEntry(ctx context.Context, p EntryPorts, in EntryInput, client ClientSoc
 				result := capture.Result
 				turnErr := capture.Err
 				if turnErr == nil && result != nil {
-					recordConnOwnedResponse(result.RequestID)
+					// Local continuation uses the accepted request, never the pending
+					// frame. Failed attempts must not change the next turn's selection.
+					chain.Record(result.RequestID, capture.RequestBody, result.RequestedReasoningEffort)
 				}
 				// Record retry classification before releasing the Key reservation: a
 				// failed attempt that can select another provider retains the same logical
@@ -756,7 +766,7 @@ func RunEntry(ctx context.Context, p EntryPorts, in EntryInput, client ClientSoc
 					turnClientModel = clientReqModel
 				}
 				turnCtx, turnModel := p.Redirect(requestCtx, turnClientModel)
-				turnCtx = requeststate.WithRoutingReasoningEffort(turnCtx, requeststate.ExtractRoutingReasoningEffort(capture.RequestBody, protocol.ProtocolResponsesWebSocket))
+				turnCtx = requeststate.WithRoutingReasoningEffort(turnCtx, chain.RoutingEffort(capture.RequestBody, in.Codex))
 				// Resolve completion from this turn's client model and request context, so
 				// its group billing source and redirect trace do not borrow another turn's
 				// mapped identity.
@@ -799,10 +809,7 @@ func RunEntry(ctx context.Context, p EntryPorts, in EntryInput, client ClientSoc
 				// the group's requested or mapped source to override the result's initial
 				// billing candidate.
 				result.BillingModel = EntryBillingModel(result, turnGroupMapping, turnModel, result.UpstreamModel)
-				// Ordinary OAuth targets accept header quota observations here. Shadow
-				// targets use their separate quota refresh path, so the parent-like headers
-				// are not written to the shadow snapshot.
-				if provider.Type == "oauth" && !provider.Shadow {
+				if provider.Type == "oauth" {
 					selection.Target.UpdateUsage(ctx, result.ResponseHeaders)
 				}
 				scheduleModel := strings.TrimSpace(result.UpstreamModel)
@@ -868,6 +875,14 @@ func RunEntry(ctx context.Context, p EntryPorts, in EntryInput, client ClientSoc
 				}
 				wsAttemptMessage = nextAttemptMessage
 				if retryCurrentTurn {
+					// A later turn can introduce video or change reasoning. Rebuild
+					// requirements from the replay body before selecting its replacement.
+					retryFeatures, inspectErr := chain.Inspect(wsAttemptMessage)
+					if inspectErr != nil {
+						p.Close(1008, inspectErr.Error())
+						return
+					}
+					initialSchedulingCtx = requeststate.WithResponsesFeatures(initialSchedulingCtx, retryFeatures)
 					previousResponseID = ""
 					reqLog.Warn("openai.websocket_current_turn_failover_retry",
 						EntryInt64("provider_id", provider.ID),

@@ -39,6 +39,7 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/ops"
 	"github.com/TokenFlux/TokenRouter/internal/protocol/ir"
 	protocolopenai "github.com/TokenFlux/TokenRouter/internal/protocol/openai"
+	"github.com/TokenFlux/TokenRouter/internal/protocol/testkit"
 	providercore "github.com/TokenFlux/TokenRouter/internal/provider"
 	"github.com/TokenFlux/TokenRouter/internal/routing"
 	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
@@ -3084,47 +3085,6 @@ func TestOpenAIGatewayService_Forward_HTTPRetryRecoveryDropsCompaction(t *testin
 	require.False(t, gjson.GetBytes(upstream.bodies[1], "input.1").Exists())
 }
 
-// TestOpenAIGatewayService_Forward_CodexSparkRejectsEscapedInputImage spells
-// an image item type with a JSON Unicode escape for Codex Spark. It checks
-// HTTP 400, nil result and no outgoing transport request.
-func TestOpenAIGatewayService_Forward_CodexSparkRejectsEscapedInputImage(t *testing.T) {
-	upstream := &auxiliaryHTTPRecorder{
-		resp: &http.Response{
-			StatusCode: http.StatusOK,
-			Header:     http.Header{"Content-Type": []string{"application/json"}},
-			Body:       io.NopCloser(strings.NewReader(`{"usage":{"input_tokens":1,"output_tokens":2}}`)),
-		},
-	}
-	cfg := &responsesFixtureOptions{}
-	cfg.Request.URLPolicy.Enabled = false
-	svc := newResponsesFixture(responsesFixtureInputs{options: cfg, transport: upstream})
-	provider := &gatewayprovider.ExecutionProvider{
-		Record: providercore.Record{
-			LoadLocation: time.LoadLocation, ID: 5,
-			Name:        "openai-oauth",
-			Platform:    capability.PlatformOpenAI,
-			Type:        capability.ProviderTypeOAuth,
-			Concurrency: 1,
-			Credentials: map[string]any{
-				"access_token": "test-token",
-				"base_url":     "https://example.com",
-			},
-			Extra: map[string]any{"use_responses_api": true},
-		},
-	}
-	rec := httptest.NewRecorder()
-	c, _ := gin.CreateTestContext(rec)
-	c.Request = httptest.NewRequest(http.MethodPost, "/openai/v1/responses", nil)
-	SetOpenAIClientTransport(c, OpenAIClientTransportHTTP)
-
-	body := []byte(`{"model":"gpt-5.3-codex-spark","stream":false,"input":[{"type":"input_` + "\\u0069" + `mage","file_id":"file_1"}]}`)
-	result, err := svc.Forward(context.Background(), c, provider, body)
-	require.Error(t, err)
-	require.Nil(t, result)
-	require.Nil(t, upstream.lastReq)
-	require.Equal(t, http.StatusBadRequest, rec.Code)
-}
-
 // TestOpenAIGatewayService_Forward_CodexBridgeInjectionSetsImageBilling
 // enables CLI image-tool injection for an allowed group and receives an image
 // result. It checks returned image count, size class and image billing-model
@@ -3170,7 +3130,7 @@ func TestOpenAIGatewayService_Forward_CodexBridgeInjectionSetsImageBilling(t *te
 	require.NotNil(t, result)
 	require.Equal(t, 1, result.ImageCount)
 	require.Equal(t, "2K", result.ImageSize)
-	require.Equal(t, "gpt-image-2", result.BillingModel)
+	require.Equal(t, "gpt-image-2.6-sunburst", result.BillingModel)
 }
 
 // TestOpenAIGatewayService_Forward_HTTPPreservesPreviousResponseIDForAPIKey
@@ -4805,6 +4765,9 @@ func TestOpenAIGatewayService_OAuthDefaultInstructions(t *testing.T) {
 		{name: "codex-passthrough", model: "gpt-5.1-codex-max", passthrough: true},
 		{name: "codex-passthrough-compact", model: "gpt-5.1-codex-max", passthrough: true, compact: true},
 		{name: "astra-passthrough", model: "gpt-6-astra", passthrough: true},
+		{name: "luna-passthrough", model: "gpt-5.6-luna", passthrough: true},
+		{name: "astra-6.3-mapped", model: "gpt-6-luna", mappedModel: "gpt-6.3-astra", passthrough: true},
+		{name: "unknown-minor-passthrough", model: "gpt-6.8-sol", passthrough: true},
 		{name: "sol-passthrough-mapped", model: "client-model", mappedModel: "gpt-6.1-sol", passthrough: true},
 		{name: "terra-passthrough-compact", model: "gpt-6.1-terra", passthrough: true, compact: true},
 		{name: "sol-transform-mapped", model: "client-model", mappedModel: "gpt-6.1-sol"},
@@ -7803,4 +7766,50 @@ func TestOpenAIResponsesForward_DeepSeekPreludeIRClientToolsAndLocalRejection(t 
 		require.Equal(t, "tools", gjson.Get(rec.Body.String(), "error.param").String())
 		require.Empty(t, up.bodies)
 	})
+}
+
+// TestAstraNativeReplay checks identical hosted and client tool history across
+// managed and passthrough forwarding. The upstream must see every original ID,
+// and the completed request must report the effective reasoning mode.
+func TestAstraNativeReplay(t *testing.T) {
+	const model = "gpt-6.3-astra"
+	fixtures, err := testkit.DefaultCorpus().QueryFixtures(testkit.FixtureQuery{Kind: testkit.FixtureRequest, Scenario: "astra_replay"})
+	require.NoError(t, err)
+	require.Len(t, fixtures, 1)
+	body := fixtures[0].Data
+	for _, oauth := range []bool{false, true} {
+		for _, pass := range []bool{false, true} {
+			t.Run(fmt.Sprintf("oauth=%t/pass=%t", oauth, pass), func(t *testing.T) {
+				provider := rawGPT56ResponsesAPIKeyProvider(model, model)
+				if oauth {
+					provider = rawGPT56ResponsesOAuthProvider(model, model)
+				}
+				provider.Record.Extra = map[string]any{"openai_passthrough": pass}
+				c, _ := gin.CreateTestContext(httptest.NewRecorder())
+				c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewReader(body))
+				SetOpenAIClientTransport(c, OpenAIClientTransportHTTP)
+				upstream := &auxiliaryHTTPRecorder{resp: openAICompatSSECompletedResponse("resp_av", model)}
+				svc := newResponsesFixture(responsesFixtureInputs{options: protocolHTTPOptions(), transport: upstream})
+				result, err := svc.Forward(t.Context(), c, provider, body)
+				require.NoError(t, err)
+				for _, path := range []string{"input", "tools", "reasoning"} {
+					require.JSONEq(t, gjson.GetBytes(body, path).Raw, gjson.GetBytes(upstream.lastBody, path).Raw)
+				}
+				require.NotNil(t, result.ReasoningEffort)
+				require.Equal(t, "persistent", *result.ReasoningEffort)
+			})
+		}
+	}
+}
+
+// TestAstraChatAudioEncoding checks the real Chat to OAuth Responses
+// conversion boundary. The upstream audio part must use an inline data URL
+// while the client continues sending its original nested MP3 object.
+func TestAstraChatAudioEncoding(t *testing.T) {
+	body := []byte(`{"model":"gpt-6.3-astra","messages":[{"role":"user","content":[
+  {"type":"text","text":"Listen"},
+  {"type":"input_audio","input_audio":{"data":"UklGRg==","format":"mp3"}}
+ ]}]}`)
+	upstream := forwardOAuthChatCompletionsForUpstreamBody(t, body)
+	require.JSONEq(t, `{"type":"input_audio","audio_url":"data:audio/mpeg;base64,UklGRg=="}`, gjson.GetBytes(upstream, "input.0.content.1").Raw)
 }

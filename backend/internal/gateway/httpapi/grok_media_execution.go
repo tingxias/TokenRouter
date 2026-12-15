@@ -25,6 +25,7 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 	"github.com/TokenFlux/TokenRouter/internal/upstream"
 	"github.com/TokenFlux/TokenRouter/internal/upstream/grok"
+	upstreamopenai "github.com/TokenFlux/TokenRouter/internal/upstream/openai"
 )
 
 // grok_media_execution.go executes Grok image and video requests and captures
@@ -45,8 +46,10 @@ import (
 // grokMediaUsageMetadata holds endpoint-specific observations used to build
 // completion results.
 type grokMediaUsageMetadata struct {
-	ResponseID string              // upstream video task identity
-	Usage      openai.ForwardUsage // observed token usage
+	ImageOperation     string              // Image endpoint choice.
+	ServedImageQuality string              // Explicit quality reported by the service.
+	ResponseID         string              // upstream video task identity
+	Usage              openai.ForwardUsage // observed token usage
 	// Model and BillingModel are filled by accepted video-status billing data.
 	// Nonempty values replace the request-derived identities in ForwardGrokMedia's
 	// status result; other endpoints retain their request identities.
@@ -221,6 +224,9 @@ func (s *GrokExecutor) ForwardGrokMedia(
 			WriteOpenAIPassthroughResponseHeaders(dst, src, s.Output.Headers)
 		},
 	}
+	if endpoint == grok.GrokMediaEndpointImagesGenerations || endpoint == grok.GrokMediaEndpointImagesEdits {
+		target.ImageResponse = upstream.NewImageResponse(s.Output.Options.ImageLimits)
+	}
 	var sink upstream.OutputSink
 	if c != nil {
 		sink = ResponseSink{Writer: c.Writer}
@@ -238,6 +244,12 @@ func (s *GrokExecutor) ForwardGrokMedia(
 		return handledResult, err
 	}
 	if err != nil {
+		if failure, ok := errors.AsType[*upstream.ImageFailure](err); ok {
+			SetOpsUpstreamError(c, target.ImageResponse.HTTPStatus, failure.Message, target.ImageResponse.Detail(failure.Stage))
+			report := upstreamopenai.ImageFailureResponse(failure)
+			WriteOpenAIImagesUpstreamErrorResponse(c, report)
+			return nil, report
+		}
 		// An empty HTTP success has supplied no image units or client body; retain
 		// its response evidence as failover data so another provider can satisfy generation.
 		if missing, ok := errors.AsType[*grok.MissingImageOutput](err); ok {
@@ -280,7 +292,9 @@ func (s *GrokExecutor) ForwardGrokMedia(
 
 		Duration: time.Since(startTime),
 
-		ImageCount:      usage.ImageCount,
+		ImageCount:     usage.ImageCount,
+		ImageOperation: usage.ImageOperation, ImageQuality: requestInfo.Quality,
+		ServedImageQuality: usage.ServedImageQuality, ImageInputCount: len(requestInfo.InputImageURLs) + len(requestInfo.Uploads),
 		ImageFrameCount: usage.ImageFrameCount,
 
 		ImageSize: usage.ImageSize,
@@ -469,7 +483,18 @@ func grokMediaUsageFromResponse(endpoint grok.GrokMediaEndpoint, requestInfo gro
 	switch endpoint {
 	case grok.GrokMediaEndpointImagesGenerations, grok.GrokMediaEndpointImagesEdits:
 		meta.ImageCount = openai.CountOpenAIResponseImageOutputsFromJSONBytes(responseBody)
-		meta.ImageSize = requestInfo.SizeTier
+		meta.ImageOperation = "generate"
+		if endpoint == grok.GrokMediaEndpointImagesEdits {
+			meta.ImageOperation = "edit"
+		}
+		meta.ServedImageQuality = grok.ServedImageQuality(responseBody)
+		meta.ImageSize = strings.ToUpper(requestInfo.ImageResolution)
+		if meta.ImageSize == "" {
+			meta.ImageSize = "1K"
+			if requestInfo.Size != "" {
+				meta.ImageSize = requestInfo.SizeTier
+			}
+		}
 		meta.ImageInputSize = requestInfo.Size
 		meta.ImageOutputSizes = openai.CollectOpenAIResponseImageOutputSizesFromJSONBytes(responseBody)
 	case grok.GrokMediaEndpointVideosGenerations, grok.GrokMediaEndpointVideosEdits, grok.GrokMediaEndpointVideosExtensions:

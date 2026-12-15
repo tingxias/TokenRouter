@@ -37,7 +37,7 @@ import (
 // KeyApiKeyAuthSnapshotVersion identifies the serialized fields accepted by
 // positive-cache reconstruction, requiring older snapshots to reload
 // authentication data.
-const KeyApiKeyAuthSnapshotVersion = 53
+const KeyApiKeyAuthSnapshotVersion = 55
 
 // KeyApiKeyAuthCacheConfig stores captured local, shared and negative cache
 // lifetime choices.
@@ -794,6 +794,7 @@ func KeyAuthGroupSnapshotFromGroup(group *routing.Group) *APIKeyAuthGroupSnapsho
 		MCPXMLInject:                    group.MCPXMLInject,
 		ProtocolFallbacks:               protocol.CloneFallbacks(group.ProtocolFallbacks),
 		ResponsesImagePolicy:            group.ResponsesImagePolicy,
+		DefaultImageModel:               group.DefaultImageModel,
 		SupportedModelScopes:            slices.Clone(group.SupportedModelScopes),
 		AllowedProtocols:                cloneGroupClientProtocols(group.AllowedProtocols),
 		AllowLive:                       group.AllowLive,
@@ -809,6 +810,7 @@ func KeyAuthGroupSnapshotFromGroup(group *routing.Group) *APIKeyAuthGroupSnapsho
 		DefaultMappedModel:              group.DefaultMappedModel,
 		ModelsListConfig:                cloneModelsList(group.ModelsListConfig),
 		RPMLimit:                        group.RPMLimit,
+		OpenAIPersistentDisabled:        group.OpenAIPersistentDisabled,
 		MaxReasoningEffort:              group.MaxReasoningEffort,
 		MaxReasoningEffortOverLimit:     group.MaxReasoningEffortOverLimit,
 		ReasoningEffortMappings:         slices.Clone(group.ReasoningEffortMappings),
@@ -845,6 +847,7 @@ func KeyGroupFromAuthSnapshot(snapshot *APIKeyAuthGroupSnapshot) *routing.Group 
 		MCPXMLInject:                    snapshot.MCPXMLInject,
 		ProtocolFallbacks:               protocol.CloneFallbacks(snapshot.ProtocolFallbacks),
 		ResponsesImagePolicy:            snapshot.ResponsesImagePolicy,
+		DefaultImageModel:               snapshot.DefaultImageModel,
 		SupportedModelScopes:            slices.Clone(snapshot.SupportedModelScopes),
 		AllowedProtocols:                cloneGroupClientProtocols(snapshot.AllowedProtocols),
 		AllowLive:                       snapshot.AllowLive,
@@ -860,6 +863,7 @@ func KeyGroupFromAuthSnapshot(snapshot *APIKeyAuthGroupSnapshot) *routing.Group 
 		DefaultMappedModel:              snapshot.DefaultMappedModel,
 		ModelsListConfig:                cloneModelsList(snapshot.ModelsListConfig),
 		RPMLimit:                        snapshot.RPMLimit,
+		OpenAIPersistentDisabled:        snapshot.OpenAIPersistentDisabled,
 		MaxReasoningEffort:              snapshot.MaxReasoningEffort,
 		MaxReasoningEffortOverLimit:     snapshot.MaxReasoningEffortOverLimit,
 		ReasoningEffortMappings:         slices.Clone(snapshot.ReasoningEffortMappings),

@@ -2,19 +2,43 @@ package modelrules
 
 import (
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/TokenFlux/TokenRouter/internal/modelcatalog"
 )
 
 // openai.go defines OpenAI model and authentication rules for Chat, Responses,
-// Compact and Images. Author-level sampling controls also apply through
-// canonical model references, while OAuth restrictions require the selected
-// OpenAI account route. Native first-party Chat selection uses the exact model
-// restriction for ordinary function tools on GPT-6.2.
+// Compact and Images. Author-level sampling and native Responses feature rules
+// also apply through canonical and profile model references, while OAuth
+// restrictions require the selected OpenAI account route. Native first-party
+// Chat function tools depend on effective effort and verified model identity.
+
+// gptGeneration reads the numeric generation of an already verified OpenAI
+// model. Never use the result for catalog lookup, pricing, or name rewriting.
+func gptGeneration(model string) (int, int) {
+	id, ok := strings.CutPrefix(model, "gpt-")
+	if !ok || strings.Contains(id, "/") {
+		return 0, 0
+	}
+	version, _, _ := strings.Cut(id, "-")
+	major, minor, dotted := strings.Cut(version, ".")
+	ma, err := strconv.Atoi(major)
+	if err != nil {
+		return 0, 0
+	}
+	if !dotted {
+		return ma, 0
+	}
+	mi, err := strconv.Atoi(minor)
+	if err != nil {
+		return 0, 0
+	}
+	return ma, mi
+}
 
 // applyOpenAIEncoding selects payload controls for the final OpenAI author identity.
-func (r *Resolution) applyOpenAIEncoding(model string, patch *modelcatalog.Attributes, conditions modelcatalog.ParameterConditions) {
+func (r *Resolution) applyOpenAIEncoding(model string, hasReference bool, patch *modelcatalog.Attributes, conditions modelcatalog.ParameterConditions) {
 	t := r.Target
 	// OpenAI rules describe Chat and Responses payloads. A Messages route has
 	// no registered representation for these model controls.
@@ -28,42 +52,52 @@ func (r *Resolution) applyOpenAIEncoding(model string, patch *modelcatalog.Attri
 		// text.verbosity from their request bodies.
 		r.Rules.Verbosity = new(false)
 	}
-	if (t.ServiceID() == "openai" || t.usesCanonicalIdentity()) && r.Attributes.Temperature != nil && !*r.Attributes.Temperature {
-		// OpenAI model metadata with unavailable temperature also restricts
-		// top_p. Both author routes and qualified intermediary identities
-		// therefore remove the same sampling fields from their requests.
+	authorVerified := t.ServiceID() == "openai" || t.usesCanonicalIdentity() || hasReference
+	if authorVerified && r.Attributes.Temperature != nil && !*r.Attributes.Temperature && r.Attributes.TopP == nil {
+		// OpenAI model metadata lacking an explicit top_p declaration disables top_p
+		// alongside unavailable temperature so author routes and references drop both.
 		patch.TopP = new(false)
 	}
-	if (t.ServiceID() == "openai" || t.usesCanonicalIdentity()) && slices.Contains([]string{"gpt-5.2", "gpt-5.4"}, model) {
+	if authorVerified && slices.Contains([]string{"gpt-5.2", "gpt-5.4"}, model) {
 		// These registered sampling controls depend on none effort. Keep
 		// their request condition so ForRequest evaluates the same model
 		// with each supplied reasoning state.
 		conditions["temperature"] = modelcatalog.ParameterCondition{Efforts: []string{"none"}}
 		conditions["top_p"] = modelcatalog.ParameterCondition{Efforts: []string{"none"}}
-		patch.TopP = new(true)
-	}
-	if t.UpstreamProtocol == "openai_chat_completions" && (t.ServiceID() == "openai" || t.usesCanonicalIdentity()) {
-		// Tool capability can differ between Chat and Responses for one
-		// model. Apply the registered Chat restriction here so route
-		// attributes retain that protocol distinction.
-		switch model {
-		case "gpt-6-astra", "gpt-6.1-sol":
-			patch.ToolCall = new(false)
-		case "gpt-6-sol", "gpt-6-luna":
-			conditions["tool_call"] = modelcatalog.ParameterCondition{Efforts: []string{"none"}}
+		if r.Attributes.TopP == nil {
+			patch.TopP = new(true)
 		}
 	}
-}
-
-// OpenAIChatFunctionToolsUnsupported identifies models whose first-party Chat
-// endpoint cannot accept ordinary function tools. Callers resolve the outgoing
-// model and confirm the first-party endpoint before applying the restriction.
-func OpenAIChatFunctionToolsUnsupported(model string) bool {
-	switch normalize(model) {
-	case "gpt-6.2-astra", "gpt-6.2-sol":
-		return true
-	default:
-		return false
+	if model == "gpt-6.3-astra" && (t.UpstreamProtocol == "" || isOpenAIResponsesProtocol(t.UpstreamProtocol)) && r.Attributes.InputModalities == nil {
+		// Seed baseline GPT-6.3 Astra input modalities when catalog metadata is
+		// absent so standalone views retain inline audio support on native Responses.
+		patch.InputModalities = new([]string{"text", "image", "audio", "pdf"})
+	}
+	if t.UpstreamProtocol != "openai_chat_completions" || !authorVerified {
+		return
+	}
+	// Author declarations apply to identified service routes and explicit
+	// references. An opaque relay never inherits a rule just by model spelling.
+	major, minor := gptGeneration(model)
+	if major < 5 || major == 5 && minor < 4 {
+		return
+	}
+	// Explicitly documented exclusions also work in a detached rule view.
+	switch model {
+	case "gpt-6.1-terra", "gpt-6-astra", "gpt-6.1-sol", "gpt-6.2-astra", "gpt-6.2-sol":
+		patch.ToolCall = new(false)
+		return
+	}
+	if r.CanonicalAuthor != "openai" && !t.usesCanonicalIdentity() && r.Attributes.ReasoningOptions == nil {
+		return
+	}
+	if none := r.Attributes.EffortSupport("none"); none != nil && !*none {
+		patch.ToolCall = new(false)
+		return
+	}
+	conditions["tool_call"] = modelcatalog.ParameterCondition{Efforts: []string{"none"}}
+	if major == 5 && minor == 4 && r.Attributes.DefaultReasoningEffort == nil {
+		patch.DefaultReasoningEffort = new("none")
 	}
 }
 
@@ -77,11 +111,6 @@ func (r *Resolution) applyOpenAIAccess(model string, patch *modelcatalog.Attribu
 		patch.Temperature, patch.TopP = new(false), new(false)
 		r.Rules.OutputParameter = new(false)
 		r.Rules.DropFields = []string{"max_output_tokens", "max_completion_tokens", "frequency_penalty", "presence_penalty"}
-		if model == "gpt-5.3-codex-spark" {
-			patch.InputModalities = new([]string{"text"})
-			patch.Attachment = new(false)
-			r.Rules.ImageGenerationTool = new(false)
-		}
 		if t.Endpoint == "compact" && slices.Contains([]string{"gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna"}, model) {
 			// These registered Compact routes encode max effort as xhigh.
 			// Remove max from display choices and retain its request
@@ -111,87 +140,19 @@ func removeEffort(options *[]modelcatalog.ReasoningOption, effort string) []mode
 	return result
 }
 
-// openaiMedia returns fallback media parameters for registered OpenAI image
-// models when catalog or supplement data omits those fields.
-func openaiMedia(model string) *modelcatalog.MediaCapabilities {
-	switch {
-	case model == "dall-e-2":
-		return &modelcatalog.MediaCapabilities{
-			ImageOperations:    []string{"generate", "edit", "inpaint"},
-			ImageSizeMode:      new(modelcatalog.ImageSizeModePixelPresets),
-			ImageSizes:         []string{"256x256", "512x512", "1024x1024"},
-			Complexities:       []string{},
-			OutputFormats:      []string{},
-			OutputCompression:  new(false),
-			MaxReferenceImages: new(1),
-			InputFidelity:      new(false),
-			InputFidelities:    []string{},
+// ResponsesForModel returns fallback native Responses capabilities for
+// registered OpenAI models when catalog or supplement data omits those fields.
+func ResponsesForModel(platform, model string) *modelcatalog.ResponsesCapabilities {
+	if platform != "" && platform != "openai" {
+		return nil
+	}
+	switch strings.TrimPrefix(normalize(model), "openai/") {
+	case "gpt-6.3-astra":
+		return &modelcatalog.ResponsesCapabilities{
+			PersistentReasoning: new(true),
+			HostedClock:         new(true),
+			VideoRead:           new(true),
 		}
-	case model == "dall-e-3":
-		return &modelcatalog.MediaCapabilities{
-			ImageOperations:    []string{"generate"},
-			ImageSizeMode:      new(modelcatalog.ImageSizeModePixelPresets),
-			ImageSizes:         []string{"1024x1024", "1792x1024", "1024x1792"},
-			Qualities:          []string{"standard", "hd"},
-			Complexities:       []string{},
-			Styles:             []string{"vivid", "natural"},
-			OutputFormats:      []string{},
-			OutputCompression:  new(false),
-			MaxReferenceImages: new(0),
-			InputFidelity:      new(false),
-			InputFidelities:    []string{},
-		}
-	case slices.Contains([]string{"gpt-image-1", "gpt-image-1-mini", "gpt-image-1.5", "chatgpt-image-latest"}, model):
-		return &modelcatalog.MediaCapabilities{
-			ImageOperations:    []string{"generate", "edit", "inpaint"},
-			ImageSizeMode:      new(modelcatalog.ImageSizeModePixelPresets),
-			ImageSizes:         []string{"auto", "1024x1024", "1536x1024", "1024x1536"},
-			Qualities:          []string{"auto", "low", "medium", "high"},
-			Complexities:       []string{},
-			BackgroundOptions:  []string{"auto", "transparent", "opaque"},
-			OutputFormats:      []string{"png", "jpeg", "webp"},
-			OutputCompression:  new(true),
-			MaxReferenceImages: new(16),
-			InputFidelity:      new(true),
-			InputFidelities:    []string{"low", "high"},
-		}
-	case strings.HasPrefix(model, "gpt-image-2"):
-		// GPT Image 2 family accepts arbitrary 16-pixel dimension multiples up to
-		// 4K pixel area, while its false input_fidelity flag removes that field
-		// from Responses image tools.
-		result := &modelcatalog.MediaCapabilities{
-			ImageOperations: []string{"generate", "edit", "inpaint"},
-			ImageSizeMode:   new(modelcatalog.ImageSizeModeCustomDimensions),
-			ImageSizes: []string{
-				"auto", "1024x1024", "1536x1024", "1024x1536",
-				"2048x2048", "2048x1152", "1152x2048", "3840x2160", "2160x3840",
-			},
-			CustomSize: &modelcatalog.CustomImageSizeCapabilities{
-				AllowAuto:      new(true),
-				Step:           16,
-				MinWidth:       480,
-				MaxWidth:       3840,
-				MinHeight:      480,
-				MaxHeight:      3840,
-				MinPixels:      655360,
-				MaxPixels:      8294400,
-				MaxAspectRatio: 3,
-			},
-			Qualities:          []string{"auto", "low", "medium", "high"},
-			Complexities:       []string{},
-			BackgroundOptions:  []string{"auto", "transparent", "opaque"},
-			OutputFormats:      []string{"png", "jpeg", "webp"},
-			OutputCompression:  new(true),
-			MaxReferenceImages: new(16),
-			InputFidelity:      new(false),
-			InputFidelities:    []string{},
-		}
-		if strings.HasPrefix(model, "gpt-image-2.6") {
-			result.Qualities = []string{"auto", "low", "medium", "high", "xhigh", "max"}
-			result.Complexities = []string{"low", "medium", "high"}
-			result.OutputFormats = []string{"png", "jpeg", "webp", "gif"}
-		}
-		return result
 	default:
 		return nil
 	}

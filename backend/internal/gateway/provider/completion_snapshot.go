@@ -5,6 +5,7 @@ import (
 
 	"github.com/TokenFlux/TokenRouter/internal/apikey"
 	"github.com/TokenFlux/TokenRouter/internal/billing"
+	"github.com/TokenFlux/TokenRouter/internal/billing/pricing"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/completion"
 	forwardcore "github.com/TokenFlux/TokenRouter/internal/gateway/forward"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/media"
@@ -55,9 +56,7 @@ func (CompletionModels) Candidates(model string, alternates ...string) []string 
 }
 
 // ProjectCompletionProvider extracts provider classification, multiplier,
-// credential-owner identity, and quota-notification data for completion. Nil
-// input returns nil, and SnapshotProvider separates the optional parent ID and
-// notification collections before returning.
+// and quota notifications. SnapshotProvider detaches notification collections.
 func ProjectCompletionProvider(v *provider.Record) *completion.ProviderSnapshot {
 	if v == nil {
 		return nil
@@ -73,7 +72,6 @@ func ProjectCompletionProvider(v *provider.Record) *completion.ProviderSnapshot 
 		OAuthLike:                      v.IsOpenAIOAuthLike(),
 		QuotaEligible:                  v.IsAPIKeyOrBedrock(),
 		HasQuotaLimit:                  v.HasAnyQuotaLimit(),
-		CredentialProviderID:           v.ParentProviderID,
 		Notification:                   provideradapter.QuotaNotification(&provider.Record{ID: v.ID, Name: v.Name, Platform: v.Platform, Type: v.Type, Extra: v.Extra}),
 	}
 	return completion.SnapshotProvider(out)
@@ -201,6 +199,7 @@ func ProjectOpenAICompletionResult(v *forwardcore.OpenAIResult, a *provider.Reco
 		RequestID:                   v.RequestID,
 		ResponseID:                  v.ResponseID,
 		Model:                       v.Model,
+		ImageUsage:                  completionImageUsage(v),
 		BillingModel:                v.BillingModel,
 		UpstreamModel:               v.UpstreamModel,
 		UpstreamRequestID:           usageUpstreamRequestIDPtr(a, v.UpstreamHeaders, v.OpenAIWSMode),
@@ -359,4 +358,13 @@ func ImagesForwardResult(result upstream.AttemptResult, parsed *media.ImageReque
 		ImageInputSize:   parsed.Size,
 		ImageOutputSizes: result.ImageOutputSizes,
 	}
+}
+
+// completionImageUsage captures scalar evidence before the forwarding result is reused.
+func completionImageUsage(v *forwardcore.OpenAIResult) *billing.ImageUsage {
+	if v.ImageOperation == "" || v.ImageCount <= 0 {
+		return nil
+	}
+	image := pricing.ImageSelection(v.ImageOperation, v.ImageSize, v.ImageQuality, v.ServedImageQuality, v.ImageInputCount)
+	return &image
 }

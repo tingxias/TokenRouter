@@ -111,6 +111,15 @@ func (index Index) Search(query AttributeQuery) AttributePage {
 		entry.Cost = cloneCost(entry.Cost)
 		entry.VideoPrices = maps.Clone(entry.VideoPrices)
 		entry.ImagePrices = maps.Clone(entry.ImagePrices)
+		entry.ExplicitCacheTTL = slices.Clone(entry.ExplicitCacheTTL)
+		entry.InputPricePerImage = clonePointer(entry.InputPricePerImage)
+		if entry.ImagePricesByQuality != nil {
+			pricesByQuality := make(map[string]map[string]float64, len(entry.ImagePricesByQuality))
+			for quality, prices := range entry.ImagePricesByQuality {
+				pricesByQuality[quality] = maps.Clone(prices)
+			}
+			entry.ImagePricesByQuality = pricesByQuality
+		}
 		entry.ServicePrices = slices.Clone(entry.ServicePrices)
 		for i := range entry.ServicePrices {
 			rate := &entry.ServicePrices[i]

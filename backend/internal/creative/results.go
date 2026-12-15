@@ -449,7 +449,7 @@ func (s *Results) SucceedRun(ctx context.Context, runID string, providerID int64
 // configuration error.
 func (s *Results) CreativeDelivery() ResultDelivery {
 	outcomes, _ := s.Repo.(ProviderOutcomeStore)
-	return ResultDelivery{Now: s.Now, Repo: s.Repo, Outcomes: outcomes, Store: s.TransientStore, TTL: s.TransientTTL}
+	return ResultDelivery{Now: s.Now, Repo: s.Repo, Outcomes: outcomes, Store: s.TransientStore, TTL: s.TransientTTL, Observe: s.Observe}
 }
 
 // SettleRun captures confirmed provider image work and completes its delivery
@@ -887,8 +887,15 @@ func (s *Results) RecordCreativeUsageLog(ctx context.Context, run *CreativeRun, 
 		ImageInputSize:        CreativeStringPtr(sizeRes.InputSize),
 		ImageOutputSize:       CreativeStringPtr(sizeRes.OutputSize),
 		ImageSizeSource:       CreativeStringPtr(sizeRes.Source),
-		ImageSizeBreakdown:    sizeRes.Breakdown,
-		CreatedAt:             createdAt,
+		ImageUsage:            run.ImageUsage, ImageSizeBreakdown: sizeRes.Breakdown,
+		CreatedAt: createdAt,
+	}
+	if run.ImageUsage != nil {
+		image := run.ImageUsage
+		usageLog.ImageSize = CreativeStringPtr(image.Resolution)
+		usageLog.ImageSizeBreakdown = map[string]int{image.Resolution: successCount}
+		usageLog.ImageInputCost = image.InputUnit * float64(image.Inputs)
+		usageLog.ImageOutputCost = max(totalCost-usageLog.ImageInputCost, 0)
 	}
 	if s.EnrichUsageLog != nil {
 		s.EnrichUsageLog(ctx, run, usageLog)

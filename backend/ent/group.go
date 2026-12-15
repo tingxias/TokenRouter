@@ -80,6 +80,8 @@ type Group struct {
 	ProtocolFallbacks map[protocol.ProtocolID][]protocol.ProtocolID `json:"protocol_fallbacks,omitempty"`
 	// ResponsesImagePolicy holds the value of the "responses_image_policy" field.
 	ResponsesImagePolicy string `json:"responses_image_policy,omitempty"`
+	// DefaultImageModel holds the value of the "default_image_model" field.
+	DefaultImageModel string `json:"default_image_model,omitempty"`
 	// Allows Live access through this OpenAI group
 	AllowLive bool `json:"allow_live,omitempty"`
 	// Group acceleration policy: follow_request/force_priority/force_ultrafast/force_off
@@ -112,6 +114,8 @@ type Group struct {
 	AvailabilityProbeConfig accessview.GroupAvailabilityProbeConfig `json:"availability_probe_config,omitempty"`
 	// Per-user RPM limit in this group; zero disables the group limit. The user-wide limit still applies
 	RpmLimit int `json:"rpm_limit,omitempty"`
+	// Allow persistent reasoning on OpenAI Responses requests
+	OpenaiPersistentEnabled bool `json:"openai_persistent_enabled,omitempty"`
 	// Maximum OpenAI reasoning effort: minimal/low/medium/high/xhigh/max
 	MaxReasoningEffort string `json:"max_reasoning_effort,omitempty"`
 	// Over-limit action: downgrade lowers reasoning effort; deny rejects the request
@@ -239,13 +243,13 @@ func (*Group) scanValues(columns []string) ([]any, error) {
 		switch columns[i] {
 		case group.FieldLocalization, group.FieldAdvancedSchedulerOverrides, group.FieldRoutingPolicy, group.FieldClaudeCodeAllowedClients, group.FieldModelRouting, group.FieldSupportedModelScopes, group.FieldAllowedProtocols, group.FieldProtocolFallbacks, group.FieldOpenaiFastAllowedTiers, group.FieldModelsListConfig, group.FieldAvailabilityProbeConfig, group.FieldReasoningEffortMappings:
 			values[i] = new([]byte)
-		case group.FieldIsExclusive, group.FieldAllowImageGeneration, group.FieldClaudeCodeOnly, group.FieldModelRoutingEnabled, group.FieldMcpXMLInject, group.FieldAllowMessagesDispatch, group.FieldAllowLive, group.FieldForceOpenaiFast, group.FieldRequireOauthOnly, group.FieldRequirePrivacySet, group.FieldSessionIsolationEnabled:
+		case group.FieldIsExclusive, group.FieldAllowImageGeneration, group.FieldClaudeCodeOnly, group.FieldModelRoutingEnabled, group.FieldMcpXMLInject, group.FieldAllowMessagesDispatch, group.FieldAllowLive, group.FieldForceOpenaiFast, group.FieldRequireOauthOnly, group.FieldRequirePrivacySet, group.FieldOpenaiPersistentEnabled, group.FieldSessionIsolationEnabled:
 			values[i] = new(sql.NullBool)
 		case group.FieldRateMultiplier:
 			values[i] = new(sql.NullFloat64)
 		case group.FieldID, group.FieldFallbackGroupID, group.FieldFallbackGroupIDOnInvalidRequest, group.FieldUnavailableFallbackGroupID, group.FieldSortOrder, group.FieldRpmLimit:
 			values[i] = new(sql.NullInt64)
-		case group.FieldName, group.FieldDescription, group.FieldStatus, group.FieldDuplicateOperationID, group.FieldSchedulerType, group.FieldDisplayBrand, group.FieldResponsesImagePolicy, group.FieldOpenaiFastPolicy, group.FieldOpenaiFastDisallowedAction, group.FieldAnthropicFastPolicy, group.FieldAnthropicContext1mPolicy, group.FieldAnthropicCacheBreakpointPolicy, group.FieldAnthropicCacheBreakpointMode, group.FieldAnthropicCacheTTLPolicy, group.FieldDefaultMappedModel, group.FieldMaxReasoningEffort, group.FieldMaxReasoningEffortOverLimit:
+		case group.FieldName, group.FieldDescription, group.FieldStatus, group.FieldDuplicateOperationID, group.FieldSchedulerType, group.FieldDisplayBrand, group.FieldResponsesImagePolicy, group.FieldDefaultImageModel, group.FieldOpenaiFastPolicy, group.FieldOpenaiFastDisallowedAction, group.FieldAnthropicFastPolicy, group.FieldAnthropicContext1mPolicy, group.FieldAnthropicCacheBreakpointPolicy, group.FieldAnthropicCacheBreakpointMode, group.FieldAnthropicCacheTTLPolicy, group.FieldDefaultMappedModel, group.FieldMaxReasoningEffort, group.FieldMaxReasoningEffortOverLimit:
 			values[i] = new(sql.NullString)
 		case group.FieldCreatedAt, group.FieldUpdatedAt, group.FieldDeletedAt:
 			values[i] = new(sql.NullTime)
@@ -466,6 +470,12 @@ func (_m *Group) assignValues(columns []string, values []any) error {
 			} else if value.Valid {
 				_m.ResponsesImagePolicy = value.String
 			}
+		case group.FieldDefaultImageModel:
+			if value, ok := values[i].(*sql.NullString); !ok {
+				return fmt.Errorf("unexpected type %T for field default_image_model", values[i])
+			} else if value.Valid {
+				_m.DefaultImageModel = value.String
+			}
 		case group.FieldAllowLive:
 			if value, ok := values[i].(*sql.NullBool); !ok {
 				return fmt.Errorf("unexpected type %T for field allow_live", values[i])
@@ -567,6 +577,12 @@ func (_m *Group) assignValues(columns []string, values []any) error {
 				return fmt.Errorf("unexpected type %T for field rpm_limit", values[i])
 			} else if value.Valid {
 				_m.RpmLimit = int(value.Int64)
+			}
+		case group.FieldOpenaiPersistentEnabled:
+			if value, ok := values[i].(*sql.NullBool); !ok {
+				return fmt.Errorf("unexpected type %T for field openai_persistent_enabled", values[i])
+			} else if value.Valid {
+				_m.OpenaiPersistentEnabled = value.Bool
 			}
 		case group.FieldMaxReasoningEffort:
 			if value, ok := values[i].(*sql.NullString); !ok {
@@ -774,6 +790,9 @@ func (_m *Group) String() string {
 	builder.WriteString("responses_image_policy=")
 	builder.WriteString(_m.ResponsesImagePolicy)
 	builder.WriteString(", ")
+	builder.WriteString("default_image_model=")
+	builder.WriteString(_m.DefaultImageModel)
+	builder.WriteString(", ")
 	builder.WriteString("allow_live=")
 	builder.WriteString(fmt.Sprintf("%v", _m.AllowLive))
 	builder.WriteString(", ")
@@ -821,6 +840,9 @@ func (_m *Group) String() string {
 	builder.WriteString(", ")
 	builder.WriteString("rpm_limit=")
 	builder.WriteString(fmt.Sprintf("%v", _m.RpmLimit))
+	builder.WriteString(", ")
+	builder.WriteString("openai_persistent_enabled=")
+	builder.WriteString(fmt.Sprintf("%v", _m.OpenaiPersistentEnabled))
 	builder.WriteString(", ")
 	builder.WriteString("max_reasoning_effort=")
 	builder.WriteString(_m.MaxReasoningEffort)

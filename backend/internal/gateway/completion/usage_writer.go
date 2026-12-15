@@ -215,8 +215,8 @@ func observeUsageWrite(ctx context.Context, state, message string, p *timing.Per
 //
 // The requested model substitutes for absent upstream evidence, with Qoder asking
 // the resolver to prefer its requested alias. ImageCount determines request units
-// when positive, otherwise one is used. Completed video metadata is forwarded to
-// independent per-second provider cards. The returned optional value distinguishes
+// when positive, otherwise one is used. Image usage and completed video metadata
+// are forwarded to provider-specific pricing rules. The returned optional value distinguishes
 // no statistics price from an explicitly zero provider expense; settlement later
 // multiplies that selected base by the executing provider's rate.
 func (s *Recorder) applyProviderStatsCost(ctx context.Context, row *UsageLog, providerID, groupID int64, upstream, requested, mapped string, tokens UsageTokens, at time.Time) {
@@ -245,6 +245,7 @@ func (s *Recorder) applyProviderStatsCost(ctx context.Context, row *UsageLog, pr
 		videoResolution = *row.VideoResolution
 	}
 	row.ProviderStatsCost = source.ResolveProviderStats(ctx, billing.ProviderStatsCostInput{
+		ImageUsage:           row.ImageUsage,
 		PricingAt:            at,
 		PreferRequestedModel: row.Platform == "qoder",
 		ProviderID:           providerID,

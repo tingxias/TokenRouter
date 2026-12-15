@@ -5,7 +5,7 @@
 ## 章节导航
 
 - [通用升级与回退规则](#通用升级与回退规则)：所有跨版本升级的共同步骤与停机边界。
-- [未发布与近期升级](#未发布与近期升级)：当前待发布变更及迁移 292 到 343 的详细步骤。
+- [未发布与近期升级](#未发布与近期升级)：当前待发布变更及迁移 292 到 349 的详细步骤。
 - [关键破坏性历史升级](#关键破坏性历史升级)：迁移 282 到 291 中涉及停机或结构大改的专题。
 - [更早历史迁移速查表](#更早历史迁移速查表)：迁移 234 到 281 的快速索引与已取代状态。
 
@@ -17,6 +17,41 @@
 4. 需要撤销数据库变更的回退必须停止新版本并恢复升级前备份（含对应的 Redis、配置与前端资源）；仅回退二进制或删除迁移记录不会撤销表结构变更。
 
 ## 未发布与近期升级
+
+<a id="config_version_3"></a>
+### 配置文件版本 3 与大图交付
+
+1. 升级前检查[图片容量配置](../interfaces/configuration.md#image_response_limits)和实例内存。原有 `gateway.upstream_response_max_bytes` 不再约束 Images；要保持较小图片预算，需在 v3 配置中显式设置两个图片上限。已有并发策略不变。
+2. 可写 v2 文件自动备份为 `config.yaml.v2.bak` 后升至 v3，v1 文件按原版本备份并连续迁移。只读挂载使用[离线迁移](../interfaces/configuration.md#config_versioning)。无需修改数据库结构，原有输出键仍可下载。
+3. 用测试上游核对图片大小、实际 HTTP 状态和逻辑错误码。回退前排空生图及交付任务，停机，恢复匹配旧版本的配置备份、部署环境和前端资源。
+
+### 迁移 349：管理员使用记录性能趋势
+
+1. 按通用流程停机并备份。`349_usage_performance_trend.sql` 为多维小时表增加首包／首字与 TPS 的和及样本数，并为聚合状态新增独立覆盖起点。迁移保留已有用量、费用和总耗时，启动时无需同步扫描历史明细。
+2. 启用用量聚合后按[回填规则](pre_aggregation.md#usage_state_ownership)逐小时补算。核对 `performance_coverage_start`、后台告警及近期样本。已清理的明细不能恢复缺失的计时。旧程序不维护新增字段，回退按通用规则恢复对应版本备份。
+
+### 迁移 347–348 分组图片模型与媒体报价
+
+1. 升级前排空在途任务并备份数据库和 Redis。留空分组继承 `gpt-image-2.6-sunburst`；需要固定型号时在「协议与访问」填写。升级后验证普通和复合 Key 认证快照重建、图片工具及 GIF 选路。
+2. Grok 目录价按输出质量与分辨率区分并计入源图，核对自定义按张价及报价。新用量及创作任务保存计价证据，历史账单不重算。回退前排空新任务并恢复匹配的程序、数据库与缓存备份。
+
+### 迁移 346 移除隐式模型选择
+
+1. 停机前备份数据库与 Redis，检查仍依赖全局换模型的 Antigravity 分组，按需显式配置映射。升级后全局开关和四个回退型号设置会被删除。普通提供商中的 Spark 请求按通用能力、额度与冷却处理。
+2. 升级后检查已暂停的空型号定时计划，补选模型后重新启用。历史结果保留，纯独立工具计划维持原状。调用管理测试接口的脚本须传入 `model_id`。
+3. 回退要恢复升级前备份和对应版本，避免重新启用错误的模型选择策略。
+
+### 迁移 345 移除 Spark 影子提供商
+
+1. 停机前核对仅绑定影子的分组，按需补充普通提供商。母提供商不会自动加入影子分组或继承其调度配置。按通用流程排空流量并备份 PostgreSQL 和 Redis。
+2. 迁移软删除影子，解除分组绑定，清理影子定时测试计划和结果，删除提供商表的 `parent_provider_id` 和 `quota_dimension`。历史用量和扣款保持原提供商 ID。管理 HTTP 和 MCP 创建入口一并下线。
+3. 启动后核对[调度快照](../architecture/provider_scheduling_and_cache.md#scheduler_snapshot_consistency)重建、分组候选和普通 OpenAI 提供商的 Spark 请求。回退须停机恢复升级前数据库、Redis 及匹配的应用版本。
+
+### 迁移 344 OpenAI 持续推理权限
+
+1. `344_group_openai_persistent.sql` 为存量和新建分组默认允许持续推理。限制高成本请求的分组应在恢复流量前复核独立开关，固定推理上限不限制此模式。
+2. 核对[认证缓存](../architecture/provider_scheduling_and_cache.md#scheduler_snapshot_consistency)、目录与[原生 Responses](../interfaces/openai_upstream.md#responses_native_features)；音视频文件 ID 或后台任务改用支持输入。
+3. 回退旧程序无需删除新增列。旧程序无法执行持续推理禁用策略，应先限制受影响的流量。
 
 ### 迁移 343：创作台生图估算与用量来源
 
@@ -66,7 +101,8 @@
 
 ### 迁移 336：分组级 Anthropic 提示词缓存策略并移除全局与提供商 TTL 覆写
 
-- `336_group_anthropic_cache_policy.sql` 为 `groups` 新增 `anthropic_cache_breakpoint_policy`、`anthropic_cache_breakpoint_mode` 和 `anthropic_cache_ttl_policy`，并删除系统设置中的 `enable_anthropic_cache_ttl_1h_injection`、`rewrite_message_cache_control`，清理 `providers.extra` 中的 `cache_ttl_override_enabled` 与 `cache_ttl_override_target`。
+- `336_group_anthropic_cache_policy.sql` 为 `groups` 新增 `anthropic_cache_breakpoint_policy`、`anthropic_cache_breakpoint_mode` 和 `anthropic_cache_ttl_policy`。
+- 迁移删除 `enable_anthropic_cache_ttl_1h_injection`、`rewrite_message_cache_control`，并清理 `providers.extra` 中的 TTL 覆写字段。
 - 原有全局配置和提供商 TTL 覆写不会自动转换为分组策略。升级后各分组默认使用 `passthrough`、`explicit`、`follow_request`，可按需在「分组编辑 -> 请求策略 -> Anthropic 特性策略」配置。
 - 新请求按上游实际返回的 5m/1h 缓存写入用量结算。若要以 5m 费率结算强制 1h 写入，为对应分组关联的共享价格配置设置 `cache_write_1h_price`。历史 `usage_logs.cache_ttl_overridden` 只读保留，新请求固定为 `false`。
 - 迁移自动执行。若需恢复已删除配置或撤销表结构，按通用规则恢复升级前的数据库备份。
@@ -79,7 +115,8 @@
 
 ### 迁移 334：分组 Anthropic Fast Mode 与 1M Context 策略
 
-- `334_group_anthropic_policy_remove_global_tier_policies.sql` 为分组增加 `anthropic_fast_policy`（默认 `filter`）与 `anthropic_context_1m_policy`（默认 `pass`），并删除全局 `openai_fast_policy_settings` 和 `beta_policy_settings` 记录。管理端在分组请求策略中配置 Anthropic Fast Mode 和 1M Context。
+- `334_group_anthropic_policy_remove_global_tier_policies.sql` 为分组增加 `anthropic_fast_policy`（默认 `filter`）与 `anthropic_context_1m_policy`（默认 `pass`）。
+- 迁移删除全局 `openai_fast_policy_settings` 和 `beta_policy_settings` 记录。管理端在分组请求策略中配置 Anthropic Fast Mode 和 1M Context。
 - 原有全局策略不会自动转换到各分组。升级后需按需检查每个分组的请求策略。若需恢复已删除的全局策略记录，恢复升级前数据库备份。
 
 ### 迁移 333：Ultrafast 倍率取代 Flex 档位
@@ -136,7 +173,9 @@
 ### 迁移 323：使用记录来源归属约束校验
 
 - 变更要点：`323_validate_usage_source_attribution.sql` 执行 `ALTER TABLE usage_logs VALIDATE CONSTRAINT usage_logs_source_attribution_check`，以 `SHARE UPDATE EXCLUSIVE` 锁校验迁移 304 新增的来源归属约束，供全局峰值查询仅按 `user_id IS NOT NULL` 走覆盖索引扫描。存量大表升级时需预留全表扫描耗时。
-- 验证与回退：升级完成后确认 `pg_constraint.convalidated=true`；若存量库存在历史脏数据导致校验失败，对照 `backend/migrations/304_system_model_usage.sql` 中 `usage_logs_source_attribution_check` 的完整 `CHECK` 谓词排查并修正异常行（包含 `request_source`、`user_id`、`billing_user_id`、`api_key_id`、`system_usage`，以及系统记录要求为空或为零的 `team_id`、`subscription_id` 和用户扣费字段）后重新启动迁移即可，已通过校验的表结构兼容旧二进制回退。
+- 验证：升级后确认 `pg_constraint.convalidated=true`。若历史脏数据导致校验失败，对照 `backend/migrations/304_system_model_usage.sql` 中 `usage_logs_source_attribution_check` 的完整 `CHECK` 谓词修正异常行后重启迁移。
+- 检查字段包括 `request_source`、`user_id`、`billing_user_id`、`api_key_id` 和 `system_usage`。系统记录的 `team_id`、`subscription_id` 与用户扣费字段还必须为空或为零。
+- 已通过校验的表结构兼容旧二进制回退。
 
 ### 迁移 322：并发删除未使用索引
 
@@ -149,7 +188,8 @@
 
 ### 迁移 320：价格配置免费 Fast 开关下线
 
-- 变更要点：`320_drop_pricing_config_free_openai_fast.sql` 删除 `pricing_configs.free_openai_fast` 列，管理端价格配置 API、MCP 操作与计费设置面板移除该字段；模型广场同步改为按分组内候选路由能力与 `openai_fast_policy` 裁剪 `Fast`、`Flex`、`Ultrafast` 展示档位（见[服务档位展示](../interfaces/model_catalog_and_marketplace.md#marketplace_service_tiers)）。
+- 变更要点：`320_drop_pricing_config_free_openai_fast.sql` 删除 `pricing_configs.free_openai_fast`，管理 API、MCP 和计费设置面板移除该字段。
+- 模型广场按分组候选路线和 `openai_fast_policy` 裁剪 `Fast`、`Flex`、`Ultrafast` 档位（见[服务档位展示](../interfaces/model_catalog_and_marketplace.md#marketplace_service_tiers)）。
 - 升级与回退：升级前若开启过 `free_openai_fast`，升级后 OpenAI `priority` / `fast` 请求按价卡或目录的生效 Fast 费率结算；如需为特定分组免除 Fast 加价，可在关联的价格配置中为对应型号显式设置 `fast_multiplier: 1`。回退旧二进制前须恢复升级前数据库备份。
 
 ### 迁移 318、319：Ops 错误状态码
@@ -256,7 +296,8 @@
 <a id="batch_image_protocol_admission"></a>
 ### 批量图片配置统一与用户页面移除（无数据库迁移）
 
-- 变更要点：移除 `/batch-image` 与 `/docs/batch-image` 用户页，保留全部 `/v1/images/batches` API 与历史任务。`batch_image.enabled`、`queue_enabled`、`vertex_enabled` 及对应环境变量退役，改由分组 `allowed_protocols` 的 `image_batches` 与提供商原生协议控制新建准入（详见[已退役和改名的键](../interfaces/configuration.md#retired_and_renamed_keys)）。
+- 变更要点：移除 `/batch-image` 与 `/docs/batch-image` 用户页。此版本仍保留 `/v1/images/batches` API 与历史任务。
+- `batch_image.enabled`、`queue_enabled`、`vertex_enabled` 及对应环境变量退役，分组 `allowed_protocols` 的 `image_batches` 与提供商原生协议控制新建准入（详见[已退役和改名的键](../interfaces/configuration.md#retired_and_renamed_keys)）。后续迁移 341 移除该批量图片子系统。
 - 升级注意：此前仅靠全局开关关闭但协议已开放的部署，升级前需在协议配置中关闭该许可；自动选择合并两类后端按优先级升序、ID 升序排列。回退旧版需恢复旧启用开关。
 
 <a id="custom_video_pricing"></a>

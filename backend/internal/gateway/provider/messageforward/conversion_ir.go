@@ -226,7 +226,10 @@ func (*convertedAttempt) Effort(body []byte, chat bool, models ...string) *strin
 }
 
 // ThinkingFallback derives display effort when thinking is enabled on model.
-func (*convertedAttempt) ThinkingFallback(effort *string, body []byte, model string) *string {
+func (a *convertedAttempt) ThinkingFallback(effort *string, body []byte, model string) *string {
+	if a != nil && a.provider != nil {
+		return gatewayprovider.ApplyThinkingEnabledFallbackWithResolution(effort, body, a.provider.Capabilities, model)
+	}
 	return gatewayprovider.ApplyThinkingEnabledFallback(effort, body, model)
 }
 
@@ -328,6 +331,7 @@ func (a *convertedAttempt) Build(ctx context.Context, body []byte, model string,
 			body = gatewayprovider.ApplyAnthropicCachePolicy(ctx, a.provider, body, gatewayprovider.AnthropicCachePolicyOptions{
 				Origin:       gatewayprovider.AnthropicCacheOriginConverted,
 				Models:       []string{model, a.originalModel},
+				Resolution:   &attributes,
 				EnforceLimit: true,
 			})
 		}

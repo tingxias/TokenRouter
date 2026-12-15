@@ -76,6 +76,8 @@ const (
 	FieldProtocolFallbacks = "protocol_fallbacks"
 	// FieldResponsesImagePolicy holds the string denoting the responses_image_policy field in the database.
 	FieldResponsesImagePolicy = "responses_image_policy"
+	// FieldDefaultImageModel holds the string denoting the default_image_model field in the database.
+	FieldDefaultImageModel = "default_image_model"
 	// FieldAllowLive holds the string denoting the allow_live field in the database.
 	FieldAllowLive = "allow_live"
 	// FieldOpenaiFastPolicy holds the string denoting the openai_fast_policy field in the database.
@@ -108,6 +110,8 @@ const (
 	FieldAvailabilityProbeConfig = "availability_probe_config"
 	// FieldRpmLimit holds the string denoting the rpm_limit field in the database.
 	FieldRpmLimit = "rpm_limit"
+	// FieldOpenaiPersistentEnabled holds the string denoting the openai_persistent_enabled field in the database.
+	FieldOpenaiPersistentEnabled = "openai_persistent_enabled"
 	// FieldMaxReasoningEffort holds the string denoting the max_reasoning_effort field in the database.
 	FieldMaxReasoningEffort = "max_reasoning_effort"
 	// FieldMaxReasoningEffortOverLimit holds the string denoting the max_reasoning_effort_over_limit field in the database.
@@ -227,6 +231,7 @@ var Columns = []string{
 	FieldAllowedProtocols,
 	FieldProtocolFallbacks,
 	FieldResponsesImagePolicy,
+	FieldDefaultImageModel,
 	FieldAllowLive,
 	FieldOpenaiFastPolicy,
 	FieldOpenaiFastAllowedTiers,
@@ -243,6 +248,7 @@ var Columns = []string{
 	FieldModelsListConfig,
 	FieldAvailabilityProbeConfig,
 	FieldRpmLimit,
+	FieldOpenaiPersistentEnabled,
 	FieldMaxReasoningEffort,
 	FieldMaxReasoningEffortOverLimit,
 	FieldReasoningEffortMappings,
@@ -329,6 +335,8 @@ var (
 	DefaultProtocolFallbacks map[protocol.ProtocolID][]protocol.ProtocolID
 	// DefaultResponsesImagePolicy holds the default value on creation for the "responses_image_policy" field.
 	DefaultResponsesImagePolicy string
+	// DefaultDefaultImageModel holds the default value on creation for the "default_image_model" field.
+	DefaultDefaultImageModel string
 	// DefaultAllowLive holds the default value on creation for the "allow_live" field.
 	DefaultAllowLive bool
 	// DefaultOpenaiFastPolicy holds the default value on creation for the "openai_fast_policy" field.
@@ -375,6 +383,8 @@ var (
 	DefaultAvailabilityProbeConfig accessview.GroupAvailabilityProbeConfig
 	// DefaultRpmLimit holds the default value on creation for the "rpm_limit" field.
 	DefaultRpmLimit int
+	// DefaultOpenaiPersistentEnabled holds the default value on creation for the "openai_persistent_enabled" field.
+	DefaultOpenaiPersistentEnabled bool
 	// DefaultMaxReasoningEffort holds the default value on creation for the "max_reasoning_effort" field.
 	DefaultMaxReasoningEffort string
 	// MaxReasoningEffortValidator is a validator for the "max_reasoning_effort" field. It is called by the builders before save.
@@ -502,6 +512,11 @@ func ByResponsesImagePolicy(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldResponsesImagePolicy, opts...).ToFunc()
 }
 
+// ByDefaultImageModel orders the results by the default_image_model field.
+func ByDefaultImageModel(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldDefaultImageModel, opts...).ToFunc()
+}
+
 // ByAllowLive orders the results by the allow_live field.
 func ByAllowLive(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldAllowLive, opts...).ToFunc()
@@ -565,6 +580,11 @@ func ByDefaultMappedModel(opts ...sql.OrderTermOption) OrderOption {
 // ByRpmLimit orders the results by the rpm_limit field.
 func ByRpmLimit(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldRpmLimit, opts...).ToFunc()
+}
+
+// ByOpenaiPersistentEnabled orders the results by the openai_persistent_enabled field.
+func ByOpenaiPersistentEnabled(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldOpenaiPersistentEnabled, opts...).ToFunc()
 }
 
 // ByMaxReasoningEffort orders the results by the max_reasoning_effort field.

@@ -53,10 +53,6 @@ const (
 	// Tool name byte caps bound converted function declarations and historical calls per upstream wire specification.
 	openAIToolNameMaxBytes   = 64  // OpenAI, Gemini, Antigravity, and Qoder function name byte limit
 	messagesToolNameMaxBytes = 128 // Anthropic Messages tool name byte limit
-
-	// antigravityNonClaudeOutputLimit caps converted non-Claude Messages and
-	// Responses output tokens on Antigravity routes, matching modelrules.antigravityPatch.
-	antigravityNonClaudeOutputLimit = 65000 // tokens
 )
 
 // ResolveModelAttributes resolves attributes for the final model, admitted
@@ -98,6 +94,27 @@ func ExecutionModelAttributes(value *ExecutionProvider, model string) modelcatal
 		return value.Capabilities.Attributes
 	}
 	return modelcatalog.Attributes{}
+}
+
+// ExecutionModelResolution returns value's cached attribute resolution when it
+// matches model (or when model is empty), resolving and caching a fresh
+// resolution when a context attribute session or service is available.
+func ExecutionModelResolution(ctx context.Context, value *ExecutionProvider, model string, service *routing.ModelAttributeService, protocols ...string) *modelrules.Resolution {
+	if value != nil && value.Capabilities != nil && (model == "" || value.Capabilities.Target.Model == model) {
+		return value.Capabilities
+	}
+	if ctx == nil || (service == nil && routing.ModelAttributesFromContext(ctx) == nil) {
+		return nil
+	}
+	resolved, err := ResolveModelAttributes(ctx, value, model, service, protocols...)
+	if err != nil {
+		return nil
+	}
+	if value != nil && value.Capabilities == nil {
+		cached := resolved
+		value.Capabilities = &cached
+	}
+	return &resolved
 }
 
 // ConversionDialect constructs the target convert.Dialect for one upstream
@@ -170,7 +187,7 @@ func ConversionDialect(ctx context.Context, target *ExecutionProvider, result mo
 	shortModel := shortGoogleModel(routeTarget.Model)
 	antigravityModel := shortModel
 	if platform == "antigravity" {
-		antigravityModel = normalizeAntigravityModel(routeTarget.Model)
+		antigravityModel = modelrules.NormalizeAntigravityModel(routeTarget.Model)
 	}
 	countTokens := isCountTokensEndpoint(routeTarget.Endpoint)
 	convertedAntigravity := platform == "antigravity" &&
@@ -212,14 +229,14 @@ func ConversionDialect(ctx context.Context, target *ExecutionProvider, result mo
 		// Normalize prefixed Antigravity Claude and Gemini variants so resource or
 		// author prefixes receive the same adaptive budget, padding, and output caps
 		// as bare model names resolved through modelrules.antigravityPatch.
-		if adaptiveBudget == 0 && isAntigravityAdaptiveClaudeModel(antigravityModel) {
+		if adaptiveBudget == 0 && modelrules.IsAntigravityAdaptiveClaudeModel(antigravityModel) {
 			adaptiveBudget = modelrules.AntigravityAdaptiveBudget
 		}
 		if budgetPadding == 0 {
 			budgetPadding = antigravity.MaxTokensBudgetPadding
 		}
 		if !isExplicitAttributeSource(result.Sources["output_limit"]) {
-			agLimit := antigravityNonClaudeOutputLimit
+			agLimit := modelrules.AntigravityNonClaudeOutputLimit
 			if strings.HasPrefix(antigravityModel, "claude-") ||
 				routeTarget.ClientProtocol == string(protocol.ProtocolOpenAIChatCompletions) {
 				agLimit = modelrules.AntigravityDefaultOutputLimit
@@ -276,7 +293,7 @@ func ConversionDialect(ctx context.Context, target *ExecutionProvider, result mo
 		slices.Contains(dropFields, "stop") ||
 		slices.Contains(dropFields, "stop_sequences") ||
 		slices.Contains(dropFields, "stopSequences")
-	if convertedAntigravity && isAntigravityGeminiThinkingModel(antigravityModel) {
+	if convertedAntigravity && modelrules.IsAntigravityGeminiThinkingModel(antigravityModel) {
 		// Prefixed Antigravity Gemini reasoning variants miss antigravityPatch's raw
 		// name check; suppress non-overridden sampling controls and stop sequences.
 		if !isExplicitAttributeSource(result.Sources["temperature"]) {
@@ -304,7 +321,7 @@ func ConversionDialect(ctx context.Context, target *ExecutionProvider, result mo
 		ProviderID:          providerID,
 		Tools:               conversionTools(target, routeTarget.ServiceID(), platform, providerType, upstream),
 		ToolNameMaxBytes:    toolNameMaxBytes,
-		ReplayScheme:        conversionReplayScheme(routeTarget, result.Rules.SignatureMode, platform, shortModel, antigravityModel, upstream),
+		ReplayScheme:        conversionReplayScheme(routeTarget, result.CanonicalAuthor, result.ReferenceModel, result.Rules.SignatureMode, platform, shortModel, antigravityModel, upstream),
 		ReasoningHistory:    reasoningHistory,
 		SchemaDialect:       schemaDialect,
 		Reasoning:           reasoning,
@@ -480,6 +497,8 @@ func conversionTools(
 // AttributeModel rather than guessing an issuer from outbound alias names.
 func conversionReplayScheme(
 	route modelrules.Target,
+	resolvedAuthor string,
+	referenceModel string,
 	signatureMode string,
 	platform string,
 	shortModel string,
@@ -528,10 +547,24 @@ func conversionReplayScheme(
 		if serviceID == "openai" {
 			return ir.SchemeOpenAI
 		}
-		// Custom-URL OpenAI API Key relays without a recognized third-party host retain
-		// OpenAI continuity only when the outbound model is not a known non-OpenAI family.
-		if platform == "openai" && serviceID == "" && !isForeignOpenAIModel(shortModel) {
-			return ir.SchemeOpenAI
+		// Custom-URL OpenAI API Key relays without a recognized third-party host
+		// prefer verified catalog/reference authorship ("openai" keeps OpenAI
+		// continuity; any other verified author strips it) before falling back to
+		// family-prefix exclusions for uncatalogued deployment names.
+		if platform == "openai" && serviceID == "" {
+			if resolvedAuthor == "openai" {
+				return ir.SchemeOpenAI
+			}
+			if resolvedAuthor != "" {
+				return ""
+			}
+			effectiveModel := shortModel
+			if strings.TrimSpace(referenceModel) != "" {
+				effectiveModel = shortGoogleModel(referenceModel)
+			}
+			if !isForeignOpenAIModel(effectiveModel) {
+				return ir.SchemeOpenAI
+			}
 		}
 		return ""
 
@@ -594,92 +627,6 @@ func shortGoogleModel(model string) string {
 	return normalized
 }
 
-// normalizeAntigravityModel reduces recognized Google and Anthropic resource
-// paths, leading models/ prefixes, and single-segment Google or Anthropic
-// author qualifiers to a lowercase Antigravity model name. Unrecognized vendor
-// qualifiers, stacked prefixes, empty path segments, and nested custom relay
-// paths return normalized unchanged so unknown families do not match claude-*
-// or gemini-* rules.
-func normalizeAntigravityModel(model string) string {
-	normalized := strings.ToLower(strings.TrimSpace(model))
-	// Match complete path shapes in a single pass so custom relay paths,
-	// foreign publishers, and stacked qualifiers cannot collapse to a bare family name.
-	parts := strings.Split(normalized, "/")
-	switch len(parts) {
-	case 2:
-		if parts[1] != "" {
-			switch parts[0] {
-			case "models",
-				"anthropic",
-				"google",
-				"gemini",
-				"google-vertex",
-				"google-vertex-anthropic",
-				"antigravity":
-				return parts[1]
-			}
-		}
-	case 4:
-		if parts[0] == "publishers" &&
-			(parts[1] == "google" || parts[1] == "anthropic") &&
-			parts[2] == "models" &&
-			parts[3] != "" {
-			return parts[3]
-		}
-	case 8:
-		if parts[0] == "projects" &&
-			parts[1] != "" &&
-			parts[2] == "locations" &&
-			parts[3] != "" &&
-			parts[4] == "publishers" &&
-			(parts[5] == "google" || parts[5] == "anthropic") &&
-			parts[6] == "models" &&
-			parts[7] != "" {
-			return parts[7]
-		}
-	}
-	return normalized
-}
-
-// isAntigravityAdaptiveClaudeModel reports whether normalizedModel names one of
-// the registered Antigravity Claude Opus variants that encode adaptive thinking
-// with AntigravityAdaptiveBudget (24,576 tokens). Trailing @version suffixes
-// are stripped before matching so Vertex-style Claude identifiers resolve identically.
-func isAntigravityAdaptiveClaudeModel(normalizedModel string) bool {
-	base, _, _ := strings.Cut(normalizedModel, "@")
-	switch base {
-	case "claude-opus-4-6",
-		"claude-opus-4-6-thinking",
-		"claude-opus-4-7",
-		"claude-opus-4-7-thinking",
-		"claude-opus-4-8",
-		"claude-opus-4-8-thinking":
-		return true
-	default:
-		return false
-	}
-}
-
-// isAntigravityGeminiThinkingModel reports whether normalizedModel names one of
-// the registered Antigravity Gemini reasoning variants that suppress sampling
-// controls and stop sequences on converted requests. Trailing @version suffixes
-// are stripped before matching so versioned resource names follow the same rules.
-func isAntigravityGeminiThinkingModel(normalizedModel string) bool {
-	base, _, _ := strings.Cut(normalizedModel, "@")
-	switch base {
-	case "gemini-2.5-flash-thinking",
-		"gemini-3-pro-high",
-		"gemini-3.1-pro-high",
-		"gemini-3.6-flash-high",
-		"gemini-3.6-flash-low",
-		"gemini-3.6-flash-medium",
-		"gemini-3.6-flash-tiered":
-		return true
-	default:
-		return false
-	}
-}
-
 // isExplicitAttributeSource reports whether source identifies an administrator
 // profile override ("config") or immutable provider publication ("provider")
 // that takes precedence over platform defaults.
@@ -707,6 +654,9 @@ func isClaudeFamilyModel(model string) bool {
 // known passback or non-OpenAI vendor family. Unrecognized custom deployment
 // names return false so OpenAI API-key relays retain OpenAI encrypted continuity.
 func isForeignOpenAIModel(model string) bool {
+	if _, bare, qualified := strings.Cut(model, "/"); qualified && bare != "" && !strings.Contains(bare, "/") {
+		model = bare
+	}
 	switch {
 	case isClaudeFamilyModel(model),
 		strings.HasPrefix(model, "gemini-"),
@@ -799,17 +749,17 @@ func ApplyModelAttributeParameters(body []byte, result modelrules.Resolution) ([
 			}
 		}
 	}
-	// Final GLM options can differ from family defaults. Pass a nonnil empty
-	// effort set when controls are known but absent, preserving that configured distinction.
-	if strings.HasPrefix(strings.ToLower(result.Target.Model), "glm-") {
-		options := thinkingRequestOptions(result.Target.Model)
+	// Final GLM options can differ from family defaults and may arrive through a
+	// profile reference_model alias. Pass a nonnil empty effort set when controls
+	// are known but absent, preserving that configured distinction.
+	if glmOptions := thinkingRequestOptionsForResolution(&result, result.Target.Model); glmOptions.GLM {
 		if result.Attributes.ReasoningOptions != nil {
-			options.Efforts = append([]string{}, result.Attributes.Efforts()...)
+			glmOptions.Efforts = append([]string{}, result.Attributes.Efforts()...)
 		}
-		if result.Target.UpstreamProtocol == "anthropic_messages" && options.GLM53 {
-			body, _ = requeststate.NormalizeGLM53AnthropicThinking(body, options)
+		if result.Target.UpstreamProtocol == "anthropic_messages" && glmOptions.GLM53 {
+			body, _ = requeststate.NormalizeGLM53AnthropicThinking(body, glmOptions)
 		} else if result.Attributes.HasReasoningOption("effort") {
-			body, _ = requeststate.NormalizeGLMOpenAIReasoningEffort(body, options)
+			body, _ = requeststate.NormalizeGLMOpenAIReasoningEffort(body, glmOptions)
 		}
 	}
 	// Adaptive mode encodes control through thinking.type, so an enabled request
@@ -1050,7 +1000,14 @@ func PrepareModelAttributeParameters(ctx context.Context, value *ExecutionProvid
 		}
 		toolModel := strings.TrimSpace(tool.Get("model").String())
 		if toolModel == "" {
-			toolModel = "gpt-image-2"
+			toolModel, err = DefaultImageToolModel(ctx, value)
+			if err != nil {
+				return nil, err
+			}
+			body, err = sjson.SetBytes(body, "tools."+strconv.Itoa(index)+".model", toolModel)
+			if err != nil {
+				return nil, err
+			}
 		}
 		image, err := ResolveModelAttributes(ctx, value, toolModel, service, protocols...)
 		if err != nil {
@@ -1132,6 +1089,31 @@ func PrepareGrokResponses(ctx context.Context, provider *ExecutionProvider, mode
 	return codec.PatchGrokResponsesBody(body, model)
 }
 
+// DefaultImageToolModel selects an omitted hosted tool identity using the
+// admitted group and the current provider. Explicit tool IDs are never
+// replaced by the text driver. Mapping happens once, before validation.
+func DefaultImageToolModel(ctx context.Context, value *ExecutionProvider) (string, error) {
+	group, _ := requeststate.GroupFromContext(ctx)
+	requested := group.EffectiveImageModel()
+	policy := routing.BuildGroupPolicyView(group)
+	mapped := policy.ResolveModel(requested)
+	model := mapped
+	if value != nil {
+		model = ExecutionModelPolicy(value).OpenAIUpstream(mapped, false)
+	}
+	check := mapped
+	switch policy.RestrictionSource() {
+	case routing.BillingModelSourceRequested:
+		check = requested
+	case routing.BillingModelSourceUpstream:
+		check = model
+	}
+	if policy.IsModelRestricted(check) {
+		return "", apperror.BadRequest("MODEL_CAPABILITY_UNSUPPORTED", "Default image model is not allowed for this group")
+	}
+	return model, nil
+}
+
 // ValidateResponsesImageModels checks every selected hosted image model on one route.
 // Empty identities select the hosted default. Callers retain a request
 // attribute session so candidate filtering and outgoing preparation share overrides.
@@ -1141,7 +1123,11 @@ func ValidateResponsesImageModels(ctx context.Context, value *ExecutionProvider,
 	}
 	for _, model := range models {
 		if model == "" {
-			model = "gpt-image-2"
+			var err error
+			model, err = DefaultImageToolModel(ctx, value)
+			if err != nil {
+				return err
+			}
 		}
 		resolution, err := ResolveModelAttributes(ctx, value, model, service, protocols...)
 		if err != nil {
@@ -1166,12 +1152,23 @@ func ResolveResponsesImageBilling(ctx context.Context, value *ExecutionProvider,
 	if value != nil && value.Route.Protocol() != "" {
 		protocol = string(value.Route.Protocol())
 	}
-	if err := ValidateResponsesImageModels(ctx, value, media.ResponsesImageModels(body), service, protocol); err != nil {
-		return media.OpenAIResponsesImageBillingConfig{}, err
-	}
+	models := media.ResponsesImageModels(body)
 	confirmed := ""
 	if value != nil && value.Capabilities != nil && value.Capabilities.Attributes.OutputOnly("image") {
 		confirmed = value.Capabilities.Target.Model
+	}
+	if len(models) > 0 && models[0] == "" {
+		if confirmed == "" {
+			var err error
+			confirmed, err = DefaultImageToolModel(ctx, value)
+			if err != nil {
+				return media.OpenAIResponsesImageBillingConfig{}, err
+			}
+		}
+		models[0] = confirmed
+	}
+	if err := ValidateResponsesImageModels(ctx, value, models, service, protocol); err != nil {
+		return media.OpenAIResponsesImageBillingConfig{}, err
 	}
 	config, err := ImageIntent().ResolveOpenAIResponsesImageBillingConfigDetailedFromBody(body, confirmed)
 	if err != nil || config.Model == "" {

@@ -381,6 +381,20 @@ func (_c *GroupCreate) SetNillableResponsesImagePolicy(v *string) *GroupCreate {
 	return _c
 }
 
+// SetDefaultImageModel sets the "default_image_model" field.
+func (_c *GroupCreate) SetDefaultImageModel(v string) *GroupCreate {
+	_c.mutation.SetDefaultImageModel(v)
+	return _c
+}
+
+// SetNillableDefaultImageModel sets the "default_image_model" field if the given value is not nil.
+func (_c *GroupCreate) SetNillableDefaultImageModel(v *string) *GroupCreate {
+	if v != nil {
+		_c.SetDefaultImageModel(*v)
+	}
+	return _c
+}
+
 // SetAllowLive sets the "allow_live" field.
 func (_c *GroupCreate) SetAllowLive(v bool) *GroupCreate {
 	_c.mutation.SetAllowLive(v)
@@ -593,6 +607,20 @@ func (_c *GroupCreate) SetRpmLimit(v int) *GroupCreate {
 func (_c *GroupCreate) SetNillableRpmLimit(v *int) *GroupCreate {
 	if v != nil {
 		_c.SetRpmLimit(*v)
+	}
+	return _c
+}
+
+// SetOpenaiPersistentEnabled sets the "openai_persistent_enabled" field.
+func (_c *GroupCreate) SetOpenaiPersistentEnabled(v bool) *GroupCreate {
+	_c.mutation.SetOpenaiPersistentEnabled(v)
+	return _c
+}
+
+// SetNillableOpenaiPersistentEnabled sets the "openai_persistent_enabled" field if the given value is not nil.
+func (_c *GroupCreate) SetNillableOpenaiPersistentEnabled(v *bool) *GroupCreate {
+	if v != nil {
+		_c.SetOpenaiPersistentEnabled(*v)
 	}
 	return _c
 }
@@ -854,6 +882,10 @@ func (_c *GroupCreate) defaults() error {
 		v := group.DefaultResponsesImagePolicy
 		_c.mutation.SetResponsesImagePolicy(v)
 	}
+	if _, ok := _c.mutation.DefaultImageModel(); !ok {
+		v := group.DefaultDefaultImageModel
+		_c.mutation.SetDefaultImageModel(v)
+	}
 	if _, ok := _c.mutation.AllowLive(); !ok {
 		v := group.DefaultAllowLive
 		_c.mutation.SetAllowLive(v)
@@ -917,6 +949,10 @@ func (_c *GroupCreate) defaults() error {
 	if _, ok := _c.mutation.RpmLimit(); !ok {
 		v := group.DefaultRpmLimit
 		_c.mutation.SetRpmLimit(v)
+	}
+	if _, ok := _c.mutation.OpenaiPersistentEnabled(); !ok {
+		v := group.DefaultOpenaiPersistentEnabled
+		_c.mutation.SetOpenaiPersistentEnabled(v)
 	}
 	if _, ok := _c.mutation.MaxReasoningEffort(); !ok {
 		v := group.DefaultMaxReasoningEffort
@@ -1024,6 +1060,9 @@ func (_c *GroupCreate) check() error {
 	if _, ok := _c.mutation.ResponsesImagePolicy(); !ok {
 		return &ValidationError{Name: "responses_image_policy", err: errors.New(`ent: missing required field "Group.responses_image_policy"`)}
 	}
+	if _, ok := _c.mutation.DefaultImageModel(); !ok {
+		return &ValidationError{Name: "default_image_model", err: errors.New(`ent: missing required field "Group.default_image_model"`)}
+	}
 	if _, ok := _c.mutation.AllowLive(); !ok {
 		return &ValidationError{Name: "allow_live", err: errors.New(`ent: missing required field "Group.allow_live"`)}
 	}
@@ -1106,6 +1145,9 @@ func (_c *GroupCreate) check() error {
 	}
 	if _, ok := _c.mutation.RpmLimit(); !ok {
 		return &ValidationError{Name: "rpm_limit", err: errors.New(`ent: missing required field "Group.rpm_limit"`)}
+	}
+	if _, ok := _c.mutation.OpenaiPersistentEnabled(); !ok {
+		return &ValidationError{Name: "openai_persistent_enabled", err: errors.New(`ent: missing required field "Group.openai_persistent_enabled"`)}
 	}
 	if _, ok := _c.mutation.MaxReasoningEffort(); !ok {
 		return &ValidationError{Name: "max_reasoning_effort", err: errors.New(`ent: missing required field "Group.max_reasoning_effort"`)}
@@ -1272,6 +1314,10 @@ func (_c *GroupCreate) createSpec() (*Group, *sqlgraph.CreateSpec) {
 		_spec.SetField(group.FieldResponsesImagePolicy, field.TypeString, value)
 		_node.ResponsesImagePolicy = value
 	}
+	if value, ok := _c.mutation.DefaultImageModel(); ok {
+		_spec.SetField(group.FieldDefaultImageModel, field.TypeString, value)
+		_node.DefaultImageModel = value
+	}
 	if value, ok := _c.mutation.AllowLive(); ok {
 		_spec.SetField(group.FieldAllowLive, field.TypeBool, value)
 		_node.AllowLive = value
@@ -1335,6 +1381,10 @@ func (_c *GroupCreate) createSpec() (*Group, *sqlgraph.CreateSpec) {
 	if value, ok := _c.mutation.RpmLimit(); ok {
 		_spec.SetField(group.FieldRpmLimit, field.TypeInt, value)
 		_node.RpmLimit = value
+	}
+	if value, ok := _c.mutation.OpenaiPersistentEnabled(); ok {
+		_spec.SetField(group.FieldOpenaiPersistentEnabled, field.TypeBool, value)
+		_node.OpenaiPersistentEnabled = value
 	}
 	if value, ok := _c.mutation.MaxReasoningEffort(); ok {
 		_spec.SetField(group.FieldMaxReasoningEffort, field.TypeString, value)
@@ -1914,6 +1964,18 @@ func (u *GroupUpsert) UpdateResponsesImagePolicy() *GroupUpsert {
 	return u
 }
 
+// SetDefaultImageModel sets the "default_image_model" field.
+func (u *GroupUpsert) SetDefaultImageModel(v string) *GroupUpsert {
+	u.Set(group.FieldDefaultImageModel, v)
+	return u
+}
+
+// UpdateDefaultImageModel sets the "default_image_model" field to the value that was provided on create.
+func (u *GroupUpsert) UpdateDefaultImageModel() *GroupUpsert {
+	u.SetExcluded(group.FieldDefaultImageModel)
+	return u
+}
+
 // SetAllowLive sets the "allow_live" field.
 func (u *GroupUpsert) SetAllowLive(v bool) *GroupUpsert {
 	u.Set(group.FieldAllowLive, v)
@@ -2109,6 +2171,18 @@ func (u *GroupUpsert) UpdateRpmLimit() *GroupUpsert {
 // AddRpmLimit adds v to the "rpm_limit" field.
 func (u *GroupUpsert) AddRpmLimit(v int) *GroupUpsert {
 	u.Add(group.FieldRpmLimit, v)
+	return u
+}
+
+// SetOpenaiPersistentEnabled sets the "openai_persistent_enabled" field.
+func (u *GroupUpsert) SetOpenaiPersistentEnabled(v bool) *GroupUpsert {
+	u.Set(group.FieldOpenaiPersistentEnabled, v)
+	return u
+}
+
+// UpdateOpenaiPersistentEnabled sets the "openai_persistent_enabled" field to the value that was provided on create.
+func (u *GroupUpsert) UpdateOpenaiPersistentEnabled() *GroupUpsert {
+	u.SetExcluded(group.FieldOpenaiPersistentEnabled)
 	return u
 }
 
@@ -2677,6 +2751,20 @@ func (u *GroupUpsertOne) UpdateResponsesImagePolicy() *GroupUpsertOne {
 	})
 }
 
+// SetDefaultImageModel sets the "default_image_model" field.
+func (u *GroupUpsertOne) SetDefaultImageModel(v string) *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.SetDefaultImageModel(v)
+	})
+}
+
+// UpdateDefaultImageModel sets the "default_image_model" field to the value that was provided on create.
+func (u *GroupUpsertOne) UpdateDefaultImageModel() *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.UpdateDefaultImageModel()
+	})
+}
+
 // SetAllowLive sets the "allow_live" field.
 func (u *GroupUpsertOne) SetAllowLive(v bool) *GroupUpsertOne {
 	return u.Update(func(s *GroupUpsert) {
@@ -2905,6 +2993,20 @@ func (u *GroupUpsertOne) AddRpmLimit(v int) *GroupUpsertOne {
 func (u *GroupUpsertOne) UpdateRpmLimit() *GroupUpsertOne {
 	return u.Update(func(s *GroupUpsert) {
 		s.UpdateRpmLimit()
+	})
+}
+
+// SetOpenaiPersistentEnabled sets the "openai_persistent_enabled" field.
+func (u *GroupUpsertOne) SetOpenaiPersistentEnabled(v bool) *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.SetOpenaiPersistentEnabled(v)
+	})
+}
+
+// UpdateOpenaiPersistentEnabled sets the "openai_persistent_enabled" field to the value that was provided on create.
+func (u *GroupUpsertOne) UpdateOpenaiPersistentEnabled() *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.UpdateOpenaiPersistentEnabled()
 	})
 }
 
@@ -3647,6 +3749,20 @@ func (u *GroupUpsertBulk) UpdateResponsesImagePolicy() *GroupUpsertBulk {
 	})
 }
 
+// SetDefaultImageModel sets the "default_image_model" field.
+func (u *GroupUpsertBulk) SetDefaultImageModel(v string) *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.SetDefaultImageModel(v)
+	})
+}
+
+// UpdateDefaultImageModel sets the "default_image_model" field to the value that was provided on create.
+func (u *GroupUpsertBulk) UpdateDefaultImageModel() *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.UpdateDefaultImageModel()
+	})
+}
+
 // SetAllowLive sets the "allow_live" field.
 func (u *GroupUpsertBulk) SetAllowLive(v bool) *GroupUpsertBulk {
 	return u.Update(func(s *GroupUpsert) {
@@ -3875,6 +3991,20 @@ func (u *GroupUpsertBulk) AddRpmLimit(v int) *GroupUpsertBulk {
 func (u *GroupUpsertBulk) UpdateRpmLimit() *GroupUpsertBulk {
 	return u.Update(func(s *GroupUpsert) {
 		s.UpdateRpmLimit()
+	})
+}
+
+// SetOpenaiPersistentEnabled sets the "openai_persistent_enabled" field.
+func (u *GroupUpsertBulk) SetOpenaiPersistentEnabled(v bool) *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.SetOpenaiPersistentEnabled(v)
+	})
+}
+
+// UpdateOpenaiPersistentEnabled sets the "openai_persistent_enabled" field to the value that was provided on create.
+func (u *GroupUpsertBulk) UpdateOpenaiPersistentEnabled() *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.UpdateOpenaiPersistentEnabled()
 	})
 }
 

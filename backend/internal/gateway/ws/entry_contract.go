@@ -42,7 +42,8 @@ type EntryKey struct {
 // EntryGroup supplies the group policy values inherited by per-turn execution
 // hooks.
 type EntryGroup struct {
-	Platform string // group compatible request platform
+	OpenAIPersistentDisabled bool   // deny persistent reasoning
+	Platform                 string // group compatible request platform
 	// MaxReasoningEffort, MaxReasoningEffortOverLimit, and ReasoningEffortMappings
 	// define inherited reasoning policy. These values are passed together to each
 	// selected attempt's normalization hooks.
@@ -78,12 +79,10 @@ type EntryInput struct {
 	MaxProviderSwitches    int             // allowed provider replacement count
 }
 
-// EntryProvider supplies selected provider eligibility, display name, and
-// shadow status.
+// EntryProvider supplies selected provider eligibility and display name.
 type EntryProvider struct {
 	provider.ProviderSnapshot        // selected provider eligibility snapshot
 	Name                      string // selected provider display name
-	Shadow                    bool   // OAuth shadow provider marker
 }
 
 // EntrySelection carries the selected provider target and its admission
@@ -145,6 +144,7 @@ type EntryCyberSnapshot struct {
 // EntryHooks supplies the callback sequence used by one selected provider
 // attempt.
 type EntryHooks struct {
+	Chain *ResponseChain // connection-scoped continuation and reasoning state
 	// ContextForTurn shares one logical request's telemetry capture across
 	// retries. The turn number is local to this selected provider attempt.
 	ContextForTurn func(int) context.Context // logical turn context resolver
@@ -493,6 +493,12 @@ type EntryLogger interface {
 	Debug(string, ...EntryField)
 	// Error records an error message with the supplied structured log fields.
 	Error(string, ...EntryField)
+}
+
+// AllowsOpenAIPersistent reports whether this entry group permits OpenAI
+// Responses persistent reasoning. Nil groups return true.
+func (g *EntryGroup) AllowsOpenAIPersistent() bool {
+	return g == nil || !g.OpenAIPersistentDisabled
 }
 
 // EntryString builds a string field for the structured entry logger adapter.

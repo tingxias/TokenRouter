@@ -11,6 +11,8 @@ import (
 	protocolopenai "github.com/TokenFlux/TokenRouter/internal/protocol/openai"
 )
 
+// openai_compat_prompt_cache_key_test.go checks compatibility cache identity across turns and request representations.
+
 // mustRawJSON wraps the supplied fixture bytes as json.RawMessage and marks
 // the caller helper. It does not validate JSON, so tests supply the intended
 // encoded content directly.
@@ -35,28 +37,34 @@ func TestShouldAutoInjectPromptCacheKeyForCompat(t *testing.T) {
 	require.False(t, ShouldAutoInjectPromptCacheKeyForCompat("gpt-4o"))
 }
 
-// TestShouldAutoInjectPromptCacheKeyForCompat_GPT6AstraForms compares exact
-// Astra with vendor prefixes, alternate spellings, version suffixes, and other
-// families. Only the exact listed Astra identity qualifies among those forms.
+// TestShouldAutoInjectPromptCacheKeyForCompat_GPT6AstraForms compares bare
+// GPT-6 and GPT-6.x minor releases against vendor-prefixed names, multi-digit
+// major numbers, and other families. Bare GPT-6 family models qualify while
+// vendor-qualified or unrelated models remain excluded.
 func TestShouldAutoInjectPromptCacheKeyForCompat_GPT6AstraForms(t *testing.T) {
 	for _, model := range []string{
+		"gpt-6",
 		"gpt-6-astra",
-		"openai/gpt-6-astra",
-		"OPENAI/GPT-6_ASTRA",
-		"provider/gpt-6-astra",
+		"gpt-6-terra",
+		"gpt-6.1",
+		"gpt-6.1-sol",
+		"gpt-6.2-astra",
+		"gpt-6.2-sol",
+		"gpt-6.3-astra",
+		"gpt-6-astra-2026-09-01",
+		"gpt-6.8-luna",
 	} {
-		require.Equal(t, model == "gpt-6-astra", ShouldAutoInjectPromptCacheKeyForCompat(model), model)
+		require.True(t, ShouldAutoInjectPromptCacheKeyForCompat(model), model)
 	}
 
 	for _, model := range []string{
-		"gpt-6-terra",
-		"gpt-6.1",
-		"gpt-6-astra-preview",
-		"gpt-6-astra-unrelated-name",
-		"gpt-6-astra-2026-09-01",
-		"gpt-6-astra-2026-09-01-extra",
-		"gpt-6-astra-v",
-		"gpt-6-astra-v1.beta",
+		"openai/gpt-6-astra",
+		"OPENAI/GPT-6_ASTRA",
+		"provider/gpt-6-astra",
+		"openai/gpt-6.3-astra",
+		"gpt-60",
+		"gpt-6.",
+		"gpt-6.x-astra",
 		"claude-sonnet-4-5",
 		"gpt-4o",
 	} {
@@ -64,31 +72,43 @@ func TestShouldAutoInjectPromptCacheKeyForCompat_GPT6AstraForms(t *testing.T) {
 	}
 }
 
-// TestDeriveCompatPromptCacheKey_StableAcrossLaterTurns extends a Chat request
-// after its system and first user messages. Both requests produce the same
-// nonempty cache key for the supplied mapped model.
-func TestDeriveCompatPromptCacheKey_StableAcrossLaterTurns(t *testing.T) {
-	base := &protocolopenai.ChatCompletionsRequest{
-		Model: "gpt-5.4",
-		Messages: []protocolopenai.ChatMessage{
-			{Role: "system", Content: mustRawJSON(t, `"You are helpful."`)},
-			{Role: "user", Content: mustRawJSON(t, `"Hello"`)},
-		},
+// TestDeriveCompatPromptCacheKey_ChatPrefix checks both derivation paths against
+// the same opening messages, including histories that start before the first user.
+func TestDeriveCompatPromptCacheKey_ChatPrefix(t *testing.T) {
+	key := func(messages ...protocolopenai.ChatMessage) string {
+		t.Helper()
+		req := &protocolopenai.ChatCompletionsRequest{Model: "gpt-5.4", Messages: messages}
+		body, err := json.Marshal(req)
+		require.NoError(t, err)
+		typed := DeriveCompatPromptCacheKey(req, "")
+		require.NotEmpty(t, typed)
+		require.Equal(t, typed, DeriveCompatPromptCacheKeyBytes(body, ""))
+		return typed
 	}
-	extended := &protocolopenai.ChatCompletionsRequest{
-		Model: "gpt-5.4",
-		Messages: []protocolopenai.ChatMessage{
-			{Role: "system", Content: mustRawJSON(t, `"You are helpful."`)},
-			{Role: "user", Content: mustRawJSON(t, `"Hello"`)},
-			{Role: "assistant", Content: mustRawJSON(t, `"Hi there!"`)},
-			{Role: "user", Content: mustRawJSON(t, `"How are you?"`)},
-		},
-	}
+	system := protocolopenai.ChatMessage{Role: "system", Content: mustRawJSON(t, `"You are helpful."`)}
+	developer := protocolopenai.ChatMessage{Role: "developer", Content: mustRawJSON(t, `[{"type":"text","text":"Keep it short."}]`)}
+	user := protocolopenai.ChatMessage{Role: "user", Content: mustRawJSON(t, `"Hello"`)}
+	reply := protocolopenai.ChatMessage{Role: "assistant", Content: mustRawJSON(t, `"Hi"`)}
+	next := protocolopenai.ChatMessage{Role: "user", Content: mustRawJSON(t, `"Continue"`)}
+	reminder := protocolopenai.ChatMessage{Role: "system", Content: mustRawJSON(t, `"This turn only."`)}
+	revision := protocolopenai.ChatMessage{Role: "developer", Content: mustRawJSON(t, `"Use JSON."`)}
 
-	k1 := DeriveCompatPromptCacheKey(base, "gpt-5.4")
-	k2 := DeriveCompatPromptCacheKey(extended, "gpt-5.4")
-	require.Equal(t, k1, k2, "cache key should be stable across later turns")
-	require.NotEmpty(t, k1)
+	// Preserve the existing wire identity for a plain system/user opening.
+	require.Equal(t, "compat_cc_59bfe5151a3ff8c3", key(system, user))
+	base := key(system, developer, user)
+	require.Equal(t, base, key(system, developer, user, reply, reminder, revision, next))
+	require.NotEqual(t, base, key(system, revision, user))
+	require.NotEqual(t, base, key(reminder, developer, user))
+	require.NotEqual(t, base, key(system, developer, next))
+	require.NotEqual(t, key(developer, system, user), key(system, user))
+
+	// Any non-instruction role ends the prefix, even before the first user.
+	for _, role := range []string{"assistant", "tool"} {
+		other := protocolopenai.ChatMessage{Role: role}
+		require.Equal(t, key(system, user), key(system, other, reminder, revision, user))
+		require.NotEqual(t, key(system, other, user), key(system, other, next))
+		require.Equal(t, key(other, user), key(other, reminder, revision, user))
+	}
 }
 
 // TestDeriveCompatPromptCacheKey_DiffersAcrossSessions creates two requests

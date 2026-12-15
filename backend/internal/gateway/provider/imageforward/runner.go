@@ -19,6 +19,7 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/gateway/requeststate"
 	"github.com/TokenFlux/TokenRouter/internal/ops"
 	providercore "github.com/TokenFlux/TokenRouter/internal/provider"
+	"github.com/TokenFlux/TokenRouter/internal/provider/modelrules"
 	"github.com/TokenFlux/TokenRouter/internal/routing"
 	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 )
@@ -387,13 +388,21 @@ func (s *runSession) CompleteGeneration(ctx context.Context, _ gatewaymedia.Gene
 	if strings.TrimSpace(s.currentDiag.ModelVersion) != "" && upstreamModel == "" {
 		upstreamModel = strings.TrimSpace(s.currentDiag.ModelVersion)
 	}
+	var referenceModel string
+	if prov != nil && prov.Capabilities != nil {
+		referenceModel = prov.Capabilities.ReferenceModel
+		if referenceModel == "" {
+			referenceModel = prov.Capabilities.Target.AttributeModel
+		}
+	}
 	s.completedResult = &creative.CreativeExecuteResult{
-		Outputs:       s.currentDiag.Outputs,
-		ProviderID:    prov.Record.ID,
-		Platform:      prov.Record.Platform,
-		UpstreamModel: upstreamModel,
-		ServiceTier:   s.currentDiag.ServiceTier,
-		Usage:         s.currentDiag.Usage,
+		ServedImageQuality: s.currentDiag.ServedImageQuality, Outputs: s.currentDiag.Outputs,
+		ProviderID:     prov.Record.ID,
+		Platform:       prov.Record.Platform,
+		UpstreamModel:  upstreamModel,
+		ReferenceModel: referenceModel,
+		ServiceTier:    s.currentDiag.ServiceTier,
+		Usage:          s.currentDiag.Usage,
 	}
 }
 
@@ -459,7 +468,21 @@ func (s *runSession) candidatePlatforms() []string {
 	if modelHint == "" {
 		modelHint = s.run.Model
 	}
-	base := creative.PreferredPlatformsForModel(modelHint, s.payload.ThinkingLevel)
+	var referenceHint, authorHint string
+	if s.runner != nil && s.runner.Deps.Attributes != nil && s.group != nil {
+		session := routing.ModelAttributesFromContext(s.ctx)
+		if session == nil {
+			session = s.runner.Deps.Attributes.NewSession()
+		}
+		if resolved, resolveErr := session.Resolve(s.ctx, s.group.ID, modelrules.Target{
+			Platform: capability.PlatformOpenAI,
+			Model:    modelHint,
+		}); resolveErr == nil {
+			referenceHint = resolved.ReferenceModel
+			authorHint = resolved.CanonicalAuthor
+		}
+	}
+	base := creative.PreferredPlatformsForModel(modelHint, s.payload.ThinkingLevel, referenceHint, authorHint)
 	if s.run.Operation == creative.CreativeOperationInpaint || outputFormat == "gif" || s.run.FrameCount > 0 {
 		// Masked inpainting and animated GIF generation are supported only on
 		// OpenAI-protocol image routes.
@@ -617,6 +640,7 @@ func (s *runSession) supportsCandidateRoute(
 	if resolved.Attributes.OutputModalities == nil || !slices.Contains(*resolved.Attributes.OutputModalities, "image") {
 		return false
 	}
+	target.Capabilities = &resolved
 	if outputFormat == "gif" || s.run.FrameCount > 0 {
 		opProto := creative.OperationProtocol(target.Record.Platform, s.run.Operation)
 		if gatewayprovider.RequireImageGIF(target, opProto, resolved.Attributes) != nil {
@@ -707,6 +731,14 @@ func (s *runSession) prepareAttemptContext(ctx context.Context, platform string)
 	return out
 }
 
+// upstreamStatus keeps local failures distinct from the actual provider status.
+func (d attemptDiagnostics) upstreamStatus() int {
+	if d.ObservedStatus > 0 {
+		return d.ObservedStatus
+	}
+	return d.StatusCode
+}
+
 // appendOpsAttemptEvent appends a zero-prompt-retention upstream error event for
 // Ops error timeline tracking.
 func (s *runSession) appendOpsAttemptEvent(
@@ -726,7 +758,8 @@ func (s *runSession) appendOpsAttemptEvent(
 		Platform:           prov.Record.Platform,
 		ProviderID:         prov.Record.ID,
 		ProviderName:       prov.Record.Name,
-		UpstreamStatusCode: diag.StatusCode,
+		UpstreamStatusCode: diag.upstreamStatus(),
+		Detail:             diag.Detail,
 		UpstreamRequestID:  diag.RequestID,
 		UpstreamURL:        diag.UpstreamURL,
 		Kind:               kind,
@@ -815,8 +848,8 @@ func (s *runSession) enqueueOpsErrorLog(recovered bool) {
 		requestedModel = s.run.Model
 	}
 	var upstreamStatusPtr *int
-	if s.lastDiag.StatusCode > 0 {
-		st := s.lastDiag.StatusCode
+	if s.lastDiag.upstreamStatus() > 0 {
+		st := s.lastDiag.upstreamStatus()
 		upstreamStatusPtr = &st
 	}
 	var upstreamMsgPtr *string
@@ -826,6 +859,10 @@ func (s *runSession) enqueueOpsErrorLog(recovered bool) {
 	routingMs := s.routingLatencyMs
 	upstreamMs := s.upstreamLatencyMs
 
+	var detail *string
+	if s.lastDiag.Detail != "" {
+		detail = &s.lastDiag.Detail
+	}
 	entry := &ops.OpsInsertErrorLogInput{
 		RequestID:            s.run.RunID,
 		UserID:               userID,
@@ -851,7 +888,7 @@ func (s *runSession) enqueueOpsErrorLog(recovered bool) {
 		ErrorOwner:           "provider",
 		UpstreamStatusCode:   upstreamStatusPtr,
 		UpstreamErrorMessage: upstreamMsgPtr,
-		UpstreamErrorDetail:  nil,
+		UpstreamErrorDetail:  detail,
 		UpstreamErrors:       s.upstreamErrors,
 		RoutingLatencyMs:     &routingMs,
 		UpstreamLatencyMs:    &upstreamMs,

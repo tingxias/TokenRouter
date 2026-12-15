@@ -10,6 +10,7 @@ import (
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 
+	"github.com/TokenFlux/TokenRouter/internal/modelcatalog"
 	"github.com/TokenFlux/TokenRouter/internal/pkg/logredact"
 	wire "github.com/TokenFlux/TokenRouter/internal/protocol/openai"
 	"github.com/TokenFlux/TokenRouter/internal/upstream"
@@ -57,6 +58,7 @@ type OpenAIResponsesImageResult struct {
 // OpenAIImagesUpstreamError holds image failure evidence for client
 // presentation and provider retry decisions.
 type OpenAIImagesUpstreamError struct {
+	ResultFailure *upstream.ImageFailure // local validation failure, excluded from provider retry policy
 	// StatusCode is presented unchanged when positive; ClientStatusCode uses HTTP
 	// 502 for a nonpositive value, while retry eligibility reads this stored value.
 	StatusCode int
@@ -81,6 +83,14 @@ type OpenAIImagesUpstreamError struct {
 // OpenAIImagesSelfBuiltRequestContextKey identifies gateway-built image
 // requests with controlled tool choice and declarations.
 type OpenAIImagesSelfBuiltRequestContextKey struct{}
+
+// Unwrap preserves the local typed error for non-HTTP image consumers.
+func (e *OpenAIImagesUpstreamError) Unwrap() error {
+	if e == nil || e.ResultFailure == nil {
+		return nil
+	}
+	return e.ResultFailure
+}
 
 // Error formats the available code or error type together with the image
 // failure message. A nil receiver returns an empty string; missing labels and
@@ -151,9 +161,9 @@ func (e *OpenAIImagesUpstreamError) ClientMessage() string {
 }
 
 // IsOpenAIImagesRetryableUpstreamError reports whether a nonnil image error has
-// status 500 or greater.
+// status 500 or greater and originates from the provider.
 func IsOpenAIImagesRetryableUpstreamError(err *OpenAIImagesUpstreamError) bool {
-	return err != nil && err.StatusCode >= http.StatusInternalServerError
+	return err != nil && err.ResultFailure == nil && err.StatusCode >= http.StatusInternalServerError
 }
 
 // OpenAIImagesSSEErrorStatus maps trimmed, lowercased SSE error type and code
@@ -498,8 +508,13 @@ func IsOpenAIImagesSelfBuiltRequest(ctx context.Context) bool {
 // declares image_generation as its selected tool. Response readers still
 // classify replies that produce text instead of an image.
 // Optional numeric fields retain supplied zero values through their pointers; n
-// is sent only for eligible multi-image models.
-func BuildOpenAIImagesResponsesRequest(parsed *upstream.ImageRequest, toolModel, mainModel string) ([]byte, error) {
+// is sent only for eligible multi-image models, honoring optional resolved
+// media capabilities before falling back to ShouldPassOpenAIImagesN.
+func BuildOpenAIImagesResponsesRequest(
+	parsed *upstream.ImageRequest,
+	toolModel, mainModel string,
+	media ...*modelcatalog.MediaCapabilities,
+) ([]byte, error) {
 	if parsed == nil {
 		return nil, fmt.Errorf("parsed images request is required")
 	}
@@ -550,9 +565,13 @@ func BuildOpenAIImagesResponsesRequest(parsed *upstream.ImageRequest, toolModel,
 	tool := []byte(`{"type":"image_generation","action":"","model":""}`)
 	tool, _ = sjson.SetBytes(tool, "action", action)
 	tool, _ = sjson.SetBytes(tool, "model", strings.TrimSpace(toolModel))
-	// The model-specific count rule suppresses n for single-image requests and
-	// dall-e-3 while leaving other supplied multi-image counts for upstream validation.
-	if ShouldPassOpenAIImagesN(toolModel, parsed.N) {
+	var resolvedMedia *modelcatalog.MediaCapabilities
+	if len(media) > 0 {
+		resolvedMedia = media[0]
+	}
+	// Suppress n for single-image requests and single-output models declared via
+	// resolved MediaCapabilities or the dall-e-3 fallback rule.
+	if ShouldPassOpenAIImagesNForMedia(toolModel, parsed.N, resolvedMedia) {
 		tool, _ = sjson.SetBytes(tool, "n", parsed.N)
 	}
 
@@ -643,6 +662,19 @@ func ShouldPassOpenAIImagesN(model string, n int) bool {
 		return false
 	}
 	return !strings.EqualFold(strings.TrimSpace(model), "dall-e-3")
+}
+
+// ShouldPassOpenAIImagesNForMedia reports whether an image tool payload should
+// include n. Counts of one or less are omitted; a resolved MaxOutputCount
+// capability governs when present, and otherwise ShouldPassOpenAIImagesN applies.
+func ShouldPassOpenAIImagesNForMedia(model string, n int, media *modelcatalog.MediaCapabilities) bool {
+	if n <= 1 {
+		return false
+	}
+	if media != nil && media.MaxOutputCount != nil {
+		return *media.MaxOutputCount > 1
+	}
+	return ShouldPassOpenAIImagesN(model, n)
 }
 
 // ExtractOpenAIImagesFromResponsesCompleted reads image_generation_call results

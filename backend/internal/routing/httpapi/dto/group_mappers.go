@@ -68,9 +68,11 @@ func AdminGroupFromRouting[A any](g *routing.Group) *AdminGroup[A] {
 		return nil
 	}
 	out := &AdminGroup[A]{
+		DefaultImageModel:              g.DefaultImageModel,
 		Localization:                   routing.GroupLocalization(routing.GroupContent(g)),
 		Group:                          GroupFromRoutingBase(g),
 		ForceOpenAIFast:                g.ForceOpenAIFast,
+		OpenAIPersistentEnabled:        g.AllowsOpenAIPersistent(),
 		OpenAIFastPolicy:               g.EffectiveOpenAIFastPolicy(),
 		OpenAIFastAllowedTiers:         g.EffectiveOpenAIFastAllowedTiers(),
 		OpenAIFastDisallowedAction:     g.EffectiveOpenAIFastDisallowedAction(),

@@ -153,6 +153,7 @@ func CloneGroupForDuplicate(source *Group, operationID string) *Group {
 		AllowedProtocols:                CloneGroupClientProtocols(source.AllowedProtocols),
 		ProtocolFallbacks:               protocol.CloneFallbacks(source.ProtocolFallbacks),
 		ResponsesImagePolicy:            source.ResponsesImagePolicy,
+		DefaultImageModel:               source.DefaultImageModel,
 		AllowMessagesDispatch:           source.AllowsClientProtocol(protocol.ProtocolAnthropicMessages),
 		AllowLive:                       source.AllowLive,
 		ForceOpenAIFast:                 source.ForceOpenAIFast,
@@ -176,6 +177,7 @@ func CloneGroupForDuplicate(source *Group, operationID string) *Group {
 		// editing either group's count.
 		AvailabilityProbeConfig:     source.AvailabilityProbeConfig,
 		RPMLimit:                    source.RPMLimit,
+		OpenAIPersistentDisabled:    source.OpenAIPersistentDisabled,
 		MaxReasoningEffort:          source.MaxReasoningEffort,
 		MaxReasoningEffortOverLimit: source.MaxReasoningEffortOverLimit,
 		ReasoningEffortMappings:     append([]ReasoningEffortMapping(nil), source.ReasoningEffortMappings...),

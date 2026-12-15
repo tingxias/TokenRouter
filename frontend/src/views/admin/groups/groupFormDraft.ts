@@ -178,6 +178,7 @@ export function createGroupFormDraft(): GroupFormDraft {
     scheduler_type: 'basic' as GroupSchedulerType,
     advanced_scheduler_overrides: {},
     protocol_fallbacks: {},
+    default_image_model: '',
     responses_image_policy: 'inherit',
     allowed_protocols: [],
     rate_multiplier: 1.0,
@@ -206,6 +207,7 @@ export function createGroupFormDraft(): GroupFormDraft {
     model_routing_enabled: false,
     copy_providers_from_group_ids: [],
     rpm_limit: 0,
+    openai_persistent_enabled: true,
     max_reasoning_effort: '',
     max_reasoning_effort_over_limit: reasoningEffortOverLimitDowngrade,
     reasoning_effort_mappings: [],
@@ -280,6 +282,7 @@ export function hydrateGroupFormDraft(form: GroupFormDraft, group: AdminGroup) {
   form.unavailable_fallback_group_id = group.unavailable_fallback_group_id
   form.allowed_protocols = effectiveGroupClientProtocols(group.allowed_protocols)
   form.protocol_fallbacks = sanitizeGroupProtocolFallbacks(group.protocol_fallbacks)
+  form.default_image_model = group.default_image_model ?? ''
   form.responses_image_policy = group.responses_image_policy ?? 'inherit'
   form.allow_live = group.allowed_protocols?.includes('openai_live') ?? false
   const fastPolicy = normalizeGroupOpenAIFastPolicy(
@@ -313,6 +316,7 @@ export function hydrateGroupFormDraft(form: GroupFormDraft, group: AdminGroup) {
   // Provider copying applies once on save and always starts empty for a new edit session.
   form.copy_providers_from_group_ids = []
   form.rpm_limit = group.rpm_limit ?? 0
+  form.openai_persistent_enabled = group.openai_persistent_enabled ?? true
   form.max_reasoning_effort = normalizeReasoningEffortForPlatform(group.max_reasoning_effort)
   form.max_reasoning_effort_over_limit = normalizeReasoningEffortOverLimit(
     group.max_reasoning_effort_over_limit,
@@ -568,6 +572,7 @@ export function buildCreateGroupRequest(
     claude_code_allowed_clients: claudeCodeAllowedClients,
     allowed_protocols: effectiveGroupClientProtocols(form.allowed_protocols),
     protocol_fallbacks: sanitizeGroupProtocolFallbacks(form.protocol_fallbacks),
+    default_image_model: form.default_image_model.trim(),
     responses_image_policy: form.responses_image_policy,
     display_brand: normalizeDisplayBrand(form.display_brand),
     routing_policy: form.routing_policy,
@@ -595,6 +600,7 @@ export function buildCreateGroupRequest(
     anthropic_cache_ttl_policy: normalizeGroupAnthropicCacheTTLPolicy(
       form.anthropic_cache_ttl_policy,
     ),
+    openai_persistent_enabled: form.openai_persistent_enabled,
     max_reasoning_effort_over_limit: normalizeReasoningEffortOverLimit(
       form.max_reasoning_effort_over_limit,
     ),
@@ -624,6 +630,7 @@ export function buildUpdateGroupRequest(
     claude_code_allowed_clients: claudeCodeAllowedClients,
     allowed_protocols: effectiveGroupClientProtocols(form.allowed_protocols),
     protocol_fallbacks: sanitizeGroupProtocolFallbacks(form.protocol_fallbacks),
+    default_image_model: form.default_image_model.trim(),
     responses_image_policy: form.responses_image_policy,
     display_brand: normalizeDisplayBrand(form.display_brand),
     routing_policy: form.routing_policy,
@@ -658,6 +665,7 @@ export function buildUpdateGroupRequest(
     anthropic_cache_ttl_policy: normalizeGroupAnthropicCacheTTLPolicy(
       form.anthropic_cache_ttl_policy,
     ),
+    openai_persistent_enabled: form.openai_persistent_enabled,
     max_reasoning_effort_over_limit: normalizeReasoningEffortOverLimit(
       form.max_reasoning_effort_over_limit,
     ),

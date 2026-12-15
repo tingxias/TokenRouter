@@ -112,6 +112,8 @@ export interface MarketplaceModelPricing {
   // Request-time token price modifiers; the unit prices above represent the unmodified 1x
   // amounts.
   time_pricing?: MarketplaceTimePricing // Time-based token pricing.
+  image_prices_by_quality?: Record<string, Record<string, number>> // Output rate by quality and size.
+  input_price_per_image?: number // USD per submitted source image.
   image_price_1k?: number // Image price 1k.
   image_price_2k?: number // Image price 2k.
   image_price_4k?: number // Image price 4k.
@@ -126,6 +128,7 @@ export interface MarketplaceModel {
   // Protocol attributes reuse those resolved routes for each client protocol.
   protocol_attributes?: Partial<Record<ProtocolID, ModelAttributePresentation>> // Capabilities by client protocol.
   id: string // Record string identifier.
+  author?: string // Optional verified canonical model author identifier.
   display_name: string // Human-readable display name.
   pricing: MarketplaceModelPricing // Public model prices.
   // input_modalities and output_modalities come from pricing metadata. When either
@@ -135,6 +138,9 @@ export interface MarketplaceModel {
   output_modalities?: ModelModality[] // Produced output media.
   // Client protocols that this group makes requestable for the model.
   protocols?: ProtocolID[] // Requestable client protocols.
+  // Video reading is a client tool. The listed protocols can request frames
+  // and soundtracks without advertising a file upload modality.
+  video_read_protocols?: ProtocolID[] // Protocols supporting client video reads.
   // The subset of protocols that reaches an upstream without protocol conversion for this
   // model.
   native_protocols?: ProtocolID[] // Direct upstream protocol subset.

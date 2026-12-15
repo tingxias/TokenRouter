@@ -34,6 +34,9 @@ export const KNOWN_CREATIVE_DIAGNOSTIC_CODES: ReadonlySet<string> = new Set([
   'RATE_LIMITED',
   'UPSTREAM_UNAVAILABLE',
   'IMAGE_DOWNLOAD_FAILED',
+  'IMAGE_RESPONSE_TOO_LARGE',
+  'IMAGE_OUTPUT_TOO_LARGE',
+  'INVALID_IMAGE_RESPONSE',
   'INVALID_IMAGE_OUTPUT',
   'RESULT_EXPIRED',
 ])
@@ -52,6 +55,13 @@ const SERVER_FALLBACK_DIAGNOSTIC_MESSAGES: ReadonlySet<string> = new Set([
   'The image model channel is temporarily rate limited. Held quota has been released; try again shortly.',
   'The generated image could not be retrieved from upstream storage. Held quota has been released.',
   'The upstream service returned an incomplete or unreadable image payload. Held quota has been released.',
+  'Upstream response too large',
+  'Upstream image response exceeds the platform size limit.',
+  'Generated image exceeds the file size limit',
+  'Generated image exceeds the file size limit.',
+  'Invalid upstream image response.',
+  'Upstream image response contains invalid JSON',
+  'Failed to download upstream image output',
   'The upstream image service is temporarily unavailable. Held quota has been released.',
   'transient output expired before client acknowledgment',
   'transient result expired or worker lost before client acknowledgment',
@@ -443,11 +453,12 @@ export function formatPixelPresetLabel(preset: string, includeRatio = true): str
  * 1K, 2K, 4K, or 8K using the longest edge and 4K pixel-area ceiling, matching
  * backend image_billing_size.go.
  */
-export function classifyImageBillingTier(size: string): '512' | '1K' | '2K' | '4K' | '8K' {
+export function classifyImageBillingTier(size: string): '512' | '1K' | '1.5K' | '2K' | '4K' | '8K' {
   const trimmed = size.trim()
   const lower = trimmed.toLowerCase()
   if (lower === '512') return '512'
   if (lower === '1k') return '1K'
+  if (lower === '1.5k') return '1.5K'
   if (lower === '2k') return '2K'
   if (lower === '4k') return '4K'
   if (lower === '8k') return '8K'
@@ -643,13 +654,24 @@ export function estimateCreativeCostUSD(input: CreativeCostEstimateInput): numbe
 
   const frames = input.outputFormat === 'gif' ? Math.max(1, input.frameCount) : 1
   const sizeKey = input.imageSize.trim()
+  const sourceCost = (pricing?.input_price_per_image ?? 0) * input.referenceCount
+  if (pricing?.image_prices_by_quality) {
+    const quality =
+      input.quality && input.quality !== 'auto'
+        ? input.quality
+        : input.operation === 'edit'
+          ? 'medium'
+          : 'low'
+    const price = pricing.image_prices_by_quality[quality]?.[sizeKey.toUpperCase()]
+    return price === undefined ? null : price + sourceCost
+  }
   if (pricing?.image_prices) {
     if (sizeKey && pricing.image_prices[sizeKey] !== undefined) {
-      return pricing.image_prices[sizeKey] * frames
+      return pricing.image_prices[sizeKey] * frames + sourceCost
     }
     const tier = classifyImageBillingTier(sizeKey)
     if (pricing.image_prices[tier] !== undefined) {
-      return pricing.image_prices[tier] * frames
+      return pricing.image_prices[tier] * frames + sourceCost
     }
     // A missing 512 entry inherits the 1K tier before the flat price,
     // matching the server's fixed image card lookup.

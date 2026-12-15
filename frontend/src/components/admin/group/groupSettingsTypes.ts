@@ -63,6 +63,7 @@ export interface GroupSettingsDraft {
   // protocol_fallbacks stores conversion targets by client protocol. Missing keys use automatic
   // conversion, while empty arrays request native handling.
   protocol_fallbacks: Partial<Record<ProtocolID, ProtocolID[]>>
+  default_image_model: string // Blank inherits the gateway image model.
   responses_image_policy: CodexImageToolMode // Responses image policy
   claude_code_only: boolean // Claude Code restriction
   // claude_code_allowed_clients selects the permitted official Claude Code launch surfaces when
@@ -87,6 +88,7 @@ export interface GroupSettingsDraft {
   anthropic_cache_ttl_policy: GroupAnthropicCacheTTLPolicy // cache lifetime override policy
   default_mapped_model: string // preserved default mapped model identifier
   rpm_limit: number // per-user group RPM limit; zero means unlimited
+  openai_persistent_enabled: boolean // allow persistent reasoning
   // max_reasoning_effort and max_reasoning_effort_over_limit configure the ceiling and its
   // excess action. An empty ceiling means unlimited reasoning and disables the action control;
   // the action applies when a nonempty ceiling is configured.

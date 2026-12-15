@@ -26,8 +26,7 @@ import (
 // OpenAI quota thresholds come from the request's execution hints, while Grok
 // windows use provider-owned rules. Context hints are replaced by value when
 // thresholds are bound, so a derived attempt can use different thresholds
-// while keeping its parent context intact. Parent credential health for Spark
-// remains a separate lookup, and protocol-specific WS/Compact routes can
+// while keeping its parent context intact. Protocol-specific WS/Compact routes can
 // qualify without ordinary HTTP text support.
 
 const (
@@ -44,9 +43,7 @@ func AllowsCompatibleCompact(provider *ExecutionProvider) bool {
 }
 
 // CompatibleProviderEligible reports whether CompatibleEligibilityReason
-// returns no rejection for this request. Selection callers additionally check
-// a Spark parent's credential health; that storage lookup is separate from
-// these target-local eligibility rules.
+// returns no rejection for this request.
 func CompatibleProviderEligible(ctx context.Context, provider *ExecutionProvider, platform string, requestedModel string, requireCompact bool, requiredCapability providercore.OpenAIEndpointCapability) bool {
 	return CompatibleEligibilityReason(ctx, provider, platform, requestedModel, requireCompact, requiredCapability) == ""
 }
@@ -59,8 +56,7 @@ func CompatibleProviderEligible(ctx context.Context, provider *ExecutionProvider
 // A schedulable provider failing the first model policy stage is reported as
 // model_rate_limited, even if protocol policy caused the failure. Quota pause
 // reasons identify their observed window when available. Diagnostics use this
-// ordered result to explain selection, and callers retain the separate parent
-// credential-health check for shadows.
+// ordered result to explain selection.
 // @project-doc docs/architecture/provider_scheduling_and_cache.md#advanced_scheduler_selection
 func CompatibleEligibilityReason(ctx context.Context, provider *ExecutionProvider, platform string, requestedModel string, requireCompact bool, requiredCapability providercore.OpenAIEndpointCapability) string {
 	platform = strings.TrimSpace(platform)
@@ -130,26 +126,28 @@ func CompatibleEligibilityReason(ctx context.Context, provider *ExecutionProvide
 	return ""
 }
 
-// CheckNativeChatFunctionTools rejects ordinary function tools on first-party
-// GPT-6.2 Chat. The caller supplies an already resolved attempt and its final
-// model. A conversion that was selected by group and provider policy is outside
-// this check, so skipping a native candidate cannot create a new conversion.
+// CheckNativeChatFunctionTools consumes the final route's effort-dependent
+// tool capability. A rejection never triggers implicit protocol conversion.
 func CheckNativeChatFunctionTools(ctx context.Context, target *ExecutionProvider, model string) error {
 	if !requeststate.ChatFunctionToolsRequired(ctx) || target == nil || !target.View().IsOpenAI() ||
-		target.Route.Protocol() != protocolcore.ProtocolOpenAIChatCompletions || !modelrules.OpenAIChatFunctionToolsUnsupported(model) {
+		target.Route.Protocol() != protocolcore.ProtocolOpenAIChatCompletions {
 		return nil
 	}
-	// The same model ID can belong to a relay that implements Chat function
-	// tools itself. Use the selected endpoint's service identity for the check.
-	identity := modelrules.Target{
-		Platform:     target.Record.Platform,
-		ProviderType: target.Record.Type,
-		BaseURL:      ExecutionProtocolTarget(target).BaseURL(),
+	resolved, err := ResolveModelAttributes(ctx, target, model, nil, string(protocolcore.ProtocolOpenAIChatCompletions))
+	if err != nil {
+		return err
 	}
-	if identity.ServiceID() != "openai" {
-		return nil
+	state := modelrules.RequestState{}
+	if effort := strings.ToLower(strings.TrimSpace(requeststate.RoutingReasoningEffortFromContext(ctx))); effort != "" {
+		state.Effort = &effort
+		thinking := effort != "none"
+		state.Thinking = &thinking
 	}
-	return apperror.BadRequest(NativeChatFunctionToolsUnsupported, "Function tools are not supported for this model on /v1/chat/completions. Use /v1/responses instead.")
+	resolved = resolved.ForRequest(state)
+	if resolved.Attributes.ToolCall != nil && !*resolved.Attributes.ToolCall {
+		return apperror.BadRequest(NativeChatFunctionToolsUnsupported, "Function tools are not supported for this model on /v1/chat/completions. Use /v1/responses instead.")
+	}
+	return nil
 }
 
 // OpenAIQuotaPause evaluates current OpenAI quota observations against
@@ -242,4 +240,62 @@ func SupportsRequestCapability(ctx context.Context, provider *ExecutionProvider,
 		}
 	}
 	return provideradapter.SupportsOpenAIEndpoint(ExecutionProtocolRecord(provider), capability)
+}
+
+// CheckResponsesFeatures rechecks a fixed or hydrated provider using the
+// group model. Apply provider mapping exactly once for this check, matching
+// the scheduler's candidate resolution before any outbound model rewrite.
+func CheckResponsesFeatures(ctx context.Context, target *ExecutionProvider, model string) error {
+	if !requeststate.ResponsesFeatures(ctx).Native() {
+		return nil
+	}
+	mapped := ExecutionModelPolicy(target).UpstreamModel(ctx, model)
+	resolved, err := ResolveModelAttributes(ctx, target, mapped, nil)
+	if err != nil {
+		return err
+	}
+	return CheckResolvedResponsesFeatures(ctx, target, resolved)
+}
+
+// CheckResolvedResponsesFeatures validates transport and final model together.
+// The same admission rule applies to fixed WS turns, hydrated candidates
+// and HTTP retries. An ordinary request adds no transport restrictions.
+//
+// Native Responses can cross a WebSocket to HTTP bridge while preserving
+// the tool protocol. A Chat conversion loses video items and OAuth Lite
+// rejects hosted tools even when passthrough is enabled. These are local
+// capability failures, so callers retain healthy providers for other traffic.
+func CheckResolvedResponsesFeatures(ctx context.Context, target *ExecutionProvider, resolved modelrules.Resolution) error {
+	features := requeststate.ResponsesFeatures(ctx)
+	if !features.Native() {
+		return nil
+	}
+	route := target.Route.Protocol()
+	// An unresolved route uses the provider's ordinary dispatch decision.
+	// An explicit conversion must retain Responses at the upstream boundary.
+	native := route == "" || route == protocolcore.ProtocolOpenAIResponses ||
+		route == protocolcore.ProtocolResponsesWebSocket || route == protocolcore.ProtocolResponsesCompact
+	if !native || ExecutionModelPolicy(target).RawChat() || !target.View().IsOpenAI() {
+		return apperror.BadRequest("MODEL_CAPABILITY_UNSUPPORTED", "This request requires a native OpenAI Responses route")
+	}
+	if features.Lite && target.View().IsOpenAIOAuth() && (features.HostedClock || features.Video) {
+		return apperror.BadRequest("MODEL_CAPABILITY_UNSUPPORTED", "OAuth Responses Lite cannot forward hosted clock or video_read tools")
+	}
+
+	// Evaluate each native Responses requirement through the resolved route
+	// rules so catalog modalities, reference models, and administrator overrides
+	// govern first-party OpenAI models and custom relays consistently.
+	if features.Audio && !resolved.SupportsResponsesAudio() {
+		return apperror.BadRequest("MODEL_CAPABILITY_UNSUPPORTED", "The upstream model does not accept audio input")
+	}
+	if (features.Persistent || features.TimingHistory) && !resolved.SupportsResponsesPersistent() {
+		return apperror.BadRequest("MODEL_CAPABILITY_UNSUPPORTED", "The upstream model does not support persistent reasoning")
+	}
+	if features.HostedClock && !resolved.SupportsResponsesHostedClock() {
+		return apperror.BadRequest("MODEL_CAPABILITY_UNSUPPORTED", "The upstream model does not support the requested Responses tool")
+	}
+	if features.Video && !resolved.SupportsResponsesVideoRead() {
+		return apperror.BadRequest("MODEL_CAPABILITY_UNSUPPORTED", "The upstream model does not support the requested Responses tool")
+	}
+	return nil
 }

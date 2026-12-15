@@ -218,7 +218,7 @@ func TestForwardImagesJSONBodyKeepalive(t *testing.T) {
 						if outcome == "too_large" {
 							// Keep the first fragment below the bound so overflow occurs only
 							// after the reader has waited through another heartbeat interval.
-							svc.Output.Options.ReadLimit = 128
+							svc.Output.Options.ImageLimits.ResponseBytes = 128
 						}
 						provider := newOpenAIImagesAPIKeyProvider()
 						provider.Record.Type = kind
@@ -1494,8 +1494,8 @@ func TestOpenAIGatewayServiceParseOpenAIImagesRequest_MultipartEditWithMaskAndNa
 }
 
 // TestOpenAIGatewayServiceParseOpenAIImagesRequest_PromptOnlyDefaultsRemainBasic
-// parses a generation prompt without explicit model or size. The default
-// image model is retained while the request requires basic capability.
+// parses a generation prompt without explicit model or size. Model selection
+// is deferred until the group is known and the request stays basic.
 func TestOpenAIGatewayServiceParseOpenAIImagesRequest_PromptOnlyDefaultsRemainBasic(t *testing.T) {
 	body := []byte(`{"prompt":"draw a cat"}`)
 
@@ -1508,7 +1508,7 @@ func TestOpenAIGatewayServiceParseOpenAIImagesRequest_PromptOnlyDefaultsRemainBa
 	parsed, err := media.ParseImageRequest(c.Request.URL.Path, c.GetHeader("Content-Type"), body, true)
 	require.NoError(t, err)
 	require.NotNil(t, parsed)
-	require.Equal(t, "gpt-image-2", parsed.Model)
+	require.Empty(t, parsed.Model)
 	require.Equal(t, providerimages.OpenAIImagesCapabilityBasic, parsed.RequiredCapability)
 }
 

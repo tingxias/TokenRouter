@@ -128,6 +128,7 @@ func migrateSnapshotPricingFields(value any) {
 		// an explicit empty array stays distinct from nil. Populate absent legacy
 		// fixture group nodes with nil to match round-trip serialization.
 		if _, ok := node["openai_fast_policy"]; ok {
+			node["default_image_model"] = ""
 			node["openai_fast_allowed_tiers"] = nil
 			node["claude_code_allowed_clients"] = nil
 		}
@@ -186,4 +187,17 @@ func TestKeyAuthGroupSnapshotPreservesClaudeCodeAllowedClients(t *testing.T) {
 	require.NotNil(t, emptyRestored.ClaudeCodeAllowedClients)
 	require.Empty(t, emptyRestored.ClaudeCodeAllowedClients)
 	require.False(t, emptyRestored.AllowsClaudeCodeClient(protocol.ClaudeCodeClientCLI))
+}
+
+// TestPersistentAuthSnapshot round trips both group permissions through cache
+// JSON. The shared group decoder must preserve explicit denial for ordinary
+// keys and composite group bindings.
+func TestPersistentAuthSnapshot(t *testing.T) {
+	for _, disabled := range []bool{true, false} {
+		data, err := json.Marshal(KeyAuthGroupSnapshotFromGroup(&routing.Group{OpenAIPersistentDisabled: disabled}))
+		require.NoError(t, err)
+		var snapshot APIKeyAuthGroupSnapshot
+		require.NoError(t, json.Unmarshal(data, &snapshot))
+		require.Equal(t, disabled, KeyGroupFromAuthSnapshot(&snapshot).OpenAIPersistentDisabled)
+	}
 }

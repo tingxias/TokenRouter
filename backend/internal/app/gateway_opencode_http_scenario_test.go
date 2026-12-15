@@ -110,7 +110,7 @@ func TestOpenCodePublicTextHTTP(t *testing.T) {
 				funds := &gatewaytestkit.SettlementStore{}
 				recording := gatewaytestkit.NewRecording(logs, funds, nil, false)
 				recording.Options.DefaultMultiplier = 1
-				source.Recorder = recording.Core(nil, true)
+				source.Recorder = recording.Core(nil)
 				user := &identity.User{ID: 7, Balance: 100, Status: "active"}
 				keys := testkit.NewService(&openCodeHTTPKeys{key: &apikey.APIKey{
 					ID: 8, Key: "client-secret", Status: "active", UserID: user.ID,
@@ -126,7 +126,7 @@ func TestOpenCodePublicTextHTTP(t *testing.T) {
 					Concurrency: resources.Concurrency, MaxSwitches: 1,
 				})
 				auth := provideAPIKeyAuth(keys, nil, cfg)
-				guards := gatewayhttp.NewRouteGuards(legacyRouteMiddleware(auth, keys, nil, nil, nil, cfg))
+				guards := gatewayhttp.NewRouteGuards(legacyRouteMiddleware(auth, keys, nil, nil, cfg))
 				format := gatewayhttp.GroupClientProtocolErrorOpenAI
 				handler := endpoints.ChatCompletions
 				if endpoint.protocol == protocol.ProtocolAnthropicMessages {

@@ -273,6 +273,7 @@ func createGroupRecord(ctx context.Context, client *dbent.Client, groupIn *routi
 		SetAllowedProtocols(groupIn.AllowedProtocols).
 		SetProtocolFallbacks(groupIn.ProtocolFallbacks).
 		SetResponsesImagePolicy(groupIn.ResponsesImagePolicy).
+		SetDefaultImageModel(groupIn.DefaultImageModel).
 		SetAllowMessagesDispatch(groupIn.AllowMessagesDispatch).
 		SetAllowLive(groupIn.AllowLive).
 		SetForceOpenaiFast(groupIn.ForceOpenAIFast).
@@ -290,6 +291,7 @@ func createGroupRecord(ctx context.Context, client *dbent.Client, groupIn *routi
 		SetModelsListConfig(groupIn.ModelsListConfig).
 		SetAvailabilityProbeConfig(groupIn.AvailabilityProbeConfig).
 		SetRpmLimit(groupIn.RPMLimit).
+		SetOpenaiPersistentEnabled(groupIn.AllowsOpenAIPersistent()).
 		SetMaxReasoningEffort(groupIn.MaxReasoningEffort).
 		SetMaxReasoningEffortOverLimit(groupIn.MaxReasoningEffortOverLimit).
 		SetReasoningEffortMappings(groupIn.ReasoningEffortMappings)
@@ -479,6 +481,7 @@ func (r *GroupStore) Update(ctx context.Context, groupIn *routing.Group) error {
 		SetAllowedProtocols(groupIn.AllowedProtocols).
 		SetProtocolFallbacks(groupIn.ProtocolFallbacks).
 		SetResponsesImagePolicy(groupIn.ResponsesImagePolicy).
+		SetDefaultImageModel(groupIn.DefaultImageModel).
 		SetAllowMessagesDispatch(groupIn.AllowMessagesDispatch).
 		SetAllowLive(groupIn.AllowLive).
 		SetForceOpenaiFast(groupIn.ForceOpenAIFast).
@@ -496,6 +499,7 @@ func (r *GroupStore) Update(ctx context.Context, groupIn *routing.Group) error {
 		SetModelsListConfig(groupIn.ModelsListConfig).
 		SetAvailabilityProbeConfig(groupIn.AvailabilityProbeConfig).
 		SetRpmLimit(groupIn.RPMLimit).
+		SetOpenaiPersistentEnabled(groupIn.AllowsOpenAIPersistent()).
 		SetMaxReasoningEffort(groupIn.MaxReasoningEffort).
 		SetMaxReasoningEffortOverLimit(groupIn.MaxReasoningEffortOverLimit).
 		SetReasoningEffortMappings(groupIn.ReasoningEffortMappings)

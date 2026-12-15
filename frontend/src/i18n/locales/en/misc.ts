@@ -24,6 +24,7 @@ export default {
     videoPricing: 'Video Pricing',
     perSecond: '/ second',
     defaultVideoPrice: 'Other resolutions',
+    sourceImage: 'Input image',
     perImage: '/ image',
     defaultRequestPrice: 'Per request',
     unitCalls: 'Calls',
@@ -94,6 +95,7 @@ export default {
       'The maximum discount versus official API pricing when calling this group via this site',
     allProtocols: 'All protocols',
     attributeVariant: 'Combination {index}',
+    videoReadTool: 'Video understanding · Client video_read tool',
     attributeRouteDifferences:
       'Available attributes vary by route; limits show the largest known values.',
     protocols: 'Protocols',

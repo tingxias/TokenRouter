@@ -75,7 +75,6 @@ func provideProviderAdmin(store *providerpostgres.ProviderStore, usage *billingp
 	credentials := provideradapter.CreateCredentialHooks(upstream, tls)
 	credentials.ValidateBaseURLs = providerBaseURLValidator(providerOperatorURLPolicy(cfg).Validate)
 	return provider.NewAdmin(store, provider.AdminOptions{
-		ShadowModels:   provideradapter.DefaultSparkShadowModels,
 		Duplicates:     store,
 		Quotas:         usage,
 		RuntimeBlocker: blocker,
@@ -226,11 +225,11 @@ func provideAdminModelCatalog(catalog *catalogprovider.Service) *routing.AdminCa
 // shared task coordinator handles agent identity preparation. The live catalog
 // supplies OpenCode protocol suggestions, which use bundled tables until a
 // catalog is published.
-func provideProviderModelSync(catalog *catalogprovider.Service, store *providerpostgres.ProviderStore, transport httpclient.UpstreamTransport, claude *provider.ClaudeTokenSource, gemini *provider.GeminiTokenSource, grok *provider.GrokTokenSource, antigravity *provider.AntigravityTokenSource, qoderCatalog *provider.QoderCatalogService, profiles *egressadapter.TLSProfiles, tasks *provideradapter.ProbeTasks, settings *gateway.RuntimeSettings, cfg *config.Config, manager *lifecycle.Manager) *provider.ModelSyncService {
+func provideProviderModelSync(catalog *catalogprovider.Service, transport httpclient.UpstreamTransport, claude *provider.ClaudeTokenSource, gemini *provider.GeminiTokenSource, grok *provider.GrokTokenSource, antigravity *provider.AntigravityTokenSource, qoderCatalog *provider.QoderCatalogService, profiles *egressadapter.TLSProfiles, tasks *provideradapter.ProbeTasks, settings *gateway.RuntimeSettings, cfg *config.Config, manager *lifecycle.Manager) *provider.ModelSyncService {
 	policy := providerOperatorURLPolicy(cfg)
 	limit := resolveModelsListReadLimit(cfg)
 	queries := &provideradapter.ModelCatalogue{
-		Transport: transport, Profiles: profiles, ClaudeTokens: claude, GeminiTokens: gemini, GrokTokens: grok, AntigravityTokens: antigravity, DefaultGrokBaseURL: gatewayprovider.GrokDefaultBaseURLReader(settings), Read: store.GetByID, EnsureTask: tasks.Ensure,
+		Transport: transport, Profiles: profiles, ClaudeTokens: claude, GeminiTokens: gemini, GrokTokens: grok, AntigravityTokens: antigravity, DefaultGrokBaseURL: gatewayprovider.GrokDefaultBaseURLReader(settings), EnsureTask: tasks.Ensure,
 		Options: provideradapter.ModelCatalogueOptions{ValidateURL: policy.Validate, OperatorValidator: policy.Validate, BodyLimit: limit, CodexModelsURL: provideradapter.DefaultCodexModelsURL},
 	}
 	core := provider.NewModelSyncService(queries.FetchUpstreamSupportedModels)
@@ -254,8 +253,8 @@ func provideProviderPrivacy(store *providerpostgres.ProviderStore, proxies *egre
 
 // provideProviderRuntimePresenter combines shared batch runtime readers with
 // provider and Ollama presentation.
-func provideProviderRuntimePresenter(admin *provider.Admin, ollama *provider.OllamaCloudUsageService, concurrency *scheduler.ConcurrencyService, usage *usagepostgres.Store, sessions scheduler.SessionLimitCache, rpm scheduler.RPMCache, settings *provider.QuotaSettingsCache) *providerhttp.RuntimePresenter {
-	return providerhttp.NewRuntimePresenter(provider.NewRuntimeStatusReader(provideradapter.RuntimeStatusOptions(concurrency, usage, sessions, rpm, settings)), admin, ollama)
+func provideProviderRuntimePresenter(ollama *provider.OllamaCloudUsageService, concurrency *scheduler.ConcurrencyService, usage *usagepostgres.Store, sessions scheduler.SessionLimitCache, rpm scheduler.RPMCache, settings *provider.QuotaSettingsCache) *providerhttp.RuntimePresenter {
+	return providerhttp.NewRuntimePresenter(provider.NewRuntimeStatusReader(provideradapter.RuntimeStatusOptions(concurrency, usage, sessions, rpm, settings)), ollama)
 }
 
 // provideProviderManagementList combines administrator list reads with runtime
