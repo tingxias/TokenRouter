@@ -30,7 +30,6 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/apikey"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/errorpolicy"
 	forwardcore "github.com/TokenFlux/TokenRouter/internal/gateway/forward"
-	"github.com/TokenFlux/TokenRouter/internal/gateway/media"
 	gatewayprovider "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
 	gatewaytestkit "github.com/TokenFlux/TokenRouter/internal/gateway/testkit"
 	"github.com/TokenFlux/TokenRouter/internal/infra/httpclient"
@@ -39,7 +38,6 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/ops"
 	"github.com/TokenFlux/TokenRouter/internal/protocol/openai"
 	providerimages "github.com/TokenFlux/TokenRouter/internal/provider"
-	provideradapter "github.com/TokenFlux/TokenRouter/internal/provider/provider"
 	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 	settingscore "github.com/TokenFlux/TokenRouter/internal/settings"
 	settingstestkit "github.com/TokenFlux/TokenRouter/internal/settings/testkit"
@@ -96,7 +94,7 @@ func TestForwardImagesHeartbeatBeforeResponseHeaders(t *testing.T) {
 				if operation == "edits" {
 					body = []byte(`{"model":"gpt-image-2","prompt":"edit jewelry","stream":true,"images":[{"image_url":"https://example.invalid/reference.png"}]}`)
 				}
-				parsed, err := media.ParseImageRequest(endpoint, "application/json", body, true)
+				parsed, err := upstreamcore.ParseImageRequest(endpoint, "application/json", body)
 				require.NoError(t, err)
 				releaseHeaders := make(chan struct{})
 				var releaseOnce sync.Once
@@ -133,7 +131,7 @@ func TestForwardImagesHeartbeatBeforeResponseHeaders(t *testing.T) {
 				finished := make(chan struct{})
 				router := gin.New()
 				router.POST(endpoint, func(c *gin.Context) {
-					result, forwardErr = svc.ForwardImages(c.Request.Context(), c, provider, body, parsed, "")
+					result, forwardErr = svc.ForwardImages(imagePlan(c.Request.Context(), parsed), c, provider, body, parsed)
 					close(finished)
 				})
 				downstream := httptest.NewServer(router)
@@ -194,7 +192,7 @@ func TestForwardImagesJSONBodyKeepalive(t *testing.T) {
 						defer cancel()
 						c.Request = httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/images/edits", bytes.NewReader(body))
 						c.Request.Header.Set("Content-Type", "application/json")
-						parsed, err := media.ParseImageRequest(c.Request.URL.Path, "application/json", body, true)
+						parsed, err := upstreamcore.ParseImageRequest(c.Request.URL.Path, "application/json", body)
 						require.NoError(t, err)
 						reader, writer := io.Pipe()
 						releaseHeaders := make(chan struct{})
@@ -237,7 +235,7 @@ func TestForwardImagesJSONBodyKeepalive(t *testing.T) {
 							return rec.Body.String(), rec.Flushed
 						}
 						go func() {
-							result, forwardErr = svc.ForwardImages(ctx, c, provider, body, parsed, "")
+							result, forwardErr = svc.ForwardImages(imagePlan(ctx, parsed), c, provider, body, parsed)
 							close(finished)
 						}()
 						// Advance beyond a heartbeat interval while headers remain blocked.
@@ -337,7 +335,7 @@ func TestForwardImagesHeaderErrorsPreserveFraming(t *testing.T) {
 						c, _ := gin.CreateTestContext(rec)
 						c.Request = httptest.NewRequest(http.MethodPost, "/v1/images/generations", bytes.NewReader(body))
 						c.Request.Header.Set("Content-Type", "application/json")
-						parsed, err := media.ParseImageRequest(c.Request.URL.Path, "application/json", body, true)
+						parsed, err := upstreamcore.ParseImageRequest(c.Request.URL.Path, "application/json", body)
 						require.NoError(t, err)
 						status := http.StatusBadGateway
 						if failure == "policy" {
@@ -362,7 +360,7 @@ func TestForwardImagesHeaderErrorsPreserveFraming(t *testing.T) {
 						provider := newOpenAIImagesAPIKeyProvider()
 						provider.Record.Type = kind
 						provider.Record.Credentials["access_token"] = "fixture-access-token"
-						result, err := svc.ForwardImages(c.Request.Context(), c, provider, body, parsed, "")
+						result, err := svc.ForwardImages(imagePlan(c.Request.Context(), parsed), c, provider, body, parsed)
 						require.Error(t, err)
 						require.Nil(t, result)
 						if failure == "network" {
@@ -420,7 +418,7 @@ func TestForwardImagesAdmissionHeartbeatPreservesErrorFraming(t *testing.T) {
 				rec := httptest.NewRecorder()
 				c, _ := gin.CreateTestContext(rec)
 				c.Request = httptest.NewRequest(http.MethodPost, "/v1/images/generations", bytes.NewReader(body))
-				parsed, err := media.ParseImageRequest(c.Request.URL.Path, "application/json", body, true)
+				parsed, err := upstreamcore.ParseImageRequest(c.Request.URL.Path, "application/json", body)
 				require.NoError(t, err)
 				started := false
 				observer := WaitObserver(c, SSEPingFormatComment, time.Second, true, &started, true)
@@ -440,7 +438,7 @@ func TestForwardImagesAdmissionHeartbeatPreservesErrorFraming(t *testing.T) {
 					provider.Record.Type = capability.ProviderTypeOAuth
 					provider.Record.Credentials["access_token"] = "fixture-access-token"
 				}
-				result, err := svc.ForwardImages(c.Request.Context(), c, provider, body, parsed, "")
+				result, err := svc.ForwardImages(imagePlan(c.Request.Context(), parsed), c, provider, body, parsed)
 				require.Nil(t, result)
 				var imageErr *upstreamopenai.OpenAIImagesUpstreamError
 				require.ErrorAs(t, err, &imageErr)
@@ -468,11 +466,11 @@ func TestForwardImagesFastResponseAndDisabledKeepalive(t *testing.T) {
 				c, _ := gin.CreateTestContext(rec)
 				c.Request = httptest.NewRequest(http.MethodPost, "/v1/images/generations", bytes.NewReader(body))
 				c.Request.Header.Set("Content-Type", "application/json")
-				parsed, err := media.ParseImageRequest(c.Request.URL.Path, "application/json", body, true)
+				parsed, err := upstreamcore.ParseImageRequest(c.Request.URL.Path, "application/json", body)
 				require.NoError(t, err)
 				transport := &auxiliaryHTTPRecorder{resp: &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: io.NopCloser(strings.NewReader("data: {\"type\":\"image_generation.completed\",\"b64_json\":\"image\"}\n\n"))}}
 				svc := newImagesFixture(imagesFixtureInputs{transport: transport, ImageStreamKeepaliveInterval: interval})
-				result, err := svc.ForwardImages(c.Request.Context(), c, newOpenAIImagesAPIKeyProvider(), body, parsed, "")
+				result, err := svc.ForwardImages(imagePlan(c.Request.Context(), parsed), c, newOpenAIImagesAPIKeyProvider(), body, parsed)
 				require.NoError(t, err)
 				require.Equal(t, 1, result.ImageCount)
 				require.NotContains(t, rec.Body.String(), ": keepalive")
@@ -499,7 +497,7 @@ func TestForwardImagesHeartbeatOnlyRetryKeepsOutputUnstarted(t *testing.T) {
 					c, _ := gin.CreateTestContext(rec)
 					c.Request = httptest.NewRequest(http.MethodPost, "/v1/images/generations", bytes.NewReader(body))
 					c.Request.Header.Set("Content-Type", "application/json")
-					parsed, err := media.ParseImageRequest(c.Request.URL.Path, "application/json", body, true)
+					parsed, err := upstreamcore.ParseImageRequest(c.Request.URL.Path, "application/json", body)
 					require.NoError(t, err)
 					if heartbeat == "admission" {
 						started := false
@@ -535,7 +533,7 @@ func TestForwardImagesHeartbeatOnlyRetryKeepsOutputUnstarted(t *testing.T) {
 					provider := newOpenAIImagesAPIKeyProvider()
 					provider.Record.Type = capability.ProviderTypeOAuth
 					provider.Record.Credentials["access_token"] = "fixture-access-token"
-					result, err := svc.ForwardImages(c.Request.Context(), c, provider, body, parsed, "")
+					result, err := svc.ForwardImages(imagePlan(c.Request.Context(), parsed), c, provider, body, parsed)
 					require.Nil(t, result)
 					var retry *forwardcore.UpstreamFailoverError
 					require.ErrorAs(t, err, &retry)
@@ -545,7 +543,7 @@ func TestForwardImagesHeartbeatOnlyRetryKeepsOutputUnstarted(t *testing.T) {
 						require.Contains(t, rec.Body.String(), ": keepalive")
 					}
 					require.Contains(t, rec.Body.String(), ":\n\n")
-					result, err = svc.ForwardImages(c.Request.Context(), c, provider, body, parsed, "")
+					result, err = svc.ForwardImages(imagePlan(c.Request.Context(), parsed), c, provider, body, parsed)
 					if terminal == "success" {
 						require.NoError(t, err)
 						require.Equal(t, 1, result.ImageCount)
@@ -595,7 +593,7 @@ func TestOpenAIImagesJSONKeepalive_HeartbeatBeforeForwardStillFailsOver(t *testi
 			)),
 		},
 	}})
-	parsed, err := media.ParseImageRequest(c.Request.URL.Path, c.GetHeader("Content-Type"), body, true)
+	parsed, err := upstreamcore.ParseImageRequest(c.Request.URL.Path, c.GetHeader("Content-Type"), body)
 	require.NoError(t, err)
 
 	// Commit padding before this attempt so a later failure must distinguish
@@ -616,7 +614,7 @@ func TestOpenAIImagesJSONKeepalive_HeartbeatBeforeForwardStillFailsOver(t *testi
 		},
 	}
 
-	result, err := svc.ForwardImages(context.Background(), c, provider, body, parsed, "")
+	result, err := svc.ForwardImages(imagePlan(context.Background(), parsed), c, provider, body, parsed)
 
 	require.Nil(t, result)
 	var failoverErr *forwardcore.UpstreamFailoverError
@@ -725,7 +723,7 @@ func runOpenAIOAuthImageActualSizeTest(t *testing.T, stream bool) openAIOAuthIma
 		Body: io.NopCloser(strings.NewReader(upstreamBody)),
 	}}
 	svc := newImagesFixture(imagesFixtureInputs{transport: upstream})
-	parsed, err := media.ParseImageRequest(c.Request.URL.Path, c.GetHeader("Content-Type"), body, true)
+	parsed, err := upstreamcore.ParseImageRequest(c.Request.URL.Path, c.GetHeader("Content-Type"), body)
 	require.NoError(t, err)
 
 	provider := &gatewayprovider.ExecutionProvider{
@@ -740,7 +738,7 @@ func runOpenAIOAuthImageActualSizeTest(t *testing.T, stream bool) openAIOAuthIma
 			},
 		},
 	}
-	result, err := svc.ForwardImages(context.Background(), c, provider, body, parsed, "")
+	result, err := svc.ForwardImages(imagePlan(context.Background(), parsed), c, provider, body, parsed)
 	require.NoError(t, err)
 	require.NotNil(t, result)
 	return openAIOAuthImageActualSizeTestRun{result: result, recorder: rec, upstream: upstream}
@@ -867,7 +865,7 @@ func TestOpenAIGatewayServiceForwardImages_APIKeyBackfillsB64JSONFromURL(t *test
 	c.Set("api_key", &apikey.APIKey{ID: 42})
 
 	svc := newImagesFixture(imagesFixtureInputs{})
-	parsed, err := media.ParseImageRequest(c.Request.URL.Path, c.GetHeader("Content-Type"), body, true)
+	parsed, err := upstreamcore.ParseImageRequest(c.Request.URL.Path, c.GetHeader("Content-Type"), body)
 	require.NoError(t, err)
 
 	upstream := &auxiliaryHTTPRecorder{
@@ -887,7 +885,7 @@ func TestOpenAIGatewayServiceForwardImages_APIKeyBackfillsB64JSONFromURL(t *test
 	}
 	svc.Requests.Transport = upstream
 
-	result, err := svc.ForwardImages(context.Background(), c, b64BackfillProvider(true), body, parsed, "")
+	result, err := svc.ForwardImages(imagePlan(context.Background(), parsed), c, b64BackfillProvider(true), body, parsed)
 	require.NoError(t, err)
 	require.NotNil(t, result)
 	require.Equal(t, 1, result.ImageCount)
@@ -923,7 +921,7 @@ func TestOpenAIGatewayServiceForwardImages_APIKeyLeavesURLOnlyResponseWhenDisabl
 	c.Set("api_key", &apikey.APIKey{ID: 42})
 
 	svc := newImagesFixture(imagesFixtureInputs{})
-	parsed, err := media.ParseImageRequest(c.Request.URL.Path, c.GetHeader("Content-Type"), body, true)
+	parsed, err := upstreamcore.ParseImageRequest(c.Request.URL.Path, c.GetHeader("Content-Type"), body)
 	require.NoError(t, err)
 
 	upstreamBody := `{"created":1710000000,"data":[{"url":"https://cdn.example.com/cat.png"}]}`
@@ -939,7 +937,7 @@ func TestOpenAIGatewayServiceForwardImages_APIKeyLeavesURLOnlyResponseWhenDisabl
 	}
 	svc.Requests.Transport = upstream
 
-	result, err := svc.ForwardImages(context.Background(), c, b64BackfillProvider(false), body, parsed, "")
+	result, err := svc.ForwardImages(imagePlan(context.Background(), parsed), c, b64BackfillProvider(false), body, parsed)
 	require.NoError(t, err)
 	require.NotNil(t, result)
 	require.Equal(t, 1, result.ImageCount)
@@ -991,7 +989,7 @@ func TestOpenAIGatewayServiceForwardImages_ImageRateLimitReturnsFailoverAndCools
 			Body:       io.NopCloser(strings.NewReader(errorBody)),
 		},
 	}})
-	parsed, err := media.ParseImageRequest(c.Request.URL.Path, c.GetHeader("Content-Type"), body, true)
+	parsed, err := upstreamcore.ParseImageRequest(c.Request.URL.Path, c.GetHeader("Content-Type"), body)
 	require.NoError(t, err)
 	provider := &gatewayprovider.ExecutionProvider{
 		Record: providerimages.Record{
@@ -1005,7 +1003,7 @@ func TestOpenAIGatewayServiceForwardImages_ImageRateLimitReturnsFailoverAndCools
 		},
 	}
 
-	result, err := svc.ForwardImages(context.Background(), c, provider, body, parsed, "")
+	result, err := svc.ForwardImages(imagePlan(context.Background(), parsed), c, provider, body, parsed)
 
 	require.Nil(t, result)
 	var failoverErr *forwardcore.UpstreamFailoverError
@@ -1038,7 +1036,7 @@ func TestOpenAIGatewayServiceForwardImages_TextFallbackDoesNotCoolImageCapabilit
 			Body:       io.NopCloser(strings.NewReader(upstreamSSE)),
 		},
 	}})
-	parsed, err := media.ParseImageRequest(c.Request.URL.Path, c.GetHeader("Content-Type"), body, true)
+	parsed, err := upstreamcore.ParseImageRequest(c.Request.URL.Path, c.GetHeader("Content-Type"), body)
 	require.NoError(t, err)
 	provider := &gatewayprovider.ExecutionProvider{
 		Record: providerimages.Record{
@@ -1052,7 +1050,7 @@ func TestOpenAIGatewayServiceForwardImages_TextFallbackDoesNotCoolImageCapabilit
 		},
 	}
 
-	result, err := svc.ForwardImages(context.Background(), c, provider, body, parsed, "")
+	result, err := svc.ForwardImages(imagePlan(context.Background(), parsed), c, provider, body, parsed)
 
 	require.Nil(t, result)
 	require.Error(t, err)
@@ -1090,7 +1088,7 @@ func TestOpenAIGatewayServiceForwardImages_StructuredUnavailableCoolsImageCapabi
 			Body:       io.NopCloser(strings.NewReader(upstreamSSE)),
 		},
 	}})
-	parsed, err := media.ParseImageRequest(c.Request.URL.Path, c.GetHeader("Content-Type"), body, true)
+	parsed, err := upstreamcore.ParseImageRequest(c.Request.URL.Path, c.GetHeader("Content-Type"), body)
 	require.NoError(t, err)
 	provider := &gatewayprovider.ExecutionProvider{
 		Record: providerimages.Record{
@@ -1105,7 +1103,7 @@ func TestOpenAIGatewayServiceForwardImages_StructuredUnavailableCoolsImageCapabi
 	}
 
 	before := time.Now()
-	result, err := svc.ForwardImages(context.Background(), c, provider, body, parsed, "")
+	result, err := svc.ForwardImages(imagePlan(context.Background(), parsed), c, provider, body, parsed)
 
 	require.Nil(t, result)
 	require.Error(t, err)
@@ -1161,7 +1159,7 @@ func TestOpenAIGatewayServiceForwardImages_CapabilityLossCoolsImageScope(t *test
 			Body:       io.NopCloser(strings.NewReader(errorBody)),
 		},
 	}})
-	parsed, err := media.ParseImageRequest(c.Request.URL.Path, c.GetHeader("Content-Type"), body, true)
+	parsed, err := upstreamcore.ParseImageRequest(c.Request.URL.Path, c.GetHeader("Content-Type"), body)
 	require.NoError(t, err)
 	provider := &gatewayprovider.ExecutionProvider{
 		Record: providerimages.Record{
@@ -1176,7 +1174,7 @@ func TestOpenAIGatewayServiceForwardImages_CapabilityLossCoolsImageScope(t *test
 	}
 
 	before := time.Now()
-	result, err := svc.ForwardImages(context.Background(), c, provider, body, parsed, "")
+	result, err := svc.ForwardImages(imagePlan(context.Background(), parsed), c, provider, body, parsed)
 
 	require.Nil(t, result)
 	require.Error(t, err)
@@ -1208,10 +1206,9 @@ func TestOpenAIGatewayServiceHandleUpstreamError_PassthroughCapabilityLossDoesNo
 	}))
 }
 
-// TestOpenAISetupTokenImagesUsesOAuthResponsesPath dispatches a setup-token
-// provider and receives status 429. The request reaches the Codex Responses
-// endpoint and returns same-provider retry evidence with a deadline.
-func TestOpenAISetupTokenImagesUsesOAuthResponsesPath(t *testing.T) {
+// TestImagesHonorsRoutableCredentials rejects an import-only record before
+// transport. An admitted OAuth record retains rate-limit recovery evidence.
+func TestImagesHonorsRoutableCredentials(t *testing.T) {
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
 	c.Request = httptest.NewRequest(http.MethodPost, "/v1/images/generations", nil)
 
@@ -1229,15 +1226,14 @@ func TestOpenAISetupTokenImagesUsesOAuthResponsesPath(t *testing.T) {
 			Credentials: map[string]any{"access_token": "setup-token"},
 		},
 	}
-	parsed := &media.ImageRequest{
-		Endpoint:       upstreamcore.OpenAIImagesGenerationsEndpoint,
-		Model:          "gpt-image-2",
-		Prompt:         "draw a square",
-		N:              1,
-		ResponseFormat: "b64_json",
-	}
+	parsed, err := upstreamcore.ParseImageRequest(upstreamcore.OpenAIImagesGenerationsEndpoint, "application/json", []byte(`{"prompt":"draw a square","model":"gpt-image-2","response_format":"b64_json"}`))
+	require.NoError(t, err)
 
-	result, err := svc.ForwardImages(context.Background(), c, provider, nil, parsed, "")
+	_, err = svc.ForwardImages(imagePlan(t.Context(), parsed), c, provider, nil, parsed)
+	require.ErrorContains(t, err, "no enabled route")
+	require.Empty(t, upstream.requests)
+	provider.Record.Type = capability.ProviderTypeOAuth
+	result, err := svc.ForwardImages(imagePlan(context.Background(), parsed), c, provider, nil, parsed)
 
 	require.Nil(t, result)
 	var failoverErr *forwardcore.UpstreamFailoverError
@@ -1273,16 +1269,15 @@ func TestOpenAIGatewayServiceParseOpenAIImagesRequest_JSON(t *testing.T) {
 	c, _ := gin.CreateTestContext(rec)
 	c.Request = req
 
-	parsed, err := media.ParseImageRequest(c.Request.URL.Path, c.GetHeader("Content-Type"), body, true)
+	parsed, err := upstreamcore.ParseImageRequest(c.Request.URL.Path, c.GetHeader("Content-Type"), body)
 	require.NoError(t, err)
 	require.NotNil(t, parsed)
 	require.Equal(t, "/v1/images/generations", parsed.Endpoint)
 	require.Equal(t, "gpt-image-2", parsed.Model)
-	require.Equal(t, "draw a cat", parsed.Prompt)
+	require.Equal(t, "draw a cat", parsed.Messages[0].Parts[0].Text)
 	require.True(t, parsed.Stream)
-	require.Equal(t, "1024x1024", parsed.Size)
-	require.Equal(t, "1K", parsed.SizeTier)
-	require.Equal(t, providerimages.OpenAIImagesCapabilityNative, parsed.RequiredCapability)
+	require.Equal(t, "1024x1024", parsed.Image.Size)
+	require.Equal(t, "1K", gatewayprovider.ImagesForwardResult(upstreamcore.AttemptResult{}, parsed, 1).ImageSize)
 	require.False(t, parsed.Multipart)
 }
 
@@ -1310,17 +1305,16 @@ func TestOpenAIGatewayServiceParseOpenAIImagesRequest_MultipartEdit(t *testing.T
 	c, _ := gin.CreateTestContext(rec)
 	c.Request = req
 
-	parsed, err := media.ParseImageRequest(c.Request.URL.Path, c.GetHeader("Content-Type"), body.Bytes(), true)
+	parsed, err := upstreamcore.ParseImageRequest(c.Request.URL.Path, c.GetHeader("Content-Type"), body.Bytes())
 	require.NoError(t, err)
 	require.NotNil(t, parsed)
 	require.Equal(t, "/v1/images/edits", parsed.Endpoint)
 	require.True(t, parsed.Multipart)
 	require.Equal(t, "gpt-image-2", parsed.Model)
-	require.Equal(t, "replace background", parsed.Prompt)
-	require.Equal(t, "1536x1024", parsed.Size)
-	require.Equal(t, "2K", parsed.SizeTier)
-	require.Len(t, parsed.Uploads, 1)
-	require.Equal(t, providerimages.OpenAIImagesCapabilityNative, parsed.RequiredCapability)
+	require.Equal(t, "replace background", parsed.Messages[0].Parts[0].Text)
+	require.Equal(t, "1536x1024", parsed.Image.Size)
+	require.Equal(t, "2K", gatewayprovider.ImagesForwardResult(upstreamcore.AttemptResult{}, parsed, 1).ImageSize)
+	require.Len(t, parsed.ImageReferences(), 1)
 }
 
 // TestOpenAIImagesRequestModerationBody_JSONEditIncludesInputImageURLs
@@ -1328,12 +1322,8 @@ func TestOpenAIGatewayServiceParseOpenAIImagesRequest_MultipartEdit(t *testing.T
 // retains the prompt and both media identities from the parsed request
 // representation.
 func TestOpenAIImagesRequestModerationBody_JSONEditIncludesInputImageURLs(t *testing.T) {
-	parsed := &media.ImageRequest{
-		Endpoint:       upstreamcore.OpenAIImagesEditsEndpoint,
-		Prompt:         "replace background",
-		InputImageURLs: []string{"https://example.com/source.png"},
-		MaskImageURL:   "https://example.com/mask.png",
-	}
+	parsed, err := upstreamcore.ParseImageRequest(upstreamcore.OpenAIImagesEditsEndpoint, "application/json", []byte(`{"prompt":"replace background","images":[{"image_url":"https://example.com/source.png"}],"mask":{"image_url":"https://example.com/mask.png"}}`))
+	require.NoError(t, err)
 
 	input := moderation.ExtractContentModerationInput(moderation.ContentModerationProtocolOpenAIImages, parsed.ModerationBody())
 
@@ -1342,9 +1332,8 @@ func TestOpenAIImagesRequestModerationBody_JSONEditIncludesInputImageURLs(t *tes
 }
 
 // TestOpenAIGatewayServiceParseOpenAIImagesRequest_NormalizesOfficialAndCustomSizes
-// compares standard, custom, portrait and auto dimensions. Parsing retains
-// the supplied size spelling while assigning each tested request its expected
-// billing tier.
+// compares standard, custom, portrait and auto dimensions. Parsing preserves
+// the requested size and completion projects its billing tier.
 func TestOpenAIGatewayServiceParseOpenAIImagesRequest_NormalizesOfficialAndCustomSizes(t *testing.T) {
 	tests := []struct {
 		size     string // supplied image dimension spelling
@@ -1374,19 +1363,18 @@ func TestOpenAIGatewayServiceParseOpenAIImagesRequest_NormalizesOfficialAndCusto
 			c, _ := gin.CreateTestContext(rec)
 			c.Request = req
 
-			parsed, err := media.ParseImageRequest(c.Request.URL.Path, c.GetHeader("Content-Type"), body, true)
+			parsed, err := upstreamcore.ParseImageRequest(c.Request.URL.Path, c.GetHeader("Content-Type"), body)
 			require.NoError(t, err)
 			require.NotNil(t, parsed)
-			require.Equal(t, tt.size, parsed.Size)
-			require.Equal(t, tt.wantTier, parsed.SizeTier)
+			require.Equal(t, tt.size, parsed.Image.Size)
+			require.Equal(t, tt.wantTier, gatewayprovider.ImagesForwardResult(upstreamcore.AttemptResult{}, parsed, 1).ImageSize)
 		})
 	}
 }
 
 // TestOpenAIGatewayServiceParseOpenAIImagesRequest_UnknownSizesDoNotBlockPassthrough
-// supplies unusual, malformed and overflowing dimension spellings. The parser
-// retains each value for forwarding and assigns its tested recognized or
-// default tier.
+// supplies unusual, malformed and overflowing dimension spellings. Each size
+// survives forwarding and maps to its recognized or default tier at completion.
 func TestOpenAIGatewayServiceParseOpenAIImagesRequest_UnknownSizesDoNotBlockPassthrough(t *testing.T) {
 	tests := []struct {
 		size     string // supplied image dimension spelling
@@ -1410,11 +1398,11 @@ func TestOpenAIGatewayServiceParseOpenAIImagesRequest_UnknownSizesDoNotBlockPass
 			c, _ := gin.CreateTestContext(rec)
 			c.Request = req
 
-			parsed, err := media.ParseImageRequest(c.Request.URL.Path, c.GetHeader("Content-Type"), body, true)
+			parsed, err := upstreamcore.ParseImageRequest(c.Request.URL.Path, c.GetHeader("Content-Type"), body)
 			require.NoError(t, err)
 			require.NotNil(t, parsed)
-			require.Equal(t, tt.size, parsed.Size)
-			require.Equal(t, tt.wantTier, parsed.SizeTier)
+			require.Equal(t, tt.size, parsed.Image.Size)
+			require.Equal(t, tt.wantTier, gatewayprovider.ImagesForwardResult(upstreamcore.AttemptResult{}, parsed, 1).ImageSize)
 		})
 	}
 }
@@ -1431,11 +1419,11 @@ func TestOpenAIGatewayServiceParseOpenAIImagesRequest_LegacyImageModelUnknownSiz
 	c, _ := gin.CreateTestContext(rec)
 	c.Request = req
 
-	parsed, err := media.ParseImageRequest(c.Request.URL.Path, c.GetHeader("Content-Type"), body, true)
+	parsed, err := upstreamcore.ParseImageRequest(c.Request.URL.Path, c.GetHeader("Content-Type"), body)
 	require.NoError(t, err)
 	require.NotNil(t, parsed)
-	require.Equal(t, "2048x1152", parsed.Size)
-	require.Equal(t, "2K", parsed.SizeTier)
+	require.Equal(t, "2048x1152", parsed.Image.Size)
+	require.Equal(t, "2K", gatewayprovider.ImagesForwardResult(upstreamcore.AttemptResult{}, parsed, 1).ImageSize)
 }
 
 // TestOpenAIGatewayServiceParseOpenAIImagesRequest_MultipartEditWithMaskAndNativeOptions
@@ -1478,25 +1466,24 @@ func TestOpenAIGatewayServiceParseOpenAIImagesRequest_MultipartEditWithMaskAndNa
 	c, _ := gin.CreateTestContext(rec)
 	c.Request = req
 
-	parsed, err := media.ParseImageRequest(c.Request.URL.Path, c.GetHeader("Content-Type"), body.Bytes(), true)
+	parsed, err := upstreamcore.ParseImageRequest(c.Request.URL.Path, c.GetHeader("Content-Type"), body.Bytes())
 	require.NoError(t, err)
 	require.NotNil(t, parsed)
-	require.Len(t, parsed.Uploads, 1)
-	require.NotNil(t, parsed.MaskUpload)
-	require.True(t, parsed.HasMask)
-	require.Equal(t, "png", parsed.OutputFormat)
-	require.Equal(t, "high", parsed.InputFidelity)
-	require.NotNil(t, parsed.OutputCompression)
-	require.Equal(t, 80, *parsed.OutputCompression)
-	require.NotNil(t, parsed.PartialImages)
-	require.Equal(t, 2, *parsed.PartialImages)
-	require.Equal(t, providerimages.OpenAIImagesCapabilityNative, parsed.RequiredCapability)
+	require.Len(t, parsed.ImageReferences(), 1)
+	require.NotNil(t, parsed.Image.Mask)
+	require.True(t, parsed.ImageIntent().Mask)
+	require.Equal(t, "png", parsed.Image.OutputFormat)
+	require.Equal(t, "high", parsed.Image.InputFidelity)
+	require.NotNil(t, parsed.Image.OutputCompression)
+	require.Equal(t, 80, *parsed.Image.OutputCompression)
+	require.NotNil(t, parsed.Image.PartialImages)
+	require.Equal(t, 2, *parsed.Image.PartialImages)
 }
 
-// TestOpenAIGatewayServiceParseOpenAIImagesRequest_PromptOnlyDefaultsRemainBasic
+// TestOpenAIGatewayServiceParseOpenAIImagesRequest_PromptOnlyDefersModel
 // parses a generation prompt without explicit model or size. Model selection
-// is deferred until the group is known and the request stays basic.
-func TestOpenAIGatewayServiceParseOpenAIImagesRequest_PromptOnlyDefaultsRemainBasic(t *testing.T) {
+// is deferred until the group is known.
+func TestOpenAIGatewayServiceParseOpenAIImagesRequest_PromptOnlyDefersModel(t *testing.T) {
 	body := []byte(`{"prompt":"draw a cat"}`)
 
 	req := httptest.NewRequest(http.MethodPost, "/v1/images/generations", bytes.NewReader(body))
@@ -1505,18 +1492,15 @@ func TestOpenAIGatewayServiceParseOpenAIImagesRequest_PromptOnlyDefaultsRemainBa
 	c, _ := gin.CreateTestContext(rec)
 	c.Request = req
 
-	parsed, err := media.ParseImageRequest(c.Request.URL.Path, c.GetHeader("Content-Type"), body, true)
+	parsed, err := upstreamcore.ParseImageRequest(c.Request.URL.Path, c.GetHeader("Content-Type"), body)
 	require.NoError(t, err)
 	require.NotNil(t, parsed)
 	require.Empty(t, parsed.Model)
-	require.Equal(t, providerimages.OpenAIImagesCapabilityBasic, parsed.RequiredCapability)
 }
 
-// TestOpenAIGatewayServiceParseOpenAIImagesRequest_ExplicitSizeRequiresNativeCapability
-// supplies dimensions alongside a prompt and no explicit model. Parsing
-// treats that option as native image intent rather than the prompt-only basic
-// case.
-func TestOpenAIGatewayServiceParseOpenAIImagesRequest_ExplicitSizeRequiresNativeCapability(t *testing.T) {
+// TestOpenAIGatewayServiceParseOpenAIImagesRequest_ExplicitSize
+// supplies dimensions alongside a prompt and no explicit model. Parsing keeps the explicit dimensions.
+func TestOpenAIGatewayServiceParseOpenAIImagesRequest_ExplicitSize(t *testing.T) {
 	body := []byte(`{"prompt":"draw a cat","size":"1024x1024"}`)
 
 	req := httptest.NewRequest(http.MethodPost, "/v1/images/generations", bytes.NewReader(body))
@@ -1525,10 +1509,9 @@ func TestOpenAIGatewayServiceParseOpenAIImagesRequest_ExplicitSizeRequiresNative
 	c, _ := gin.CreateTestContext(rec)
 	c.Request = req
 
-	parsed, err := media.ParseImageRequest(c.Request.URL.Path, c.GetHeader("Content-Type"), body, true)
+	parsed, err := upstreamcore.ParseImageRequest(c.Request.URL.Path, c.GetHeader("Content-Type"), body)
 	require.NoError(t, err)
 	require.NotNil(t, parsed)
-	require.Equal(t, providerimages.OpenAIImagesCapabilityNative, parsed.RequiredCapability)
 }
 
 // TestOpenAIGatewayServiceParseOpenAIImagesRequest_DefersCapabilityValidation
@@ -1543,7 +1526,7 @@ func TestOpenAIGatewayServiceParseOpenAIImagesRequest_DefersCapabilityValidation
 	c, _ := gin.CreateTestContext(rec)
 	c.Request = req
 
-	parsed, err := media.ParseImageRequest(c.Request.URL.Path, c.GetHeader("Content-Type"), body, true)
+	parsed, err := upstreamcore.ParseImageRequest(c.Request.URL.Path, c.GetHeader("Content-Type"), body)
 	require.NotNil(t, parsed)
 	require.NoError(t, err)
 }
@@ -1560,13 +1543,15 @@ func TestOpenAIGatewayServiceParseOpenAIImagesRequestForRouting(t *testing.T) {
 	c, _ := gin.CreateTestContext(rec)
 	c.Request = req
 
-	parsed, err := media.ParseImageRequest(c.Request.URL.Path, c.GetHeader("Content-Type"), body, false)
+	parsed, err := upstreamcore.ParseImageRequest(c.Request.URL.Path, c.GetHeader("Content-Type"), body)
 	require.NoError(t, err)
 	require.NotNil(t, parsed)
 	require.Equal(t, "draw-alias", parsed.Model)
-	require.NoError(t, parsed.ValidateRoutingModel("gpt-image-1"))
-	require.Equal(t, providerimages.OpenAIImagesCapabilityNative, parsed.RequiredCapability)
-	require.NoError(t, parsed.ValidateRoutingModel("gpt-5.4"))
+	for _, model := range []string{"gpt-image-1", "gpt-5.4"} {
+		value, err := upstreamcore.ParseImageRequest(c.Request.URL.Path, c.GetHeader("Content-Type"), []byte(fmt.Sprintf(`{"prompt":"draw","model":%q}`, model)))
+		require.NoError(t, err)
+		require.Equal(t, model, value.Model)
+	}
 }
 
 // TestOpenAIGatewayServiceParseOpenAIImagesRequest_AllowsGrokImageModels
@@ -1583,11 +1568,10 @@ func TestOpenAIGatewayServiceParseOpenAIImagesRequest_AllowsGrokImageModels(t *t
 			c, _ := gin.CreateTestContext(rec)
 			c.Request = req
 
-			parsed, err := media.ParseImageRequest(c.Request.URL.Path, c.GetHeader("Content-Type"), body, true)
+			parsed, err := upstreamcore.ParseImageRequest(c.Request.URL.Path, c.GetHeader("Content-Type"), body)
 			require.NoError(t, err)
 			require.NotNil(t, parsed)
 			require.Equal(t, model, parsed.Model)
-			require.Equal(t, providerimages.OpenAIImagesCapabilityNative, parsed.RequiredCapability)
 		})
 	}
 }
@@ -1614,65 +1598,18 @@ func TestOpenAIGatewayServiceParseOpenAIImagesRequest_JSONEditURLs(t *testing.T)
 	c, _ := gin.CreateTestContext(rec)
 	c.Request = req
 
-	parsed, err := media.ParseImageRequest(c.Request.URL.Path, c.GetHeader("Content-Type"), body, true)
+	parsed, err := upstreamcore.ParseImageRequest(c.Request.URL.Path, c.GetHeader("Content-Type"), body)
 	require.NoError(t, err)
 	require.NotNil(t, parsed)
-	require.Equal(t, []string{"https://example.com/source.png"}, parsed.InputImageURLs)
-	require.Equal(t, "https://example.com/mask.png", parsed.MaskImageURL)
-	require.Equal(t, "high", parsed.InputFidelity)
-	require.NotNil(t, parsed.OutputCompression)
-	require.Equal(t, 90, *parsed.OutputCompression)
-	require.NotNil(t, parsed.PartialImages)
-	require.Equal(t, 2, *parsed.PartialImages)
-	require.True(t, parsed.HasMask)
-	require.Equal(t, providerimages.OpenAIImagesCapabilityNative, parsed.RequiredCapability)
-}
-
-// TestProviderSupportsOpenAIImageCapability_OAuthSupportsNative queries an
-// ordinary OpenAI OAuth provider view. The tested view accepts both basic and
-// native Images requirements for that credential identity.
-func TestProviderSupportsOpenAIImageCapability_OAuthSupportsNative(t *testing.T) {
-	provider := &gatewayprovider.ExecutionProvider{
-		Record: providerimages.Record{
-			LoadLocation: time.LoadLocation, Platform: capability.PlatformOpenAI,
-			Type: capability.ProviderTypeOAuth,
-		},
-	}
-
-	require.True(t, provider.View().SupportsOpenAIImageCapability(providerimages.OpenAIImagesCapabilityBasic))
-	require.True(t, provider.View().SupportsOpenAIImageCapability(providerimages.OpenAIImagesCapabilityNative))
-}
-
-// TestProviderSupportsOpenAIImageCapability_SetupTokenSupportsNative queries
-// an OpenAI setup-token provider view. Both image requirements qualify, while
-// the same tested identity does not qualify for Embeddings.
-func TestProviderSupportsOpenAIImageCapability_SetupTokenSupportsNative(t *testing.T) {
-	provider := &gatewayprovider.ExecutionProvider{
-		Record: providerimages.Record{
-			LoadLocation: time.LoadLocation, Platform: capability.PlatformOpenAI,
-			Type: capability.ProviderTypeSetupToken,
-		},
-	}
-
-	require.True(t, provider.View().SupportsOpenAIImageCapability(providerimages.OpenAIImagesCapabilityBasic))
-	require.True(t, provider.View().SupportsOpenAIImageCapability(providerimages.OpenAIImagesCapabilityNative))
-	require.False(t, provideradapter.SupportsOpenAIEndpoint(gatewayprovider.ExecutionProtocolRecord(provider), providerimages.OpenAIEndpointCapabilityEmbeddings))
-}
-
-// TestProviderSupportsOpenAIImageCapability_EmptyRequirementDoesNotRejectGrok
-// compares absent image requirement with an explicit basic requirement on
-// Grok OAuth. The empty requirement passes, while the explicit tested OpenAI
-// capability rejects that identity.
-func TestProviderSupportsOpenAIImageCapability_EmptyRequirementDoesNotRejectGrok(t *testing.T) {
-	provider := &gatewayprovider.ExecutionProvider{
-		Record: providerimages.Record{
-			LoadLocation: time.LoadLocation, Platform: capability.PlatformGrok,
-			Type: capability.ProviderTypeOAuth,
-		},
-	}
-
-	require.True(t, provider.View().SupportsOpenAIImageCapability(""))
-	require.False(t, provider.View().SupportsOpenAIImageCapability(providerimages.OpenAIImagesCapabilityBasic))
+	require.Len(t, parsed.ImageReferences(), 1)
+	require.Equal(t, "https://example.com/source.png", parsed.ImageReferences()[0].Data)
+	require.Equal(t, "https://example.com/mask.png", parsed.Image.Mask.Data)
+	require.Equal(t, "high", parsed.Image.InputFidelity)
+	require.NotNil(t, parsed.Image.OutputCompression)
+	require.Equal(t, 90, *parsed.Image.OutputCompression)
+	require.NotNil(t, parsed.Image.PartialImages)
+	require.Equal(t, 2, *parsed.Image.PartialImages)
+	require.True(t, parsed.ImageIntent().Mask)
 }
 
 // TestBuildOpenAIImagesURL_HandlesVersionedBaseURL combines generation or
@@ -1765,7 +1702,7 @@ func TestOpenAIGatewayServiceForwardImages_OAuthAppliesProviderMappingAndReturns
 	c.Set("api_key", &apikey.APIKey{ID: 42})
 
 	svc := newImagesFixture(imagesFixtureInputs{})
-	parsed, err := media.ParseImageRequest(c.Request.URL.Path, c.GetHeader("Content-Type"), body, true)
+	parsed, err := upstreamcore.ParseImageRequest(c.Request.URL.Path, c.GetHeader("Content-Type"), body)
 	require.NoError(t, err)
 
 	upstream := &auxiliaryHTTPRecorder{
@@ -1797,7 +1734,7 @@ func TestOpenAIGatewayServiceForwardImages_OAuthAppliesProviderMappingAndReturns
 		},
 	}
 
-	result, err := svc.ForwardImages(context.Background(), c, provider, body, parsed, "")
+	result, err := svc.ForwardImages(imagePlan(context.Background(), parsed), c, provider, body, parsed)
 	require.NoError(t, err)
 	require.NotNil(t, result)
 	require.Equal(t, "gpt-image-1", result.Model)
@@ -1883,7 +1820,7 @@ func TestOpenAIGatewayServiceForwardImages_OAuthUpstreamHTTPErrorSurfacesRealErr
 	c.Set("api_key", &apikey.APIKey{ID: 42})
 
 	svc := newImagesFixture(imagesFixtureInputs{})
-	parsed, err := media.ParseImageRequest(c.Request.URL.Path, c.GetHeader("Content-Type"), body, true)
+	parsed, err := upstreamcore.ParseImageRequest(c.Request.URL.Path, c.GetHeader("Content-Type"), body)
 	require.NoError(t, err)
 
 	svc.Requests.Transport = &auxiliaryHTTPRecorder{
@@ -1911,7 +1848,7 @@ func TestOpenAIGatewayServiceForwardImages_OAuthUpstreamHTTPErrorSurfacesRealErr
 		},
 	}
 
-	result, err := svc.ForwardImages(context.Background(), c, provider, body, parsed, "")
+	result, err := svc.ForwardImages(imagePlan(context.Background(), parsed), c, provider, body, parsed)
 	require.Nil(t, result)
 
 	var upstreamErr *upstreamopenai.OpenAIImagesUpstreamError
@@ -1942,7 +1879,7 @@ func TestOpenAIGatewayServiceForwardImages_OAuthNonStreamModerationBlockedReturn
 	c.Set("api_key", &apikey.APIKey{ID: 42})
 
 	svc := newImagesFixture(imagesFixtureInputs{})
-	parsed, err := media.ParseImageRequest(c.Request.URL.Path, c.GetHeader("Content-Type"), body, true)
+	parsed, err := upstreamcore.ParseImageRequest(c.Request.URL.Path, c.GetHeader("Content-Type"), body)
 	require.NoError(t, err)
 
 	svc.Requests.Transport = &auxiliaryHTTPRecorder{
@@ -1972,7 +1909,7 @@ func TestOpenAIGatewayServiceForwardImages_OAuthNonStreamModerationBlockedReturn
 		},
 	}
 
-	result, err := svc.ForwardImages(context.Background(), c, provider, body, parsed, "")
+	result, err := svc.ForwardImages(imagePlan(context.Background(), parsed), c, provider, body, parsed)
 	require.Nil(t, result)
 	var upstreamErr *upstreamopenai.OpenAIImagesUpstreamError
 	require.ErrorAs(t, err, &upstreamErr)
@@ -2011,7 +1948,7 @@ func TestOpenAIGatewayServiceForwardImages_OAuthNonStreamServerErrorReturnsFailo
 			)),
 		},
 	}})
-	parsed, err := media.ParseImageRequest(c.Request.URL.Path, c.GetHeader("Content-Type"), body, true)
+	parsed, err := upstreamcore.ParseImageRequest(c.Request.URL.Path, c.GetHeader("Content-Type"), body)
 	require.NoError(t, err)
 	provider := &gatewayprovider.ExecutionProvider{
 		Record: providerimages.Record{
@@ -2025,7 +1962,7 @@ func TestOpenAIGatewayServiceForwardImages_OAuthNonStreamServerErrorReturnsFailo
 		},
 	}
 
-	result, err := svc.ForwardImages(context.Background(), c, provider, body, parsed, "")
+	result, err := svc.ForwardImages(imagePlan(context.Background(), parsed), c, provider, body, parsed)
 
 	require.Nil(t, result)
 	var failoverErr *forwardcore.UpstreamFailoverError
@@ -2061,12 +1998,12 @@ func TestOpenAIGatewayServiceForwardImages_OAuth429CarriesSameProviderRetryWindo
 		Header:     http.Header{"Retry-After": []string{"1"}, "X-Request-Id": []string{"req_img_oauth_429"}},
 		Body:       io.NopCloser(strings.NewReader(`{"error":{"type":"rate_limit_error","code":"rate_limit_exceeded","message":"rate limited"}}`)),
 	}}})
-	parsed, err := media.ParseImageRequest(c.Request.URL.Path, c.GetHeader("Content-Type"), body, true)
+	parsed, err := upstreamcore.ParseImageRequest(c.Request.URL.Path, c.GetHeader("Content-Type"), body)
 	require.NoError(t, err)
 	provider := &gatewayprovider.ExecutionProvider{Record: providerimages.Record{LoadLocation: time.LoadLocation, ID: 22, Platform: capability.PlatformOpenAI, Type: capability.ProviderTypeOAuth, Credentials: map[string]any{"access_token": "token-123"}}}
 	startedAt := time.Now()
 
-	result, err := svc.ForwardImages(context.Background(), c, provider, body, parsed, "")
+	result, err := svc.ForwardImages(imagePlan(context.Background(), parsed), c, provider, body, parsed)
 
 	require.Nil(t, result)
 	var failoverErr *forwardcore.UpstreamFailoverError
@@ -2120,7 +2057,7 @@ func TestOpenAIGatewayServiceForwardImages_APIKeyGenerationUsesConfiguredV1BaseU
 			Body: io.NopCloser(strings.NewReader(`{"created":1710000007,"data":[{"b64_json":"aGVsbG8=","revised_prompt":"draw a cat"}]}`)),
 		},
 	}})
-	parsed, err := media.ParseImageRequest(c.Request.URL.Path, c.GetHeader("Content-Type"), body, true)
+	parsed, err := upstreamcore.ParseImageRequest(c.Request.URL.Path, c.GetHeader("Content-Type"), body)
 	require.NoError(t, err)
 
 	provider := &gatewayprovider.ExecutionProvider{
@@ -2136,7 +2073,7 @@ func TestOpenAIGatewayServiceForwardImages_APIKeyGenerationUsesConfiguredV1BaseU
 		},
 	}
 
-	result, err := svc.ForwardImages(context.Background(), c, provider, body, parsed, "")
+	result, err := svc.ForwardImages(imagePlan(context.Background(), parsed), c, provider, body, parsed)
 	require.NoError(t, err)
 	require.NotNil(t, result)
 	require.Equal(t, 1, result.ImageCount)
@@ -2175,7 +2112,7 @@ func TestOpenAIGatewayServiceForwardImages_APIKeyAccessStateUsesTypedFailover(t 
 		Body: io.NopCloser(bytes.NewReader(upstreamBody)),
 	}}
 	svc := newImagesFixture(imagesFixtureInputs{transport: upstream})
-	parsed, err := media.ParseImageRequest(c.Request.URL.Path, c.GetHeader("Content-Type"), body, true)
+	parsed, err := upstreamcore.ParseImageRequest(c.Request.URL.Path, c.GetHeader("Content-Type"), body)
 	require.NoError(t, err)
 	provider := &gatewayprovider.ExecutionProvider{
 		Record: providerimages.Record{
@@ -2188,7 +2125,7 @@ func TestOpenAIGatewayServiceForwardImages_APIKeyAccessStateUsesTypedFailover(t 
 		},
 	}
 
-	result, err := svc.ForwardImages(context.Background(), c, provider, body, parsed, "")
+	result, err := svc.ForwardImages(imagePlan(context.Background(), parsed), c, provider, body, parsed)
 
 	require.Nil(t, result)
 	var failoverErr *forwardcore.UpstreamFailoverError
@@ -2227,7 +2164,7 @@ func TestOpenAIGatewayServiceForwardImages_APIKeyStreamConvertsJSON(t *testing.T
 			Body: io.NopCloser(strings.NewReader(`{"created":1710000008,"usage":{"input_tokens":12,"output_tokens":21,"output_tokens_details":{"image_tokens":9}},"data":[{"b64_json":"aGVsbG8=","revised_prompt":"draw a cat"}]}`)),
 		},
 	}})
-	parsed, err := media.ParseImageRequest(c.Request.URL.Path, c.GetHeader("Content-Type"), body, true)
+	parsed, err := upstreamcore.ParseImageRequest(c.Request.URL.Path, c.GetHeader("Content-Type"), body)
 	require.NoError(t, err)
 
 	provider := &gatewayprovider.ExecutionProvider{
@@ -2243,7 +2180,7 @@ func TestOpenAIGatewayServiceForwardImages_APIKeyStreamConvertsJSON(t *testing.T
 		},
 	}
 
-	result, err := svc.ForwardImages(context.Background(), c, provider, body, parsed, "")
+	result, err := svc.ForwardImages(imagePlan(context.Background(), parsed), c, provider, body, parsed)
 	require.NoError(t, err)
 	require.NotNil(t, result)
 	require.Equal(t, 1, result.ImageCount)
@@ -2279,7 +2216,7 @@ func TestOpenAIGatewayServiceForwardImages_APIKeyStreamRawJSONEventStreamFallbac
 			Body: io.NopCloser(strings.NewReader(`{"created":1710000009,"usage":{"input_tokens":10,"output_tokens":18,"output_tokens_details":{"image_tokens":8}},"data":[{"b64_json":"ZmluYWw="}]}`)),
 		},
 	}})
-	parsed, err := media.ParseImageRequest(c.Request.URL.Path, c.GetHeader("Content-Type"), body, true)
+	parsed, err := upstreamcore.ParseImageRequest(c.Request.URL.Path, c.GetHeader("Content-Type"), body)
 	require.NoError(t, err)
 
 	provider := &gatewayprovider.ExecutionProvider{
@@ -2295,7 +2232,7 @@ func TestOpenAIGatewayServiceForwardImages_APIKeyStreamRawJSONEventStreamFallbac
 		},
 	}
 
-	result, err := svc.ForwardImages(context.Background(), c, provider, body, parsed, "")
+	result, err := svc.ForwardImages(imagePlan(context.Background(), parsed), c, provider, body, parsed)
 	require.NoError(t, err)
 	require.NotNil(t, result)
 	require.True(t, result.Stream)
@@ -2335,7 +2272,7 @@ func TestOpenAIGatewayServiceForwardImages_APIKeyStreamMultilineSSEDataBillsImag
 			)),
 		},
 	}})
-	parsed, err := media.ParseImageRequest(c.Request.URL.Path, c.GetHeader("Content-Type"), body, true)
+	parsed, err := upstreamcore.ParseImageRequest(c.Request.URL.Path, c.GetHeader("Content-Type"), body)
 	require.NoError(t, err)
 
 	provider := &gatewayprovider.ExecutionProvider{
@@ -2350,7 +2287,7 @@ func TestOpenAIGatewayServiceForwardImages_APIKeyStreamMultilineSSEDataBillsImag
 		},
 	}
 
-	result, err := svc.ForwardImages(context.Background(), c, provider, body, parsed, "")
+	result, err := svc.ForwardImages(imagePlan(context.Background(), parsed), c, provider, body, parsed)
 	require.NoError(t, err)
 	require.NotNil(t, result)
 	require.True(t, result.Stream)
@@ -2393,7 +2330,7 @@ func TestOpenAIGatewayServiceForwardImages_APIKeyEditUsesConfiguredV1BaseURL(t *
 			Body: io.NopCloser(strings.NewReader(`{"created":1710000008,"data":[{"b64_json":"ZWRpdGVk","revised_prompt":"replace background"}]}`)),
 		},
 	}})
-	parsed, err := media.ParseImageRequest(c.Request.URL.Path, c.GetHeader("Content-Type"), body.Bytes(), true)
+	parsed, err := upstreamcore.ParseImageRequest(c.Request.URL.Path, c.GetHeader("Content-Type"), body.Bytes())
 	require.NoError(t, err)
 
 	provider := &gatewayprovider.ExecutionProvider{
@@ -2409,7 +2346,7 @@ func TestOpenAIGatewayServiceForwardImages_APIKeyEditUsesConfiguredV1BaseURL(t *
 		},
 	}
 
-	result, err := svc.ForwardImages(context.Background(), c, provider, body.Bytes(), parsed, "")
+	result, err := svc.ForwardImages(imagePlan(context.Background(), parsed), c, provider, body.Bytes(), parsed)
 	require.NoError(t, err)
 	require.NotNil(t, result)
 	require.Equal(t, 1, result.ImageCount)
@@ -2440,7 +2377,7 @@ func TestOpenAIGatewayServiceForwardImages_OAuthStreamingTransformsEvents(t *tes
 	c.Request = req
 
 	svc := newImagesFixture(imagesFixtureInputs{})
-	parsed, err := media.ParseImageRequest(c.Request.URL.Path, c.GetHeader("Content-Type"), body, true)
+	parsed, err := upstreamcore.ParseImageRequest(c.Request.URL.Path, c.GetHeader("Content-Type"), body)
 	require.NoError(t, err)
 
 	upstream := &auxiliaryHTTPRecorder{
@@ -2472,7 +2409,7 @@ func TestOpenAIGatewayServiceForwardImages_OAuthStreamingTransformsEvents(t *tes
 		},
 	}
 
-	result, err := svc.ForwardImages(context.Background(), c, provider, body, parsed, "")
+	result, err := svc.ForwardImages(imagePlan(context.Background(), parsed), c, provider, body, parsed)
 	require.NoError(t, err)
 	require.NotNil(t, result)
 	require.True(t, result.Stream)
@@ -2520,7 +2457,7 @@ func TestOpenAIGatewayServiceForwardImages_OAuthStreamingModerationBlockedEmitsE
 	c.Request = req
 
 	svc := newImagesFixture(imagesFixtureInputs{})
-	parsed, err := media.ParseImageRequest(c.Request.URL.Path, c.GetHeader("Content-Type"), body, true)
+	parsed, err := upstreamcore.ParseImageRequest(c.Request.URL.Path, c.GetHeader("Content-Type"), body)
 	require.NoError(t, err)
 
 	svc.Requests.Transport = &auxiliaryHTTPRecorder{
@@ -2548,7 +2485,7 @@ func TestOpenAIGatewayServiceForwardImages_OAuthStreamingModerationBlockedEmitsE
 		},
 	}
 
-	result, err := svc.ForwardImages(context.Background(), c, provider, body, parsed, "")
+	result, err := svc.ForwardImages(imagePlan(context.Background(), parsed), c, provider, body, parsed)
 	require.Nil(t, result)
 	var upstreamErr *upstreamopenai.OpenAIImagesUpstreamError
 	require.ErrorAs(t, err, &upstreamErr)
@@ -2589,7 +2526,7 @@ func TestOpenAIGatewayServiceForwardImages_OAuthStreamingServerErrorBeforeFlushR
 			)),
 		},
 	}})
-	parsed, err := media.ParseImageRequest(c.Request.URL.Path, c.GetHeader("Content-Type"), body, true)
+	parsed, err := upstreamcore.ParseImageRequest(c.Request.URL.Path, c.GetHeader("Content-Type"), body)
 	require.NoError(t, err)
 	provider := &gatewayprovider.ExecutionProvider{
 		Record: providerimages.Record{
@@ -2603,7 +2540,7 @@ func TestOpenAIGatewayServiceForwardImages_OAuthStreamingServerErrorBeforeFlushR
 		},
 	}
 
-	result, err := svc.ForwardImages(context.Background(), c, provider, body, parsed, "")
+	result, err := svc.ForwardImages(imagePlan(context.Background(), parsed), c, provider, body, parsed)
 
 	require.Nil(t, result)
 	var failoverErr *forwardcore.UpstreamFailoverError
@@ -2640,7 +2577,7 @@ func TestOpenAIGatewayServiceForwardImages_OAuthStreamingServerErrorAfterFlushDo
 			)),
 		},
 	}})
-	parsed, err := media.ParseImageRequest(c.Request.URL.Path, c.GetHeader("Content-Type"), body, true)
+	parsed, err := upstreamcore.ParseImageRequest(c.Request.URL.Path, c.GetHeader("Content-Type"), body)
 	require.NoError(t, err)
 	provider := &gatewayprovider.ExecutionProvider{
 		Record: providerimages.Record{
@@ -2654,7 +2591,7 @@ func TestOpenAIGatewayServiceForwardImages_OAuthStreamingServerErrorAfterFlushDo
 		},
 	}
 
-	result, err := svc.ForwardImages(context.Background(), c, provider, body, parsed, "")
+	result, err := svc.ForwardImages(imagePlan(context.Background(), parsed), c, provider, body, parsed)
 
 	require.Nil(t, result)
 	var failoverErr *forwardcore.UpstreamFailoverError
@@ -2703,7 +2640,7 @@ func TestOpenAIGatewayServiceForwardImages_APIKeyStreamingDrainsAfterClientDisco
 			)),
 		},
 	}})
-	parsed, err := media.ParseImageRequest(c.Request.URL.Path, c.GetHeader("Content-Type"), body, true)
+	parsed, err := upstreamcore.ParseImageRequest(c.Request.URL.Path, c.GetHeader("Content-Type"), body)
 	require.NoError(t, err)
 
 	provider := &gatewayprovider.ExecutionProvider{
@@ -2718,7 +2655,7 @@ func TestOpenAIGatewayServiceForwardImages_APIKeyStreamingDrainsAfterClientDisco
 		},
 	}
 
-	result, err := svc.ForwardImages(context.Background(), c, provider, body, parsed, "")
+	result, err := svc.ForwardImages(imagePlan(context.Background(), parsed), c, provider, body, parsed)
 	require.NoError(t, err)
 	require.NotNil(t, result)
 	require.Equal(t, 1, result.ImageCount)
@@ -2768,7 +2705,7 @@ func TestOpenAIGatewayServiceForwardImages_OAuthEditsMultipartUsesResponsesAPI(t
 	c.Set("api_key", &apikey.APIKey{ID: 100})
 
 	svc := newImagesFixture(imagesFixtureInputs{})
-	parsed, err := media.ParseImageRequest(c.Request.URL.Path, c.GetHeader("Content-Type"), body.Bytes(), true)
+	parsed, err := upstreamcore.ParseImageRequest(c.Request.URL.Path, c.GetHeader("Content-Type"), body.Bytes())
 	require.NoError(t, err)
 
 	upstream := &auxiliaryHTTPRecorder{
@@ -2798,7 +2735,7 @@ func TestOpenAIGatewayServiceForwardImages_OAuthEditsMultipartUsesResponsesAPI(t
 		},
 	}
 
-	result, err := svc.ForwardImages(context.Background(), c, provider, body.Bytes(), parsed, "")
+	result, err := svc.ForwardImages(imagePlan(context.Background(), parsed), c, provider, body.Bytes(), parsed)
 	require.NoError(t, err)
 	require.NotNil(t, result)
 	require.Equal(t, 1, result.ImageCount)
@@ -2834,7 +2771,7 @@ func TestOpenAIGatewayServiceForwardImages_OAuthEditsStreamingTransformsEvents(t
 	c.Request = req
 
 	svc := newImagesFixture(imagesFixtureInputs{})
-	parsed, err := media.ParseImageRequest(c.Request.URL.Path, c.GetHeader("Content-Type"), body, true)
+	parsed, err := upstreamcore.ParseImageRequest(c.Request.URL.Path, c.GetHeader("Content-Type"), body)
 	require.NoError(t, err)
 
 	upstream := &auxiliaryHTTPRecorder{
@@ -2865,7 +2802,7 @@ func TestOpenAIGatewayServiceForwardImages_OAuthEditsStreamingTransformsEvents(t
 		},
 	}
 
-	result, err := svc.ForwardImages(context.Background(), c, provider, body, parsed, "")
+	result, err := svc.ForwardImages(imagePlan(context.Background(), parsed), c, provider, body, parsed)
 	require.NoError(t, err)
 	require.NotNil(t, result)
 	require.Equal(t, 1, result.ImageCount)
@@ -2914,7 +2851,7 @@ func TestOpenAIGatewayServiceForwardImages_OAuthStreamingHandlesOutputItemDoneFa
 	c.Request = req
 
 	svc := newImagesFixture(imagesFixtureInputs{})
-	parsed, err := media.ParseImageRequest(c.Request.URL.Path, c.GetHeader("Content-Type"), body, true)
+	parsed, err := upstreamcore.ParseImageRequest(c.Request.URL.Path, c.GetHeader("Content-Type"), body)
 	require.NoError(t, err)
 
 	upstream := &auxiliaryHTTPRecorder{
@@ -2945,7 +2882,7 @@ func TestOpenAIGatewayServiceForwardImages_OAuthStreamingHandlesOutputItemDoneFa
 		},
 	}
 
-	result, err := svc.ForwardImages(context.Background(), c, provider, body, parsed, "")
+	result, err := svc.ForwardImages(imagePlan(context.Background(), parsed), c, provider, body, parsed)
 	require.NoError(t, err)
 	require.NotNil(t, result)
 	require.True(t, result.Stream)
@@ -2976,7 +2913,7 @@ func TestOpenAIGatewayServiceForwardImages_OAuthStreamingHandlesMultilineSSE(t *
 	c.Request = req
 
 	svc := newImagesFixture(imagesFixtureInputs{})
-	parsed, err := media.ParseImageRequest(c.Request.URL.Path, c.GetHeader("Content-Type"), body, true)
+	parsed, err := upstreamcore.ParseImageRequest(c.Request.URL.Path, c.GetHeader("Content-Type"), body)
 	require.NoError(t, err)
 
 	svc.Requests.Transport = &auxiliaryHTTPRecorder{
@@ -3006,7 +2943,7 @@ func TestOpenAIGatewayServiceForwardImages_OAuthStreamingHandlesMultilineSSE(t *
 		},
 	}
 
-	result, err := svc.ForwardImages(context.Background(), c, provider, body, parsed, "")
+	result, err := svc.ForwardImages(imagePlan(context.Background(), parsed), c, provider, body, parsed)
 	require.NoError(t, err)
 	require.NotNil(t, result)
 	require.True(t, result.Stream)
@@ -3037,7 +2974,7 @@ func TestOpenAIGatewayServiceForwardImages_OAuthStreamingDrainsAfterClientDiscon
 	c.Writer = &failingOpenAIImageWriter{ResponseWriter: c.Writer, failAfter: 1}
 
 	svc := newImagesFixture(imagesFixtureInputs{ImageStreamDataIntervalTimeout: 1, ImageStreamKeepaliveInterval: 0})
-	parsed, err := media.ParseImageRequest(c.Request.URL.Path, c.GetHeader("Content-Type"), body, true)
+	parsed, err := upstreamcore.ParseImageRequest(c.Request.URL.Path, c.GetHeader("Content-Type"), body)
 	require.NoError(t, err)
 
 	upstream := &auxiliaryHTTPRecorder{
@@ -3068,7 +3005,7 @@ func TestOpenAIGatewayServiceForwardImages_OAuthStreamingDrainsAfterClientDiscon
 		},
 	}
 
-	result, err := svc.ForwardImages(context.Background(), c, provider, body, parsed, "")
+	result, err := svc.ForwardImages(imagePlan(context.Background(), parsed), c, provider, body, parsed)
 	require.NoError(t, err)
 	require.NotNil(t, result)
 	require.True(t, result.Stream)
@@ -3143,7 +3080,7 @@ func TestForwardOpenAIImagesAPIKey_NonStreamDetachesUpstreamContext(t *testing.T
 	recorder := &auxiliaryHTTPRecorder{resp: openAIImagesJSONResponse()}
 	svc := newOpenAIImagesTestService(recorder)
 
-	parsed, err := media.ParseImageRequest(c.Request.URL.Path, c.GetHeader("Content-Type"), body, true)
+	parsed, err := upstreamcore.ParseImageRequest(c.Request.URL.Path, c.GetHeader("Content-Type"), body)
 	require.NoError(t, err)
 	require.False(t, parsed.Stream, "本用例覆盖非流式生图")
 
@@ -3152,7 +3089,7 @@ func TestForwardOpenAIImagesAPIKey_NonStreamDetachesUpstreamContext(t *testing.T
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	result, err := svc.ForwardImages(ctx, c, newOpenAIImagesAPIKeyProvider(), body, parsed, "")
+	result, err := svc.ForwardImages(imagePlan(ctx, parsed), c, newOpenAIImagesAPIKeyProvider(), body, parsed)
 
 	require.NoError(t, err, "客户端断开不应把已在出图的上游调用打断成 context canceled")
 	require.NotNil(t, result)
@@ -3185,7 +3122,7 @@ func TestForwardOpenAIImagesAPIKey_StreamKeepsDetachedUpstreamContext(t *testing
 	}}
 	svc := newOpenAIImagesTestService(recorder)
 
-	parsed, err := media.ParseImageRequest(c.Request.URL.Path, c.GetHeader("Content-Type"), body, true)
+	parsed, err := upstreamcore.ParseImageRequest(c.Request.URL.Path, c.GetHeader("Content-Type"), body)
 	require.NoError(t, err)
 	require.True(t, parsed.Stream)
 
@@ -3197,7 +3134,7 @@ func TestForwardOpenAIImagesAPIKey_StreamKeepsDetachedUpstreamContext(t *testing
 	// Inspect only the captured transport context here. The returned stream
 	// verdict is discarded because this assertion does not exercise complete
 	// image result retention.
-	_, _ = svc.ForwardImages(ctx, c, newOpenAIImagesAPIKeyProvider(), body, parsed, "")
+	_, _ = svc.ForwardImages(imagePlan(ctx, parsed), c, newOpenAIImagesAPIKeyProvider(), body, parsed)
 
 	require.NotNil(t, recorder.lastReq)
 	require.NoError(t, recorder.lastReq.Context().Err(),
@@ -3258,14 +3195,14 @@ func TestImageBackfillFinishesObservedAttempts(t *testing.T) {
 	c.Request.Header.Set("Content-Type", "application/json")
 	c.Set("api_key", &apikey.APIKey{ID: 42})
 	svc := newImagesFixture(imagesFixtureInputs{})
-	parsed, err := media.ParseImageRequest(c.Request.URL.Path, c.GetHeader("Content-Type"), body, true)
+	parsed, err := upstreamcore.ParseImageRequest(c.Request.URL.Path, c.GetHeader("Content-Type"), body)
 	require.NoError(t, err)
 	svc.Requests.Transport = &diagnosticHTTPTransport{pool: httpclient.NewUpstreamPool(), responses: []*http.Response{
 		{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}, "X-Request-Id": {"generation-id"}}, Body: io.NopCloser(strings.NewReader(`{"data":[{"url":"https://cdn.example.com/cat.png"}],"usage":{"input_tokens":10,"output_tokens":20}}`))},
 		b64BackfillImageResponse(http.StatusOK, "image/png", b64BackfillPNGBytes),
 	}}
 	target := b64BackfillProvider(true)
-	result, err := svc.ForwardImages(ctx, c, target, body, parsed, "")
+	result, err := svc.ForwardImages(imagePlan(ctx, parsed), c, target, body, parsed)
 	require.NoError(t, err)
 	require.NotNil(t, result)
 	gatewayprovider.CaptureOpenAI(ctx, &gatewayprovider.OpenAICapture{Result: result, Provider: target.View()})
@@ -3287,13 +3224,13 @@ func TestBodyFailureFinishesMediaAttempt(t *testing.T) {
 	body := []byte(`{"model":"gpt-image-2","prompt":"test"}`)
 	c, _ := newOpenAIImagesTestContext(t, body)
 	c.Request = c.Request.WithContext(ctx)
-	parsed, err := media.ParseImageRequest(c.Request.URL.Path, c.GetHeader("Content-Type"), body, true)
+	parsed, err := upstreamcore.ParseImageRequest(c.Request.URL.Path, c.GetHeader("Content-Type"), body)
 	require.NoError(t, err)
 	transport := &diagnosticHTTPTransport{pool: httpclient.NewUpstreamPool(), responses: []*http.Response{{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}, "X-Request-Id": {"known"}}, Body: &openAIImagesReadErrorBody{err: io.ErrUnexpectedEOF}}}}
 	svc := newOpenAIImagesTestService(transport)
 	target := newOpenAIImagesAPIKeyProvider()
 	target.Record.ID = 7
-	result, err := svc.ForwardImages(ctx, c, target, body, parsed, "")
+	result, err := svc.ForwardImages(imagePlan(ctx, parsed), c, target, body, parsed)
 	require.Error(t, err)
 	require.Nil(t, result)
 	require.Len(t, saved.Attempts, 1)
@@ -3320,10 +3257,10 @@ func TestImagesRejectUnknownCapabilityBeforeTransport(t *testing.T) {
 			recorder := httptest.NewRecorder()
 			c, _ := gin.CreateTestContext(recorder)
 			c.Request = httptest.NewRequest(http.MethodPost, "/v1/images/generations", bytes.NewReader(body))
-			parsed, err := media.ParseImageRequest(c.Request.URL.Path, "application/json", body, false)
+			parsed, err := upstreamcore.ParseImageRequest(c.Request.URL.Path, "application/json", body)
 			require.NoError(t, err)
 			provider := &gatewayprovider.ExecutionProvider{Record: providerimages.Record{Platform: "openai", Type: "apikey", Credentials: map[string]any{"api_key": "fixture"}}}
-			_, err = svc.ForwardImages(context.Background(), c, provider, body, parsed, tc.model)
+			_, err = svc.ForwardImages(imagePlan(context.Background(), parsed), c, provider, body, parsed)
 			require.ErrorContains(t, err, tc.reason)
 			require.Empty(t, transport.requests)
 			require.True(t, WriteOpenAIModelAttributeError(c, err, false))
@@ -3363,7 +3300,7 @@ func TestForwardImagesModeMatrix(t *testing.T) {
 						body = buffer.Bytes()
 						contentType = writer.FormDataContentType()
 					}
-					parsed, err := media.ParseImageRequest(endpoint, contentType, body, true)
+					parsed, err := upstreamcore.ParseImageRequest(endpoint, contentType, body)
 					require.NoError(t, err)
 					upstreamStream := mode == "streaming" || (mode == "both" && clientStream)
 					calls := 0
@@ -3375,10 +3312,10 @@ func TestForwardImagesModeMatrix(t *testing.T) {
 						require.NoError(t, err)
 						require.Equal(t, upstreamStream, request.Stream)
 						if mode == "non_streaming" {
-							require.Nil(t, request.PartialImages)
+							require.Nil(t, request.Image.PartialImages)
 						}
 						if mode == "streaming" && !clientStream {
-							require.Equal(t, 0, *request.PartialImages)
+							require.Equal(t, 0, *request.Image.PartialImages)
 						}
 						result := `{"created":123,"data":[{"b64_json":"aW1hZ2U="}],"usage":{"input_tokens":4,"output_tokens":6}}`
 						mediaType := "application/json"
@@ -3403,7 +3340,7 @@ func TestForwardImagesModeMatrix(t *testing.T) {
 					c, _ := gin.CreateTestContext(recorder)
 					c.Request = httptest.NewRequest(http.MethodPost, endpoint, bytes.NewReader(body))
 					c.Request.Header.Set("Content-Type", contentType)
-					result, err := svc.ForwardImages(t.Context(), c, provider, body, parsed, "")
+					result, err := svc.ForwardImages(imagePlan(t.Context(), parsed), c, provider, body, parsed)
 					require.NoError(t, err)
 					require.Equal(t, 1, calls)
 					require.Equal(t, 1, result.ImageCount)
@@ -3436,7 +3373,7 @@ func TestForwardImagesURLConversionKeepsWaitingAlive(t *testing.T) {
 			body := []byte(`{"model":"gpt-image-2","prompt":"draw","stream":true}`)
 			c.Request = httptest.NewRequest(http.MethodPost, "/v1/images/generations", bytes.NewReader(body))
 			c.Request.Header.Set("Content-Type", "application/json")
-			parsed, err := media.ParseImageRequest(c.Request.URL.Path, "application/json", body, true)
+			parsed, err := upstreamcore.ParseImageRequest(c.Request.URL.Path, "application/json", body)
 			require.NoError(t, err)
 			generations, downloads := 0, 0
 			transport := &auxiliaryHTTPRecorder{onRequest: func(req *http.Request) (*http.Response, error) {
@@ -3467,7 +3404,7 @@ func TestForwardImagesURLConversionKeepsWaitingAlive(t *testing.T) {
 				return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {mediaType}}, Body: io.NopCloser(strings.NewReader(response))}, nil
 			}}
 			svc := newImagesFixture(imagesFixtureInputs{transport: transport, ImageStreamKeepaliveInterval: 1})
-			result, err := svc.ForwardImages(t.Context(), c, newOpenAIImagesAPIKeyProvider(), body, parsed, "")
+			result, err := svc.ForwardImages(imagePlan(t.Context(), parsed), c, newOpenAIImagesAPIKeyProvider(), body, parsed)
 			require.NoError(t, err)
 			require.Equal(t, 1, generations)
 			require.Equal(t, 1, downloads)
@@ -3502,11 +3439,11 @@ func TestForwardImagesErrorWire(t *testing.T) {
 			c, _ := gin.CreateTestContext(rec)
 			c.Request = httptest.NewRequest(http.MethodPost, "/v1/images/generations", bytes.NewReader(body))
 			c.Request.Header.Set("Content-Type", "application/json")
-			parsed, err := media.ParseImageRequest(c.Request.URL.Path, "application/json", body, true)
+			parsed, err := upstreamcore.ParseImageRequest(c.Request.URL.Path, "application/json", body)
 			require.NoError(t, err)
 			transport := &auxiliaryHTTPRecorder{resp: &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {tc.contentType}}, Body: io.NopCloser(strings.NewReader(tc.payload))}}
 			svc := newImagesFixture(imagesFixtureInputs{transport: transport})
-			result, err := svc.ForwardImages(t.Context(), c, newOpenAIImagesAPIKeyProvider(), body, parsed, "")
+			result, err := svc.ForwardImages(imagePlan(t.Context(), parsed), c, newOpenAIImagesAPIKeyProvider(), body, parsed)
 			count := 0
 			if result != nil {
 				count = result.ImageCount
@@ -3558,7 +3495,7 @@ func TestForwardImagesErrorAfterWaitingHeartbeat(t *testing.T) {
 				c, _ := gin.CreateTestContext(recorder)
 				c.Request = httptest.NewRequest(http.MethodPost, "/v1/images/generations", bytes.NewReader(body))
 				c.Request.Header.Set("Content-Type", "application/json")
-				parsed, err := media.ParseImageRequest(c.Request.URL.Path, "application/json", body, true)
+				parsed, err := upstreamcore.ParseImageRequest(c.Request.URL.Path, "application/json", body)
 				require.NoError(t, err)
 				if !clientStream {
 					stop := StartOpenAIImagesJSONKeepalive(c, time.Second)
@@ -3579,7 +3516,7 @@ func TestForwardImagesErrorAfterWaitingHeartbeat(t *testing.T) {
 					return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {contentType}}, Body: io.NopCloser(strings.NewReader(payload))}, nil
 				}}
 				executor := newImagesFixture(imagesFixtureInputs{transport: transport, ImageStreamKeepaliveInterval: 1})
-				result, err := executor.ForwardImages(t.Context(), c, newOpenAIImagesAPIKeyProvider(), body, parsed, "")
+				result, err := executor.ForwardImages(imagePlan(t.Context(), parsed), c, newOpenAIImagesAPIKeyProvider(), body, parsed)
 				require.Error(t, err)
 				require.Nil(t, result)
 				require.Equal(t, 1, calls)
@@ -3605,14 +3542,18 @@ func TestOpenAIImagesOAuthDriverSelection(t *testing.T) {
 		for _, stream := range []bool{false, true} {
 			for _, endpoint := range []string{"/v1/images/generations", "/v1/images/edits"} {
 				t.Run(fmt.Sprintf("%s/%t/%s", configured, stream, endpoint), func(t *testing.T) {
-					body := []byte(fmt.Sprintf(`{"model":"gpt-image-2","prompt":"draw a cat","stream":%t,"images":[{"image_url":"https://example.com/source.png"}]}`, stream))
+					refs := ""
+					if endpoint == upstreamcore.OpenAIImagesEditsEndpoint {
+						refs = `,"images":[{"image_url":"https://example.com/source.png"}]`
+					}
+					body := []byte(fmt.Sprintf(`{"model":"gpt-image-2","prompt":"draw a cat","stream":%t%s}`, stream, refs))
 					req := httptest.NewRequest(http.MethodPost, endpoint, bytes.NewReader(body))
 					req.Header.Set("Content-Type", "application/json")
 					rec := httptest.NewRecorder()
 					c, _ := gin.CreateTestContext(rec)
 					c.Request = req
 					c.Set("api_key", &apikey.APIKey{ID: 42})
-					parsed, err := media.ParseImageRequest(endpoint, "application/json", body, true)
+					parsed, err := upstreamcore.ParseImageRequest(endpoint, "application/json", body)
 					require.NoError(t, err)
 					transport := &auxiliaryHTTPRecorder{resp: &http.Response{
 						StatusCode: 200,
@@ -3626,7 +3567,7 @@ func TestOpenAIImagesOAuthDriverSelection(t *testing.T) {
 						Credentials: map[string]any{"access_token": "test"},
 						Extra:       map[string]any{providerimages.CodexImageResponsesModelKey: configured},
 					}}
-					result, err := svc.ForwardImages(context.Background(), c, provider, body, parsed, "")
+					result, err := svc.ForwardImages(imagePlan(context.Background(), parsed), c, provider, body, parsed)
 					require.NoError(t, err)
 					expected := configured
 					if expected == "" {
@@ -3659,7 +3600,7 @@ func TestOpenAIImagesOAuthDriverRejection(t *testing.T) {
 						rec := httptest.NewRecorder()
 						c, _ := gin.CreateTestContext(rec)
 						c.Request = req
-						parsed, err := media.ParseImageRequest(req.URL.Path, "application/json", body, true)
+						parsed, err := upstreamcore.ParseImageRequest(req.URL.Path, "application/json", body)
 						require.NoError(t, err)
 						expectedStatus := http.StatusBadRequest
 						expectedMessage := "gpt-6-luna"
@@ -3696,7 +3637,7 @@ func TestOpenAIImagesOAuthDriverRejection(t *testing.T) {
 							ID: 1, Platform: capability.PlatformOpenAI, Type: capability.ProviderTypeOAuth,
 							Credentials: map[string]any{"access_token": "test"},
 						}}
-						_, err = svc.ForwardImages(context.Background(), c, provider, body, parsed, "")
+						_, err = svc.ForwardImages(imagePlan(context.Background(), parsed), c, provider, body, parsed)
 						var driverErr *upstreamopenai.OpenAIImagesUpstreamError
 						require.ErrorAs(t, err, &driverErr)
 						require.Equal(t, "image_main_model_unsupported", driverErr.Code)
@@ -3740,7 +3681,7 @@ func TestForwardImagesGIFBothCredentials(t *testing.T) {
 	for _, kind := range []string{capability.ProviderTypeAPIKey, capability.ProviderTypeOAuth} {
 		t.Run(kind, func(t *testing.T) {
 			body := []byte(`{"model":"gpt-image-2.6-flare","prompt":"A blinking star","output_format":"gif","frame_count":4,"response_format":"url"}`)
-			parsed, err := media.ParseImageRequest("/v1/images/generations", "application/json", body, true)
+			parsed, err := upstreamcore.ParseImageRequest("/v1/images/generations", "application/json", body)
 			require.NoError(t, err)
 			response := `{"data":[{"b64_json":"` + encoded + `"}],"usage":{"input_tokens":5,"output_tokens":100}}`
 			contentType := "application/json"
@@ -3754,7 +3695,7 @@ func TestForwardImagesGIFBothCredentials(t *testing.T) {
 			c, _ := gin.CreateTestContext(recorder)
 			c.Request = httptest.NewRequest(http.MethodPost, "/v1/images/generations", bytes.NewReader(body))
 			value := &gatewayprovider.ExecutionProvider{Record: providerimages.Record{ID: 12, Platform: capability.PlatformOpenAI, Type: kind, Credentials: map[string]any{"api_key": "test-key", "access_token": "test-oauth"}}}
-			result, err := service.ForwardImages(context.Background(), c, value, body, parsed, "")
+			result, err := service.ForwardImages(imagePlan(context.Background(), parsed), c, value, body, parsed)
 			require.NoError(t, err)
 			require.Equal(t, 1, result.ImageCount)
 			require.Equal(t, 2, result.ImageFrameCount)

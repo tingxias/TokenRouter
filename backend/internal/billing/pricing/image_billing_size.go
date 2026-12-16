@@ -15,8 +15,8 @@ import (
 // ResolveImageBillingSize counts recognized outputs by tier, then selects
 // output evidence before a recognized input hint and finally the 2K default.
 // Unrecognized output text can remain visible even when input or default
-// supplies the billing tier. Explicit named tiers retain 512, 1K, 2K, 4K, and
-// 8K labels, pixel dimension classification uses the longest pixel edge across
+// supplies the billing tier. Explicit tiers retain 512, 1K, 1.5K, 2K, 4K, and
+// 8K labels. Pixel dimension classification uses the longest pixel edge across
 // 1K, 2K, and 4K ranges while promoting ultra-high-resolution outputs above the
 // 4K area ceiling to 8K, and empty or auto input stays unresolved.
 
@@ -256,7 +256,7 @@ func FirstDisplayImageOutputSize(outputSizes []string) string {
 	return ""
 }
 
-// ImageTierRank returns the ordered 512, 1K, 2K, 4K, or 8K tier rank. Case and
+// ImageTierRank returns the ordered 512, 1K, 1.5K, 2K, 4K, or 8K tier rank. Case and
 // surrounding whitespace are ignored. Unknown values return zero, allowing
 // recognized output tiers to outrank unresolved size evidence.
 func ImageTierRank(tier string) int {
@@ -278,7 +278,7 @@ func ImageTierRank(tier string) int {
 	}
 }
 
-// NormalizeImageSizeBreakdown copies positive counts under exact 512, 1K, 2K,
+// NormalizeImageSizeBreakdown copies positive counts under exact 512, 1K, 1.5K, 2K,
 // 4K, and 8K keys. Unknown keys and nonpositive counts are omitted. Nil, empty,
 // or entirely omitted input returns nil; retained counts occupy a new map.
 func NormalizeImageSizeBreakdown(in map[string]int) map[string]int {
@@ -286,7 +286,7 @@ func NormalizeImageSizeBreakdown(in map[string]int) map[string]int {
 		return nil
 	}
 	out := make(map[string]int, len(in))
-	for _, tier := range []string{ImageBillingSize512, ImageBillingSize1K, ImageBillingSize2K, ImageBillingSize4K, ImageBillingSize8K} {
+	for _, tier := range []string{ImageBillingSize512, ImageBillingSize1K, ImageBillingSize1Point5K, ImageBillingSize2K, ImageBillingSize4K, ImageBillingSize8K} {
 		if count := in[tier]; count > 0 {
 			out[tier] = count
 		}

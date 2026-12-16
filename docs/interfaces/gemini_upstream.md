@@ -76,6 +76,8 @@ Gemini 正式支持三类提供商（其余通用导入类型无正式转发实�
 
 ## 模型、会话与生图计费
 
+- 原生 Gemini 与 Antigravity 按入口识别的[生图意图](protocol_capabilities.md#group_protocol_routes)复核目标型号，计数动作跳过生图资格判定。计费尺寸读取兼容 `imageSize` 和 `image_size`，不展开对话中的图片数据。
+
 - 模型链与目录：可请求模型由分组与实际可调度提供商能力决定（不含默认常量或无提供商支持的目标）。模型名依次经 Key 重定向、分组映射与提供商映射，Vertex 或 AI Studio 上游标识可与计费模型不同。
 - 通用目录与白名单：通用候选来自[统一模型目录](model_catalog_and_marketplace.md#model_catalog_resolution)；白名单为空允许任意型号（格式、认证与协议仍各自检查），默认测试型号用于探测。
 - Schema 清理：兼容层维护 thinking、工具 schema、图片、usage、终态与 thought signature。工具 schema 递归剥离不支持字段；INTEGER `exclusiveMinimum` 转为加 1 的 `minimum`（保留更严下界），无法等价转换的独占下界直接删除。
@@ -127,7 +129,7 @@ Gemini REST、OAuth、Vertex 与 Antigravity 的原生 Gemini 输出，以及 Me
 - 结果上报：单次执行分别返回已观测 usage（含明确零值）、语义输出、旧版 TTFT、内联图片张数与失败分类；`countTokens` 本地估算单独携带，不计入实际 usage 与资金记录；图片回退判断与结算条件由调用方处理。
 - 授权编排：`code_assist` 与 `ai_studio` 两类 OAuth 编排、project/tier 发现、同会话免重登令牌缓存、token 回填与刷新资格归 `provider`；协议交换、长任务轮询与 Resource Manager 查询归 `upstream/gemini/codeassist`。
 - 动态配置与排空：动态 OAuth 配置在调用时读取，缓存键与刷新 CAS 兼容；关停超时且有限重试未结束时不报告已排空。
-- 创作台复用：创作台图片调用使用原生实现（`protocol/gemini` 保留显式图片报文结构），任务状态机、清理与资金由 `creative` 用例负责。Gemini 不依赖 Vertex 包，原生执行通过传入 URL 与认证参数复用同一协议输出。
+- 创作台复用：创作台与 Images 转 Gemini 调用共用[图片 IR](../architecture/protocol_conversion.md#image_conversion)、GenerateContent 编码与原生请求认证，任务状态机、清理与资金由 `creative` 用例负责。Gemini 不依赖 Vertex 包，原生执行通过传入 URL 与认证参数复用同一协议输出。
 
 <a id="vertex_service_account_execution"></a>
 ## Vertex 服务账号执行

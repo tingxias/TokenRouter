@@ -175,7 +175,7 @@ func TestForwardGrokMediaContentUsesUpstreamCredentialAndStreamsRange(t *testing
 
 	result, err := svc.ForwardGrokMedia(
 		context.Background(), c, grokMediaContentTestProvider(),
-		grok.GrokMediaEndpointVideoContent, "task-1", nil, "",
+		grok.GrokMediaEndpointVideoContent, "task-1", nil, nil, "",
 	)
 
 	require.NoError(t, err)
@@ -215,7 +215,7 @@ func TestForwardGrokMediaContentStreamsFullResponseWithSafeDefaults(t *testing.T
 
 	_, err := svc.ForwardGrokMedia(
 		context.Background(), c, grokMediaContentTestProvider(),
-		grok.GrokMediaEndpointVideoContent, "task-1", nil, "",
+		grok.GrokMediaEndpointVideoContent, "task-1", nil, nil, "",
 	)
 
 	require.NoError(t, err)
@@ -253,7 +253,7 @@ func TestForwardGrokMediaContentPreservesRangeNotSatisfiable(t *testing.T) {
 
 	_, err := svc.ForwardGrokMedia(
 		context.Background(), c, grokMediaContentTestProvider(),
-		grok.GrokMediaEndpointVideoContent, "task-1", nil, "",
+		grok.GrokMediaEndpointVideoContent, "task-1", nil, nil, "",
 	)
 
 	require.NoError(t, err)
@@ -295,7 +295,7 @@ func TestForwardGrokMediaContentFetchesValidatedSignedURLWithoutCredentials(t *t
 
 	_, err := svc.ForwardGrokMedia(
 		context.Background(), c, provider,
-		grok.GrokMediaEndpointVideoContent, "task-1", nil, "",
+		grok.GrokMediaEndpointVideoContent, "task-1", nil, nil, "",
 	)
 
 	require.NoError(t, err)
@@ -338,7 +338,7 @@ func TestForwardGrokMediaContentFollowsAuthenticatedTokenRouterRelay(t *testing.
 
 			_, err := svc.ForwardGrokMedia(
 				context.Background(), c, grokMediaContentTestProvider(),
-				grok.GrokMediaEndpointVideoContent, "task-1", nil, "",
+				grok.GrokMediaEndpointVideoContent, "task-1", nil, nil, "",
 			)
 
 			require.NoError(t, err)
@@ -366,7 +366,7 @@ func TestForwardGrokMediaContentRejectsUntrustedSignedURL(t *testing.T) {
 
 	_, err := svc.ForwardGrokMedia(
 		context.Background(), c, grokMediaContentTestProvider(),
-		grok.GrokMediaEndpointVideoContent, "task-1", nil, "",
+		grok.GrokMediaEndpointVideoContent, "task-1", nil, nil, "",
 	)
 
 	require.ErrorContains(t, err, "unsupported video content URL")
@@ -423,7 +423,7 @@ func TestForwardGrokVideoStatusRewritesOnlyProtectedContentURL(t *testing.T) {
 
 	_, err := svc.ForwardGrokMedia(
 		context.Background(), c, grokMediaContentTestProvider(),
-		grok.GrokMediaEndpointVideoStatus, "task-1", nil, "",
+		grok.GrokMediaEndpointVideoStatus, "task-1", nil, nil, "",
 	)
 
 	require.NoError(t, err)
@@ -477,7 +477,12 @@ func mediaErrorResponseFixture(executor *GrokExecutor, ctx context.Context, resp
 	}
 	target.Record.Credentials["api_key"] = "fixture-token"
 	resp.Header.Set("x-request-id", requestID)
-	return local.ForwardGrokMedia(ctx, c, target, grok.GrokMediaEndpointImagesGenerations, "", []byte(`{"model":"`+model+`","prompt":"fixture"}`), "application/json")
+	body := []byte(`{"model":"` + model + `","prompt":"fixture"}`)
+	parsed, err := upstreamcore.ParseImageRequest(upstreamcore.OpenAIImagesGenerationsEndpoint, "application/json", body)
+	if err != nil {
+		return nil, err
+	}
+	return local.ForwardGrokMedia(imagePlan(ctx, parsed), c, target, grok.GrokMediaEndpointImagesGenerations, "", parsed, body, "application/json")
 }
 
 // TestApplyGrokImagineImageGeometryMapsOpenAISize supplies OpenAI-style image
@@ -512,7 +517,7 @@ func TestApplyGrokImagineImageGeometryKeepsClientGeometry(t *testing.T) {
 func TestSanitizeGrokMediaForwardBodyConvertsImageSize(t *testing.T) {
 	t.Parallel()
 
-	out, contentType, err := sanitizeGrokMediaForwardBody(
+	out, contentType, err := gatewayprovider.GrokMediaCodec().SanitizeGrokMediaForwardBody(
 		grok.GrokMediaEndpointImagesGenerations,
 		[]byte(`{"model":"grok-imagine-image","prompt":"hi","size":"1024x1024"}`),
 		"application/json",
@@ -588,7 +593,7 @@ func TestGrokMediaUsageCarriesTerminalState(t *testing.T) {
 	for _, state := range []string{"failed", "expired", "cancelled", "done", "completed", "pending"} {
 		body, err := json.Marshal(map[string]string{"status": state})
 		require.NoError(t, err)
-		meta := grokMediaUsageFromResponse(grok.GrokMediaEndpointVideoStatus, grok.GrokMediaRequestInfo{}, body)
+		meta := grokVideoUsageFromResponse(grok.GrokMediaEndpointVideoStatus, grok.GrokMediaRequestInfo{}, body)
 		require.Equal(t, media.GrokVideoRequestState(body), meta.VideoState)
 		require.NotEmpty(t, meta.VideoState)
 		require.Zero(t, meta.VideoCount)
@@ -700,7 +705,7 @@ func TestExtractGrokVideoBillingRejectsIncompleteStatus(t *testing.T) {
 func TestGrokMediaUsageFromResponseVideoCreateDoesNotBill(t *testing.T) {
 	t.Parallel()
 	info := grok.GrokMediaRequestInfo{Model: "grok-imagine-video", Resolution: "720p", DurationSeconds: 10}
-	meta := grokMediaUsageFromResponse(grok.GrokMediaEndpointVideosGenerations, info, []byte(`{"request_id":"v1"}`))
+	meta := grokVideoUsageFromResponse(grok.GrokMediaEndpointVideosGenerations, info, []byte(`{"request_id":"v1"}`))
 	require.Equal(t, "v1", meta.ResponseID)
 	require.Equal(t, 0, meta.VideoCount)
 	require.Equal(t, 10, meta.VideoDurationSeconds)
@@ -713,7 +718,7 @@ func TestGrokMediaUsageFromResponseVideoCreateDoesNotBill(t *testing.T) {
 func TestGrokMediaUsageFromResponseVideoStatusBillsOnDoneAndCompleted(t *testing.T) {
 	t.Parallel()
 	for _, state := range []string{"done", "completed"} {
-		meta := grokMediaUsageFromResponse(
+		meta := grokVideoUsageFromResponse(
 			grok.GrokMediaEndpointVideoStatus,
 			grok.GrokMediaRequestInfo{},
 			[]byte(`{"status":"`+state+`","model":"grok-imagine-video-1.5","video":{"url":"https://vidgen.x.ai/a.mp4","duration":9}}`),
@@ -724,20 +729,21 @@ func TestGrokMediaUsageFromResponseVideoStatusBillsOnDoneAndCompleted(t *testing
 	}
 
 	// Pending status must not generate billable units.
-	pendingOnly := grokMediaUsageFromResponse(
+	pendingOnly := grokVideoUsageFromResponse(
 		grok.GrokMediaEndpointVideoStatus,
 		grok.GrokMediaRequestInfo{},
 		[]byte(`{"status":"pending"}`),
 	)
 	require.Equal(t, 0, pendingOnly.VideoCount)
 
-	// Pending status remains nonbillable without output evidence.
-	pendingWithoutOutput := grokMediaUsageFromResponse(
+	// A pending state can expose an output URL before final delivery. It
+	// must still contribute zero units to any immediate video charge.
+	pendingWithOutput := grokVideoUsageFromResponse(
 		grok.GrokMediaEndpointVideoStatus,
 		grok.GrokMediaRequestInfo{},
 		[]byte(`{"status":"pending","video":{"url":"https://vidgen.x.ai/a.mp4","duration":9}}`),
 	)
-	require.Equal(t, 0, pendingWithoutOutput.VideoCount)
+	require.Equal(t, 0, pendingWithOutput.VideoCount)
 }
 
 // TestExtractGrokMediaModelSupportsJSONAndMultipart supplies model identity in
@@ -793,7 +799,9 @@ func TestForwardGrokMediaImagesGenerationNormalizesImagineAlias(t *testing.T) {
 	svc := newResponsesFixture(responsesFixtureInputs{transport: upstream})
 	svc.Grok.Attributes = grokMediaFixtureAttributes()
 
-	result, err := svc.Grok.ForwardGrokMedia(context.Background(), c, provider, grok.GrokMediaEndpointImagesGenerations, "", body, "application/json")
+	parsed, parseErr := upstreamcore.ParseImageRequest(upstreamcore.OpenAIImagesGenerationsEndpoint, "application/json", body)
+	require.NoError(t, parseErr)
+	result, err := svc.Grok.ForwardGrokMedia(imagePlan(context.Background(), parsed), c, provider, grok.GrokMediaEndpointImagesGenerations, "", parsed, body, "application/json")
 	require.NoError(t, err)
 	require.Equal(t, "https://xai.test/v1/images/generations", upstream.lastReq.URL.String())
 	require.Equal(t, http.MethodPost, upstream.lastReq.Method)
@@ -845,7 +853,9 @@ func TestForwardGrokMediaImagesGenerationRejectsEmptySuccessfulResponse(t *testi
 	svc := newResponsesFixture(responsesFixtureInputs{transport: upstream})
 	svc.Grok.Attributes = grokMediaFixtureAttributes()
 
-	result, err := svc.Grok.ForwardGrokMedia(context.Background(), c, provider, grok.GrokMediaEndpointImagesGenerations, "", body, "application/json")
+	parsed, parseErr := upstreamcore.ParseImageRequest(upstreamcore.OpenAIImagesGenerationsEndpoint, "application/json", body)
+	require.NoError(t, parseErr)
+	result, err := svc.Grok.ForwardGrokMedia(imagePlan(context.Background(), parsed), c, provider, grok.GrokMediaEndpointImagesGenerations, "", parsed, body, "application/json")
 	require.Nil(t, result)
 	var failoverErr *forwardcore.UpstreamFailoverError
 	require.ErrorAs(t, err, &failoverErr)
@@ -872,7 +882,9 @@ func TestGrokImagesIndependentLimits(t *testing.T) {
 	svc := newResponsesFixture(responsesFixtureInputs{transport: tr})
 	svc.Grok.Attributes = grokMediaFixtureAttributes()
 	svc.Grok.Output.Options.ImageLimits.ResponseBytes = 16
-	_, err := svc.Grok.ForwardGrokMedia(t.Context(), c, provider, grok.GrokMediaEndpointImagesGenerations, "", body, "application/json")
+	parsed, parseErr := upstreamcore.ParseImageRequest(upstreamcore.OpenAIImagesGenerationsEndpoint, "application/json", body)
+	require.NoError(t, parseErr)
+	_, err := svc.Grok.ForwardGrokMedia(imagePlan(t.Context(), parsed), c, provider, grok.GrokMediaEndpointImagesGenerations, "", parsed, body, "application/json")
 	require.Error(t, err)
 	require.Equal(t, 502, rec.Code)
 	require.Contains(t, rec.Body.String(), "image_response_too_large")
@@ -1005,7 +1017,15 @@ func TestForwardGrokMediaAppliesProviderModelMappingAfterEndpointNormalization(t
 			svc := newResponsesFixture(responsesFixtureInputs{transport: upstream})
 			svc.Grok.Attributes = grokMediaFixtureAttributes()
 
-			result, err := svc.Grok.ForwardGrokMedia(context.Background(), c, provider, tt.endpoint, "", []byte(tt.body), "application/json")
+			ctx := t.Context()
+			var parsed *upstreamcore.ImageRequest
+			if tt.endpoint == grok.GrokMediaEndpointImagesGenerations {
+				var parseErr error
+				parsed, parseErr = upstreamcore.ParseImageRequest(tt.path, "application/json", []byte(tt.body))
+				require.NoError(t, parseErr)
+				ctx = imagePlan(ctx, parsed)
+			}
+			result, err := svc.Grok.ForwardGrokMedia(ctx, c, provider, tt.endpoint, "", parsed, []byte(tt.body), "application/json")
 
 			require.NoError(t, err)
 			require.JSONEq(t, tt.wantBody, string(upstream.lastBody))
@@ -1054,7 +1074,9 @@ func TestForwardGrokMediaImagesGenerationStripsUnsupportedSize(t *testing.T) {
 	svc := newResponsesFixture(responsesFixtureInputs{transport: upstream})
 	svc.Grok.Attributes = grokMediaFixtureAttributes()
 
-	result, err := svc.Grok.ForwardGrokMedia(context.Background(), c, provider, grok.GrokMediaEndpointImagesGenerations, "", body, "application/json")
+	parsed, parseErr := upstreamcore.ParseImageRequest(upstreamcore.OpenAIImagesGenerationsEndpoint, "application/json", body)
+	require.NoError(t, parseErr)
+	result, err := svc.Grok.ForwardGrokMedia(imagePlan(context.Background(), parsed), c, provider, grok.GrokMediaEndpointImagesGenerations, "", parsed, body, "application/json")
 	require.NoError(t, err)
 	require.JSONEq(t, `{"model":"grok-imagine-image","prompt":"draw a cat","resolution":"1k","aspect_ratio":"1:1"}`, string(upstream.lastBody))
 	require.False(t, gjson.GetBytes(upstream.lastBody, "size").Exists())
@@ -1074,6 +1096,8 @@ func TestForwardGrokMediaImagesEditMultipartConvertsToJSON(t *testing.T) {
 	writer := multipart.NewWriter(&buf)
 	require.NoError(t, writer.WriteField("model", "grok-imagine-edit"))
 	require.NoError(t, writer.WriteField("prompt", "edit this private image"))
+	require.NoError(t, writer.WriteField("resolution", "1.5k"))
+	require.NoError(t, writer.WriteField("aspect_ratio", "3:2"))
 	partHeader := textproto.MIMEHeader{}
 	partHeader.Set("Content-Disposition", `form-data; name="image"; filename="input.png"`)
 	partHeader.Set("Content-Type", "image/png")
@@ -1112,13 +1136,18 @@ func TestForwardGrokMediaImagesEditMultipartConvertsToJSON(t *testing.T) {
 	svc := newResponsesFixture(responsesFixtureInputs{transport: upstream})
 	svc.Grok.Attributes = grokMediaFixtureAttributes()
 
-	result, err := svc.Grok.ForwardGrokMedia(context.Background(), c, provider, grok.GrokMediaEndpointImagesEdits, "", buf.Bytes(), writer.FormDataContentType())
+	input, err := upstreamcore.ParseImageRequest(c.Request.URL.Path, writer.FormDataContentType(), buf.Bytes())
+	require.NoError(t, err)
+	result, err := svc.Grok.ForwardGrokMedia(imagePlan(t.Context(), input), c, provider, grok.GrokMediaEndpointImagesEdits, "", input, nil, writer.FormDataContentType())
 	require.NoError(t, err)
 	require.Equal(t, "https://xai.test/v1/images/edits", upstream.lastReq.URL.String())
 	require.Equal(t, "application/json", upstream.lastReq.Header.Get("Content-Type"))
 	require.True(t, json.Valid(upstream.lastBody))
 	require.Equal(t, "vendor-image-edit", gjson.GetBytes(upstream.lastBody, "model").String())
 	require.Equal(t, "edit this private image", gjson.GetBytes(upstream.lastBody, "prompt").String())
+	require.Equal(t, "1.5k", gjson.GetBytes(upstream.lastBody, "resolution").String())
+	require.Equal(t, "3:2", gjson.GetBytes(upstream.lastBody, "aspect_ratio").String())
+	require.Equal(t, 1, result.ImageInputCount)
 	require.True(t, strings.HasPrefix(gjson.GetBytes(upstream.lastBody, "image.url").String(), "data:image/png;base64,"))
 	require.False(t, gjson.GetBytes(upstream.lastBody, "image.image_url").Exists())
 	require.Equal(t, "vendor-image-edit", result.BillingModel)
@@ -1163,7 +1192,7 @@ func TestForwardGrokMediaVideoGenerationReturnsUsageAndResponseID(t *testing.T) 
 	svc := newResponsesFixture(responsesFixtureInputs{transport: upstream})
 	svc.Grok.Attributes = grokMediaFixtureAttributes()
 
-	result, err := svc.Grok.ForwardGrokMedia(context.Background(), c, provider, grok.GrokMediaEndpointVideosGenerations, "", body, "application/json")
+	result, err := svc.Grok.ForwardGrokMedia(context.Background(), c, provider, grok.GrokMediaEndpointVideosGenerations, "", nil, body, "application/json")
 	require.NoError(t, err)
 	require.Equal(t, "https://xai.test/v1/videos/generations", upstream.lastReq.URL.String())
 	require.JSONEq(t, `{"model":"grok-imagine-video-1.5","prompt":"waves","resolution":"720p","duration":10}`, string(upstream.lastBody))
@@ -1214,7 +1243,7 @@ func TestForwardGrokMediaVideoGenerationReturnsTaskIDAsResponseID(t *testing.T) 
 	svc := newResponsesFixture(responsesFixtureInputs{transport: upstream})
 	svc.Grok.Attributes = grokMediaFixtureAttributes()
 
-	result, err := svc.Grok.ForwardGrokMedia(context.Background(), c, provider, grok.GrokMediaEndpointVideosGenerations, "", body, "application/json")
+	result, err := svc.Grok.ForwardGrokMedia(context.Background(), c, provider, grok.GrokMediaEndpointVideosGenerations, "", nil, body, "application/json")
 	require.NoError(t, err)
 	require.Equal(t, "video-task-123", result.ResponseID)
 }
@@ -1256,7 +1285,7 @@ func TestForwardGrokMediaVideoGenerationPreservesImageToVideoModel(t *testing.T)
 	svc := newResponsesFixture(responsesFixtureInputs{transport: upstream})
 	svc.Grok.Attributes = grokMediaFixtureAttributes()
 
-	result, err := svc.Grok.ForwardGrokMedia(context.Background(), c, provider, grok.GrokMediaEndpointVideosGenerations, "", body, "application/json")
+	result, err := svc.Grok.ForwardGrokMedia(context.Background(), c, provider, grok.GrokMediaEndpointVideosGenerations, "", nil, body, "application/json")
 	require.NoError(t, err)
 	require.Equal(t, "https://xai.test/v1/videos/generations", upstream.lastReq.URL.String())
 	require.JSONEq(t, `{"model":"grok-imagine-video-1.5","prompt":"animate","image":{"url":"data:image/png;base64,aW1n"}}`, string(upstream.lastBody))
@@ -1305,7 +1334,7 @@ func TestForwardGrokMediaOAuthImageToVideoUsesOfficialAPIForLargeBody(t *testing
 	svc := newResponsesFixture(responsesFixtureInputs{grokTokens: newHTTPGrokTokenFixture(nil, nil), transport: upstream})
 	svc.Grok.Attributes = grokMediaFixtureAttributes()
 
-	_, err := svc.Grok.ForwardGrokMedia(context.Background(), c, provider, grok.GrokMediaEndpointVideosGenerations, "", body, "application/json")
+	_, err := svc.Grok.ForwardGrokMedia(context.Background(), c, provider, grok.GrokMediaEndpointVideosGenerations, "", nil, body, "application/json")
 	require.NoError(t, err)
 	require.Equal(t, grok.DefaultBaseURL+"/videos/generations", upstream.lastReq.URL.String())
 	require.Empty(t, upstream.lastReq.Header.Get("X-XAI-Token-Auth"))
@@ -1349,7 +1378,7 @@ func TestForwardGrokMediaVideoStatusUsesGETWithoutBody(t *testing.T) {
 	svc := newResponsesFixture(responsesFixtureInputs{transport: upstream})
 	svc.Grok.Attributes = grokMediaFixtureAttributes()
 
-	result, err := svc.Grok.ForwardGrokMedia(context.Background(), c, provider, grok.GrokMediaEndpointVideoStatus, "request-123", nil, "")
+	result, err := svc.Grok.ForwardGrokMedia(context.Background(), c, provider, grok.GrokMediaEndpointVideoStatus, "request-123", nil, nil, "")
 	require.NoError(t, err)
 	require.Equal(t, "https://xai.test/v1/videos/request-123", upstream.lastReq.URL.String())
 	require.Equal(t, http.MethodGet, upstream.lastReq.Method)
@@ -1404,7 +1433,7 @@ func TestForwardGrokMediaVideoMutationEndpoints(t *testing.T) {
 			svc := newResponsesFixture(responsesFixtureInputs{transport: upstream})
 			svc.Grok.Attributes = grokMediaFixtureAttributes()
 
-			result, err := svc.Grok.ForwardGrokMedia(context.Background(), c, provider, tt.endpoint, "", body, "application/json")
+			result, err := svc.Grok.ForwardGrokMedia(context.Background(), c, provider, tt.endpoint, "", nil, body, "application/json")
 			require.NoError(t, err)
 			require.Equal(t, "https://xai.test/v1"+tt.path, upstream.lastReq.URL.String())
 			require.Equal(t, http.MethodPost, upstream.lastReq.Method)
@@ -1460,7 +1489,9 @@ func TestForwardGrokMedia429ReconcilesRateLimitBeforeCustomErrorBypass(t *testin
 	svc := newResponsesFixture(responsesFixtureInputs{transport: upstream, providers: repo})
 	svc.Grok.Attributes = grokMediaFixtureAttributes()
 
-	result, err := svc.Grok.ForwardGrokMedia(context.Background(), c, provider, grok.GrokMediaEndpointImagesGenerations, "", body, "application/json")
+	parsed, parseErr := upstreamcore.ParseImageRequest(upstreamcore.OpenAIImagesGenerationsEndpoint, "application/json", body)
+	require.NoError(t, parseErr)
+	result, err := svc.Grok.ForwardGrokMedia(imagePlan(context.Background(), parsed), c, provider, grok.GrokMediaEndpointImagesGenerations, "", parsed, body, "application/json")
 	require.Error(t, err)
 	require.Nil(t, result)
 	require.Equal(t, http.StatusInternalServerError, recorder.Code)
@@ -1657,15 +1688,9 @@ func TestGrokMediaPoolModeRetryFlagFollowsExplicitPolicies(t *testing.T) {
 		c.Request = httptest.NewRequest(http.MethodPost, "/v1/images/generations", bytes.NewReader(body))
 		c.Request.Header.Set("Content-Type", "application/json")
 
-		result, err := svc.Grok.ForwardGrokMedia(
-			context.Background(),
-			c,
-			provider,
-			grok.GrokMediaEndpointImagesGenerations,
-			"",
-			body,
-			"application/json",
-		)
+		parsed, parseErr := upstreamcore.ParseImageRequest(c.Request.URL.Path, "application/json", body)
+		require.NoError(t, parseErr)
+		result, err := svc.Grok.ForwardGrokMedia(imagePlan(t.Context(), parsed), c, provider, grok.GrokMediaEndpointImagesGenerations, "", parsed, body, "application/json")
 
 		require.Nil(t, result)
 		var failoverErr *forwardcore.UpstreamFailoverError
@@ -1705,7 +1730,7 @@ func TestVideoContentKeepsDispatchAndTerminalOutcomes(t *testing.T) {
 			transport := &diagnosticHTTPTransport{pool: httpclient.NewUpstreamPool(), responses: []*http.Response{status, content}}
 			c, _ := grokMediaContentTestContext(http.MethodGet, "https://api.example/v1/videos/task-1/content", nil)
 			c.Request = c.Request.WithContext(ctx)
-			result, err := grokMediaFixture(transport).ForwardGrokMedia(ctx, c, target, grok.GrokMediaEndpointVideoContent, "task-1", nil, "")
+			result, err := grokMediaFixture(transport).ForwardGrokMedia(ctx, c, target, grok.GrokMediaEndpointVideoContent, "task-1", nil, nil, "")
 			if strings.HasPrefix(mode, "status_") {
 				require.Error(t, err)
 				require.Len(t, saved.Attempts, 1)

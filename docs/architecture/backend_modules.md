@@ -69,7 +69,7 @@ backend/
 │   │   ├── provider/                                    组合提供商、路由、传输与平台执行的具体适配
 │   │   │   ├── googleforward/                           Gemini 与 Antigravity 请求准备和协议执行适配
 │   │   │   ├── grokforward/                             Grok 请求组合及 Responses 转换适配
-│   │   │   ├── imageforward/                            OpenAI、Gemini、Grok 生图请求构造、健康回写与错误诊断适配
+│   │   │   ├── imageforward/                            网关与创作台共享的生图 IR 适配、上游执行、健康与诊断
 │   │   │   ├── messageforward/                          Anthropic Messages、计数和兼容协议执行适配
 │   │   │   ├── modelidentity/                           平台模型别名、推理身份和定价身份
 │   │   │   ├── openaiforward/                           OpenAI 兼容文本、透传及各协议单次执行适配
@@ -129,6 +129,7 @@ backend/
 │   │   ├── codec/                                       单协议 IR 编解码器；分类目录
 │   │   │   ├── chat/                                    OpenAI Chat Completions 请求、响应与流编解码
 │   │   │   ├── generatecontent/                         Google Gemini GenerateContent 请求、响应与流编解码
+│   │   │   ├── images/                                  Images 生成、编辑、Grok JSON 方言与托管图片工具编解码
 │   │   │   ├── messages/                                Anthropic Messages 请求、响应与流编解码
 │   │   │   ├── qoderchat/                               Qoder 上游请求编码与包裹式 SSE 流解码
 │   │   │   └── responses/                               OpenAI Responses 请求、响应与流编解码
@@ -267,6 +268,7 @@ flowchart TB
 ```
 
 - 角色决定方向：同一顶层目录下的核心包与适配包角色不同。例如 `provider` 核心调用 `billing` 资金接口，`routing` 核心单向依赖 `billing/pricing` 与 `scheduler/policy` 纯规则包，反向导入被门禁禁止。
+- 图片协议依赖：网关读取 GenerateContent 路由提示，网关与上游适配器直接使用 Images 报文及事件解码器。纯协议包从 `wirejson` 借用未转义片段，网络读取、下载、图片容器校验与凭据留在传输层。见[图像转换](protocol_conversion.md#image_conversion)。
 - 纯协议边界：`protocol` 只处理协议值与报文转换；提供商资格、配置读取和资金操作归对应业务模块，供应商共享的 Google 认证与用量客户端放在 `upstream/internal`。
 
 <a id="gateway_collaboration"></a>

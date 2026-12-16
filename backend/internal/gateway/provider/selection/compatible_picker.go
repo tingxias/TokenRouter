@@ -213,7 +213,7 @@ func (s *compatiblePicker) isProviderRequestCompatibleReason(ctx context.Context
 		s.service.UpstreamRoutingModelRestricted(ctx, *req.GroupID, provider, requestRoutingModel(req), req.RequireCompact) {
 		return false, "group_upstream_restricted"
 	}
-	if !providerSupportsOpenAICapabilities(ctx, provider, req.RequiredCapability, req.RequiredImageCapability) {
+	if !gatewayprovider.SupportsRequestCapability(ctx, provider, req.RequiredCapability) {
 		return false, "capability_mismatch"
 	}
 	reason := s.service.chatToolEligibilityReason(ctx, provider, req.GroupID, requestRoutingModel(req), req.RequireCompact, chatToolRanked)
@@ -345,7 +345,7 @@ func (s *Compatible) SelectProviderWithScheduler(
 	requiredTransport egress.OpenAIUpstreamTransport,
 	requireCompact bool,
 ) (*gatewayprovider.SelectionResult, schedulercore.PlatformDecision, error) {
-	return s.selectProviderWithScheduler(ctx, groupID, previousResponseID, sessionHash, requestedModel, excludedIDs, requiredTransport, "", "", requireCompact, "", false)
+	return s.selectProviderWithScheduler(ctx, groupID, previousResponseID, sessionHash, requestedModel, excludedIDs, requiredTransport, "", requireCompact, "", false)
 }
 
 // SelectProviderWithSchedulerForCapability adds endpoint requirements to
@@ -369,7 +369,7 @@ func (s *Compatible) SelectProviderWithSchedulerForCapability(
 	if len(platformOverride) > 0 {
 		platform = platformOverride[0]
 	}
-	return s.selectProviderWithScheduler(ctx, groupID, previousResponseID, sessionHash, requestedModel, excludedIDs, requiredTransport, requiredCapability, "", requireCompact, platform, previousResponseCanMove)
+	return s.selectProviderWithScheduler(ctx, groupID, previousResponseID, sessionHash, requestedModel, excludedIDs, requiredTransport, requiredCapability, requireCompact, platform, previousResponseCanMove)
 }
 
 // SelectBoundProviderForCapability selects one saved owner through hard
@@ -457,40 +457,22 @@ func (s *Compatible) SelectProviderWithSchedulerForCapabilityAndRoutingModel(
 	if routingModel == "" {
 		routingModel = s.resolveGroupRoutingModel(ctx, groupID, requestedModel)
 	}
-	return s.selectProviderWithSchedulerForRouting(ctx, groupID, previousResponseID, sessionHash, requestedModel, routingModel, excludedIDs, requiredTransport, requiredCapability, "", requireCompact, platform, previousResponseCanMove)
+	return s.selectProviderWithSchedulerForRouting(ctx, groupID, previousResponseID, sessionHash, requestedModel, routingModel, excludedIDs, requiredTransport, requiredCapability, requireCompact, platform, previousResponseCanMove)
 }
 
-// SelectProviderWithSchedulerForImages requires a mapped image-generation model
-// and the requested image capability over HTTP/SSE. Failed native selection or
-// a missing target retries basic capability; other capability requests return
-// the initial result. When every inspected route lacks image capability, the
-// returned local error distinguishes unknown attributes from declared rejection.
+// SelectProviderWithSchedulerForImages checks a single mixed pool using the
+// operation's mapped model, provider protocol, and concrete image constraints.
 func (s *Compatible) SelectProviderWithSchedulerForImages(
 	ctx context.Context,
 	groupID *int64,
 	sessionHash string,
 	requestedModel string,
 	excludedIDs map[int64]struct{},
-	requiredCapability providercore.OpenAIImagesCapability,
 ) (*gatewayprovider.SelectionResult, schedulercore.PlatformDecision, error) {
-	ctx, imageState := withCapabilitySelection(ctx)
-	ctx = context.WithValue(ctx, imageModelRequiredKey{}, true)
-	selection, decision, err := s.selectProviderWithScheduler(ctx, groupID, "", sessionHash, requestedModel, excludedIDs, egress.OpenAIUpstreamTransportHTTPSSE, "", requiredCapability, false, "", false)
-	if err == nil && selection != nil && selection.Provider != nil {
-		return selection, decision, nil
-	}
-
-	// Native image support is preferred. When that selection has no usable target,
-	// retry basic image support so eligible bridge providers can serve this request.
-	if requiredCapability == providercore.OpenAIImagesCapabilityNative {
-		selection, decision, err = s.selectProviderWithScheduler(ctx, groupID, "", sessionHash, requestedModel, excludedIDs, egress.OpenAIUpstreamTransportHTTPSSE, "", providercore.OpenAIImagesCapabilityBasic, false, "", false)
-	}
-	if err != nil || selection == nil || selection.Provider == nil {
-		if capabilityErr := imageState.failure(); capabilityErr != nil {
-			return nil, decision, capabilityErr
-		}
-	}
-	return selection, decision, err
+	intent := requeststate.ImageIntentFromContext(ctx)
+	intent.Explicit = true
+	ctx = requeststate.WithImageIntent(ctx, intent)
+	return s.selectProviderWithScheduler(ctx, groupID, "", sessionHash, requestedModel, excludedIDs, egress.OpenAIUpstreamTransportHTTPSSE, "", false, "", false)
 }
 
 // selectProviderWithScheduler applies one group mapping to the client model
@@ -506,13 +488,12 @@ func (s *Compatible) selectProviderWithScheduler(
 	excludedIDs map[int64]struct{},
 	requiredTransport egress.OpenAIUpstreamTransport,
 	requiredCapability providercore.OpenAIEndpointCapability,
-	requiredImageCapability providercore.OpenAIImagesCapability,
 	requireCompact bool,
 	platform string,
 	previousResponseCanMove bool,
 ) (*gatewayprovider.SelectionResult, schedulercore.PlatformDecision, error) {
 	routingModel := s.resolveGroupRoutingModel(ctx, groupID, requestedModel)
-	return s.selectProviderWithSchedulerForRouting(ctx, groupID, previousResponseID, sessionHash, requestedModel, routingModel, excludedIDs, requiredTransport, requiredCapability, requiredImageCapability, requireCompact, platform, previousResponseCanMove)
+	return s.selectProviderWithSchedulerForRouting(ctx, groupID, previousResponseID, sessionHash, requestedModel, routingModel, excludedIDs, requiredTransport, requiredCapability, requireCompact, platform, previousResponseCanMove)
 }
 
 // selectProviderWithSchedulerForRouting chooses an eligible target for an
@@ -536,7 +517,6 @@ func (s *Compatible) selectProviderWithSchedulerForRouting(
 	excludedIDs map[int64]struct{},
 	requiredTransport egress.OpenAIUpstreamTransport,
 	requiredCapability providercore.OpenAIEndpointCapability,
-	requiredImageCapability providercore.OpenAIImagesCapability,
 	requireCompact bool,
 	platform string,
 	previousResponseCanMove bool,
@@ -573,7 +553,7 @@ func (s *Compatible) selectProviderWithSchedulerForRouting(
 				for _, id := range ids {
 					preferred[id] = struct{}{}
 				}
-				result, decision, preferredErr := s.selectProviderWithSchedulerForRouting(context.WithValue(ctx, preferredProvidersKey{}, preferred), groupID, previousResponseID, sessionHash, requestedModel, routingModel, excludedIDs, requiredTransport, requiredCapability, requiredImageCapability, requireCompact, platform, previousResponseCanMove)
+				result, decision, preferredErr := s.selectProviderWithSchedulerForRouting(context.WithValue(ctx, preferredProvidersKey{}, preferred), groupID, previousResponseID, sessionHash, requestedModel, routingModel, excludedIDs, requiredTransport, requiredCapability, requireCompact, platform, previousResponseCanMove)
 				if preferredErr == nil {
 					return result, decision, preferredErr
 				}
@@ -582,7 +562,7 @@ func (s *Compatible) selectProviderWithSchedulerForRouting(
 	}
 	excludedIDs = cloneExcludedProviderIDs(excludedIDs)
 	for {
-		selection, decision, err = s.selectProviderWithSchedulerForRoutingOnce(ctx, groupID, previousResponseID, sessionHash, requestedModel, routingModel, excludedIDs, requiredTransport, requiredCapability, requiredImageCapability, requireCompact, platform, previousResponseCanMove)
+		selection, decision, err = s.selectProviderWithSchedulerForRoutingOnce(ctx, groupID, previousResponseID, sessionHash, requestedModel, routingModel, excludedIDs, requiredTransport, requiredCapability, requireCompact, platform, previousResponseCanMove)
 		if err != nil || selection == nil || selection.Provider == nil || s.generic == nil || s.generic.checkAndRegisterSession(ctx, selection.Provider, sessionHash) {
 			break
 		}
@@ -614,7 +594,7 @@ func (s *Compatible) selectProviderWithSchedulerForRouting(
 	s.logOpenAIProxyStreamQuarantineFailOpen(requestedModel, blocked)
 	// Capacity-style exhaustion with active proxy blocks permits one bypass pass.
 	// The copied request hint stops further recursion and leaves shared quarantine state intact.
-	return s.selectProviderWithSchedulerForRouting(withOpenAIProxyStreamQuarantineBypass(ctx), groupID, previousResponseID, sessionHash, requestedModel, routingModel, excludedIDs, requiredTransport, requiredCapability, requiredImageCapability, requireCompact, platform, previousResponseCanMove)
+	return s.selectProviderWithSchedulerForRouting(withOpenAIProxyStreamQuarantineBypass(ctx), groupID, previousResponseID, sessionHash, requestedModel, routingModel, excludedIDs, requiredTransport, requiredCapability, requireCompact, platform, previousResponseCanMove)
 }
 
 // resolveOpenAISchedulerGroup validates the admitted ID against request plan,
@@ -703,7 +683,6 @@ func (s *Compatible) selectProviderWithSchedulerForRoutingOnce(
 	excludedIDs map[int64]struct{},
 	requiredTransport egress.OpenAIUpstreamTransport,
 	requiredCapability providercore.OpenAIEndpointCapability,
-	requiredImageCapability providercore.OpenAIImagesCapability,
 	requireCompact bool,
 	platform string,
 	previousResponseCanMove bool,
@@ -727,7 +706,7 @@ func (s *Compatible) selectProviderWithSchedulerForRoutingOnce(
 			GroupID: groupID, Platform: platform, PreviousResponseID: previousResponseID,
 			RequestedModel: requestedModel, RoutingModel: routingModel, ExcludedIDs: excludedIDs,
 			RequiredTransport: string(requiredTransport), RequiredCapability: requiredCapability,
-			RequiredImageCapability: requiredImageCapability, RequireCompact: requireCompact,
+			RequireCompact: requireCompact,
 		})
 		if err != nil {
 			return nil, decision, err
@@ -750,19 +729,18 @@ func (s *Compatible) selectProviderWithSchedulerForRoutingOnce(
 		if guardianParentProviderID > 0 {
 			fallbackScheduler := &compatiblePicker{service: s, stats: schedulercore.NewRuntimeStats(time.Now)}
 			selection, _, err := fallbackScheduler.selectBySessionHash(ctx, schedulercore.PlatformSelectionInput{
-				GroupID:                 groupID,
-				Platform:                platform,
-				SessionHash:             sessionHash,
-				StickyProviderID:        guardianParentProviderID,
-				PreserveStickyBinding:   true,
-				RequestedModel:          requestedModel,
-				RoutingModel:            routingModel,
-				RequiredTransport:       string(requiredTransport),
-				RequiredCapability:      requiredCapability,
-				RequiredImageCapability: requiredImageCapability,
-				RequireCompact:          requireCompact,
-				RequirePrivacySet:       s.openAIGroupRequiresPrivacySet(ctx, groupID),
-				ExcludedIDs:             excludedIDs,
+				GroupID:               groupID,
+				Platform:              platform,
+				SessionHash:           sessionHash,
+				StickyProviderID:      guardianParentProviderID,
+				PreserveStickyBinding: true,
+				RequestedModel:        requestedModel,
+				RoutingModel:          routingModel,
+				RequiredTransport:     string(requiredTransport),
+				RequiredCapability:    requiredCapability,
+				RequireCompact:        requireCompact,
+				RequirePrivacySet:     s.openAIGroupRequiresPrivacySet(ctx, groupID),
+				ExcludedIDs:           excludedIDs,
 			})
 			if err != nil {
 				return nil, decision, err
@@ -791,7 +769,7 @@ func (s *Compatible) selectProviderWithSchedulerForRoutingOnce(
 			if (requiredTransport == egress.OpenAIUpstreamTransportAny ||
 				requiredTransport == egress.OpenAIUpstreamTransportHTTPSSE ||
 				s.isOpenAIProviderTransportCompatible(selection.Provider, requiredTransport)) &&
-				providerSupportsOpenAICapabilities(ctx, selection.Provider, requiredCapability, requiredImageCapability) {
+				gatewayprovider.SupportsRequestCapability(ctx, selection.Provider, requiredCapability) {
 				return selection, decision, nil
 			}
 			// Transport or image capability rejected a target after basic acquisition.
@@ -849,7 +827,6 @@ func (s *Compatible) selectProviderWithSchedulerForRoutingOnce(
 		RoutingModel:             routingModel,
 		RequiredTransport:        string(requiredTransport),
 		RequiredCapability:       requiredCapability,
-		RequiredImageCapability:  requiredImageCapability,
 		RequireCompact:           requireCompact,
 		ExcludedIDs:              excludedIDs,
 	})
@@ -859,23 +836,6 @@ func (s *Compatible) selectProviderWithSchedulerForRoutingOnce(
 		selection.AdvancedSchedulerFeedback = &feedback
 	}
 	return selection, decision, selectErr
-}
-
-// providerSupportsOpenAICapabilities checks endpoint requirements before image
-// capabilities for a nonnil target. Grok image requests use its
-// media-generation eligibility; other targets use the provider's configured
-// OpenAI image capability rule.
-func providerSupportsOpenAICapabilities(ctx context.Context, provider *gatewayprovider.ExecutionProvider, requiredCapability providercore.OpenAIEndpointCapability, requiredImageCapability providercore.OpenAIImagesCapability) bool {
-	if provider == nil {
-		return false
-	}
-	if !gatewayprovider.SupportsRequestCapability(ctx, provider, requiredCapability) {
-		return false
-	}
-	if requiredImageCapability != "" && provider.View().IsGrok() {
-		return gatewayprovider.SupportsRequestCapability(ctx, provider, providercore.OpenAIEndpointCapabilityGrokMediaGeneration)
-	}
-	return provider.View().SupportsOpenAIImageCapability(requiredImageCapability)
 }
 
 // cloneExcludedProviderIDs returns an independent map of excluded provider IDs.

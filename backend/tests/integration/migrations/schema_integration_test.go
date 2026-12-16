@@ -193,6 +193,7 @@ func TestMigrationsRunner_IsIdempotent_AndSchemaIsUpToDate(t *testing.T) {
 		"video_count",
 		"image_size IS NOT NULL",
 		"'1K'",
+		"'1.5K'",
 		"'2K'",
 		"'4K'",
 		"'mixed'",

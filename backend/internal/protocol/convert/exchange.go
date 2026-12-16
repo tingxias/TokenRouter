@@ -228,6 +228,11 @@ func NewExchange(clientBody []byte, opts Options) (*Exchange, error) {
 	if cursorChatInput {
 		applyCursorChatControls(decoded, cursorControls)
 	}
+	return newDecodedExchange(decoded, opts, cCodec, uCodec, cursorChatInput)
+}
+
+// newDecodedExchange validates a freshly decoded request and binds its response view.
+func newDecodedExchange(decoded *ir.Request, opts Options, cCodec clientCodec, uCodec upstreamCodec, cursorChatInput bool) (*Exchange, error) {
 	if err := ir.Validate(decoded); err != nil {
 		return nil, err
 	}

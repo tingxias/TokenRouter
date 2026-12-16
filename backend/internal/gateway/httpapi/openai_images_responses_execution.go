@@ -20,8 +20,8 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/modelcatalog"
 	"github.com/TokenFlux/TokenRouter/internal/ops"
 	"github.com/TokenFlux/TokenRouter/internal/pkg/logredact"
-	"github.com/TokenFlux/TokenRouter/internal/protocol"
 	providercore "github.com/TokenFlux/TokenRouter/internal/provider"
+	"github.com/TokenFlux/TokenRouter/internal/routing"
 	"github.com/TokenFlux/TokenRouter/internal/upstream"
 	"github.com/TokenFlux/TokenRouter/internal/upstream/openai"
 )
@@ -42,18 +42,6 @@ import (
 // text leave that scope available. Provider retry classification remains
 // separate from already delivered output and positive partial-image
 // retention.
-
-// buildOpenAIImagesResponsesRequest delegates parsed image input to native
-// Responses conversion with the supplied tool and main models. Missing parsed
-// input, either prompt or main model, or required editing images returns a
-// validation error before an upstream request is built.
-func buildOpenAIImagesResponsesRequest(
-	parsed *gatewaymedia.ImageRequest,
-	toolModel, mainModel string,
-	media ...*modelcatalog.MediaCapabilities,
-) ([]byte, error) {
-	return openai.BuildOpenAIImagesResponsesRequest(gatewaymedia.NativeImageRequest(parsed), toolModel, mainModel, media...)
-}
 
 // handleOpenAIImagesErrorResponse presents or classifies an HTTP image
 // failure using replayable response bytes. It records sanitized message
@@ -161,13 +149,6 @@ func (s *OpenAIImagesExecutor) handleOpenAIImagesErrorResponse(
 	})
 }
 
-// openAIImagesStreamPrefix returns the event prefix used for image generation
-// or editing. A nil parsed request uses the generation prefix; callers reuse
-// the result across partial and completed client SSE events.
-func openAIImagesStreamPrefix(parsed *gatewaymedia.ImageRequest) string {
-	return openai.OpenAIImagesStreamPrefix(gatewaymedia.NativeImageRequest(parsed))
-}
-
 // forwardOpenAIImagesOAuth builds and consumes one image-tool Responses
 // exchange for the selected target. Routed image and provider model names are
 // validated before attribute resolution, and missing routing input can use
@@ -187,29 +168,12 @@ func (s *OpenAIImagesExecutor) forwardOpenAIImagesOAuth(
 	ctx context.Context,
 	c *gin.Context,
 	provider *gatewayprovider.ExecutionProvider,
-	parsed *gatewaymedia.ImageRequest,
-	groupMappedModel string,
+	parsed *upstream.ImageRequest,
+	route routing.CandidatePlan,
 	tlsRouterMatch ...egress.TLSFingerprintRouterMatchResult,
 ) (*forwardcore.OpenAIResult, error) {
 	startTime := time.Now()
-	requestModel, upstreamModel, err := gatewaymedia.ResolveImageModels(parsed.Model, groupMappedModel, func(model string) string {
-		return gatewayprovider.ExecutionModelPolicy(provider).OpenAIUpstream(model, false)
-	})
-	if err != nil {
-		return nil, err
-	}
-	if err := s.resolveModelAttributes(ctx, provider, upstreamModel); err != nil {
-		return nil, err
-	}
-	if parsed.OutputFormat == "gif" {
-		operation := protocol.ProtocolImagesGenerations
-		if parsed.IsEdits() {
-			operation = protocol.ProtocolImagesEdits
-		}
-		if err := gatewayprovider.RequireImageGIF(provider, operation, provider.Capabilities.Attributes); err != nil {
-			return nil, err
-		}
-	}
+	requestModel, upstreamModel := route.Models.GroupMappedModel, route.Models.ProviderMappedModel
 	logging.LegacyPrintf(
 		"service.openai_gateway",
 		"[OpenAI] Images request routing request_model=%s upstream_model=%s endpoint=%s provider_type=%s uploads=%d",
@@ -217,7 +181,7 @@ func (s *OpenAIImagesExecutor) forwardOpenAIImagesOAuth(
 		upstreamModel,
 		parsed.Endpoint,
 		provider.Record.Type,
-		len(parsed.Uploads),
+		parsed.ImageIntent().References,
 	)
 	// Retain execution after client departure so native reading can finish observed
 	// image and usage evidence. A supplied server-abort signal still permits
@@ -235,7 +199,7 @@ func (s *OpenAIImagesExecutor) forwardOpenAIImagesOAuth(
 		resolvedMedia = provider.Capabilities.Attributes.Media
 	}
 	mainModel := gatewayprovider.ExecutionProtocolRecord(provider).CodexImageResponsesModel()
-	responsesBody, err := buildOpenAIImagesResponsesRequest(parsed, upstreamModel, mainModel, resolvedMedia)
+	responsesBody, err := openai.BuildOpenAIImagesResponsesRequest(parsed.Request, upstreamModel, mainModel, resolvedMedia)
 	if err != nil {
 		return nil, err
 	}
@@ -256,7 +220,7 @@ func (s *OpenAIImagesExecutor) forwardOpenAIImagesOAuth(
 	}
 
 	options := s.Output.ImageOptions(c)
-	options.ExpectedGIF = parsed.OutputFormat == "gif"
+	options.ExpectedGIF = parsed.Image.OutputFormat == "gif"
 	var legacyHTTPResult *forwardcore.OpenAIResult
 	httpFailure := false
 	retryAgent := false
@@ -270,8 +234,8 @@ func (s *OpenAIImagesExecutor) forwardOpenAIImagesOAuth(
 		Options: options,
 		Enter:   s.Enter,
 
-		ResponseFormat: parsed.ResponseFormat,
-		StreamPrefix:   openAIImagesStreamPrefix(parsed),
+		ResponseFormat: parsed.Image.ResponseFormat,
+		StreamPrefix:   openai.OpenAIImagesStreamPrefix(parsed),
 
 		Do: func(req *http.Request) (*http.Response, error) {
 			upstreamStart := time.Now()
@@ -401,20 +365,16 @@ func (s *OpenAIImagesExecutor) forwardOpenAIImagesOAuth(
 			return s.handleOpenAIImagesOAuthResponseError(upstreamCtx, c, provider, requestModel, logredact.SafeUpstreamURL(upstreamReq.URL.String()), resp, before, err)
 		},
 	}
-	protocolID := protocol.ProtocolImagesGenerations
-	if parsed.IsEdits() {
-		protocolID = protocol.ProtocolImagesEdits
-	}
-	result, err := (openai.ImagesExecutor{}).Execute(upstreamCtx, upstream.AttemptInput{Protocol: protocolID, ResponseModel: requestModel, Stream: parsed.Stream, Target: target}, ResponseSink{Writer: c.Writer})
+	result, err := (openai.ImagesExecutor{}).Execute(upstreamCtx, upstream.AttemptInput{Protocol: route.ClientProtocol, ResponseModel: requestModel, Stream: parsed.Stream, Target: target}, ResponseSink{Writer: c.Writer})
 	// Native cleanup has finished before rebuilding after matched identity recovery.
 	// Mark the source context so another invalid task cannot recurse through recovery.
 	if retryAgent {
-		return s.forwardOpenAIImagesOAuth(requeststate.WithAgentTaskRecovery(ctx), c, provider, parsed, groupMappedModel, tlsRouterMatch...)
+		return s.forwardOpenAIImagesOAuth(requeststate.WithAgentTaskRecovery(ctx), c, provider, parsed, route, tlsRouterMatch...)
 	}
 	if httpFailure {
 		return legacyHTTPResult, err
 	}
-	imageCount, retain := gatewaymedia.ImageOutcome(parsed.Stream, true, openai.IsEventStreamResponse(result.UpstreamHeaders), parsed.N, result.ObservedImages, err)
+	imageCount, retain := gatewaymedia.ImageOutcome(parsed.Stream, true, openai.IsEventStreamResponse(result.UpstreamHeaders), parsed.Image.N, result.ObservedImages, err)
 	if !retain {
 		return nil, err
 	}

@@ -1,22 +1,16 @@
 package creative
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"image"
-	_ "image/jpeg"
-	_ "image/png"
 	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
-
-	"golang.org/x/image/webp"
 
 	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry"
 	"github.com/TokenFlux/TokenRouter/internal/modelcatalog"
@@ -200,13 +194,9 @@ func (s *Public) ValidateCreateParams(ctx context.Context, userID int64, params 
 		route.Attributes = attrs
 	}
 	capabilities := CreativeCapabilitiesForModel(route.Platform, finalModel, route.Attributes)
-	if capabilities.MaxReferenceImages > 0 && len(params.SourceImages) > capabilities.MaxReferenceImages {
+	if len(params.SourceImages) > capabilities.MaxReferenceImages {
 		return nil, ErrCreativeInvalidParams
 	}
-	if route.Attributes.Media != nil && route.Attributes.Media.MaxReferenceImages != nil && *route.Attributes.Media.MaxReferenceImages == 0 && len(params.SourceImages) > 0 {
-		return nil, ErrCreativeInvalidParams
-	}
-
 	var allowedFormats []string
 	if route.Attributes.Media != nil {
 		allowedFormats = normalizeRouteOutputFormats(route.Attributes.Media.OutputFormats, operation != CreativeOperationInpaint)
@@ -406,11 +396,11 @@ func (s *Public) ValidateCreateParams(ctx context.Context, userID int64, params 
 		if len(sources) == 0 || mask == nil {
 			return nil, ErrCreativeMaskRequired
 		}
-		maskWidth, maskHeight, err := CreativeImageDimensions(mask.Bytes, mask.Mime)
+		maskWidth, maskHeight, err := upstream.ImageDimensions(mask.Bytes, mask.Mime)
 		if err != nil {
 			return nil, ErrCreativeMaskRequired
 		}
-		sourceWidth, sourceHeight, err := CreativeImageDimensions(sources[0].Bytes, sources[0].Mime)
+		sourceWidth, sourceHeight, err := upstream.ImageDimensions(sources[0].Bytes, sources[0].Mime)
 		if err != nil {
 			return nil, ErrCreativeInvalidMime
 		}
@@ -661,31 +651,6 @@ func NormalizeCreativeImageInput(input CreativeInputImage, maxBytes int64) (Crea
 // recognition for supplied bytes.
 func SniffCreativeImageMime(data []byte) string { return upstream.SniffImageMIME(data) }
 
-// CreativeImageDimensions reads dimensions with WebP config or registered
-// PNG/JPEG config decoders. Unsupported MIME returns an error, and malformed
-// headers retain decoder failures used by inpaint mask compatibility checks.
-func CreativeImageDimensions(data []byte, mime string) (int, int, error) {
-	if mime == "image/webp" {
-		cfg, err := webp.DecodeConfig(bytes.NewReader(data))
-		if err != nil {
-			return 0, 0, err
-		}
-		return cfg.Width, cfg.Height, nil
-	}
-	switch mime {
-	case "image/png", "image/jpeg":
-		// Blank imports register the JPEG and PNG decoders with
-		// image.DecodeConfig.
-		cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
-		if err != nil {
-			return 0, 0, err
-		}
-		return cfg.Width, cfg.Height, nil
-	default:
-		return 0, 0, fmt.Errorf("unsupported image mime %s", mime)
-	}
-}
-
 // BuildCreativeRequestFingerprint returns SHA-256 of the payload JSON or
 // empty on encoding failure. Callers use normalized request values before
 // comparing this digest within a user and workspace idempotency scope.
@@ -736,8 +701,8 @@ func Sha256Hex(data []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// ModerateCreativeRequest reviews validated prompt and media using an OpenAI
-// Images JSON shape with NoMediaRetention requested. Callers supply nonnil
+// ModerateCreativeRequest sends the validated prompt and ordered media to
+// moderation with NoMediaRetention requested. Callers supply nonnil
 // validated input when review is configured; absent review and service errors
 // permit creation, while a successful nonnil denial blocks it.
 //
@@ -750,28 +715,12 @@ func (s *Public) ModerateCreativeRequest(ctx context.Context, userID int64, vali
 	if s.Moderation == nil {
 		return nil
 	}
-	// Adapt ordered references and the optional mask to one temporary review list.
-	// Each MIME label travels with its encoded bytes so moderation reads the
-	// submitted media even though task persistence retains only their digests.
-	images := make([]map[string]string, 0, len(validated.Sources)+1)
-	for i := range validated.Sources {
-		images = append(images, map[string]string{
-			"image_url": "data:" + validated.Sources[i].Mime + ";base64," + base64.StdEncoding.EncodeToString(validated.Sources[i].Bytes),
-		})
+	images := make([]string, 0, len(validated.Sources)+1)
+	for _, source := range validated.Sources {
+		images = append(images, upstream.ImageUpload{ContentType: source.Mime, Data: source.Bytes}.ModerationDataURL())
 	}
-	if validated.Mask != nil {
-		images = append(images, map[string]string{
-			"image_url": "data:" + validated.Mask.Mime + ";base64," + base64.StdEncoding.EncodeToString(validated.Mask.Bytes),
-		})
-	}
-	payload := map[string]any{
-		"model":  validated.Model,
-		"prompt": validated.Prompt,
-		"images": images,
-	}
-	body, err := json.Marshal(payload)
-	if err != nil {
-		return err
+	if mask := validated.Mask; mask != nil {
+		images = append(images, upstream.ImageUpload{ContentType: mask.Mime, Data: mask.Bytes}.ModerationDataURL())
 	}
 	requestID := telemetry.NewRequestID()
 	if s.RequestID != nil {
@@ -789,7 +738,8 @@ func (s *Public) ModerateCreativeRequest(ctx context.Context, userID int64, vali
 		Platform:         validated.Platform,
 		Model:            validated.Model,
 		Protocol:         "openai_images",
-		Body:             body,
+		Prompt:           validated.Prompt,
+		Images:           images,
 		NoMediaRetention: true,
 	})
 	if err != nil {

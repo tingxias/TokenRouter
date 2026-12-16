@@ -101,11 +101,13 @@ func (s *Recorder) normalizeResult(r *Result, a *ProviderSnapshot, openAI bool, 
 		}
 		v := pricing.ResolveImageBillingSize(input, sizes)
 		if r.ImageUsage != nil {
-			// An explicit resolution is a billing SKU; decoded pixel dimensions
-			// can differ due to aspect ratio and cannot reclassify that SKU.
-			v.BillingSize = r.ImageUsage.Resolution
-			v.Source = pricing.ImageSizeSourceInput
-			v.Breakdown = map[string]int{v.BillingSize: r.ImageCount}
+			// The sent resolution can identify a priced SKU or pixel dimensions.
+			// Keep that evidence for pricing and store its canonical billing tier.
+			if tier, ok := pricing.ClassifyImageBillingTier(r.ImageUsage.Resolution); ok {
+				v.BillingSize = tier
+				v.Source = pricing.ImageSizeSourceInput
+				v.Breakdown = map[string]int{tier: r.ImageCount}
+			}
 		}
 		r.ImageSize, r.ImageInputSize, r.ImageOutputSize, r.ImageSizeSource, r.ImageSizeBreakdown = v.BillingSize, v.InputSize, v.OutputSize, v.Source, v.Breakdown
 	}

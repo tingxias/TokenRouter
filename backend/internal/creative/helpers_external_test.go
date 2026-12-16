@@ -30,6 +30,7 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/modelcatalog/testkit"
 	"github.com/TokenFlux/TokenRouter/internal/moderation"
 	"github.com/TokenFlux/TokenRouter/internal/pkg/querycache"
+	"github.com/TokenFlux/TokenRouter/internal/protocol"
 	providercore "github.com/TokenFlux/TokenRouter/internal/provider"
 	"github.com/TokenFlux/TokenRouter/internal/routing"
 	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
@@ -284,6 +285,7 @@ type creativeFixtureTarget func(context.Context, creative.CreativeRun, creative.
 // creativeFakeExecutor returns configured outcomes and observes execution or
 // synchronous task mutations.
 type creativeFakeExecutor struct {
+	preparedReference string // model profile before an optional provider switch
 	// result and err are returned after calls increases and onExecute can mutate
 	// task state synchronously. execPrepareErr stops preparation before any
 	// target is returned, giving scenarios separate admission and execution
@@ -464,7 +466,7 @@ func creativeGroupProjection(value *routing.Group) *creative.GroupView {
 	if value.CustomModelsListEnabled() {
 		models = append([]string(nil), value.ModelsListConfig.Models...)
 	}
-	return &creative.GroupView{ModelsList: models, ID: value.ID, Name: value.Name, ClaudeCodeOnly: value.ClaudeCodeOnly, IsExclusive: value.IsExclusive, AllowImageGeneration: value.AllowImageGeneration, Active: value.IsActive(), RateMultiplier: value.RateMultiplier, RoutingPolicy: value.RoutingPolicy.Clone(), ProtocolFallbacks: value.ProtocolFallbacks, Operations: creative.OperationsForGroup(value.ResponsesImagePolicy != "" || value.ProtocolFallbacks != nil, value.AllowsClientProtocol)}
+	return &creative.GroupView{ModelsList: models, ID: value.ID, Name: value.Name, ClaudeCodeOnly: value.ClaudeCodeOnly, IsExclusive: value.IsExclusive, AllowImageGeneration: value.AllowImageGeneration, Active: value.IsActive(), RateMultiplier: value.RateMultiplier, RoutingPolicy: value.RoutingPolicy.Clone(), ProtocolFallbacks: value.ProtocolFallbacks, AllowsProtocol: creativeTestPermissions(value), Operations: creative.OperationsForGroup(value.ResponsesImagePolicy != "" || value.ProtocolFallbacks != nil, value.AllowsClientProtocol)}
 }
 
 // GetModelPricing returns a fresh positive image quote for the exact listed
@@ -539,11 +541,11 @@ func bindCreativeUsageFixture(results *creative.Results, logs usage.UsageLogRepo
 	}
 }
 
-// Check forwards creative identity, body and retention controls to the native
+// Check forwards creative identity, content and retention controls to the native
 // moderation service. A nil result remains nil with its error; an available
 // result supplies Allowed while retaining the service error.
 func (m creativeModerationFixture) Check(ctx context.Context, v creative.ModerationInput) (*creative.ModerationDecision, error) {
-	result, err := m.source.Check(ctx, moderation.ContentModerationCheckInput{RequestID: v.RequestID, UserID: v.UserID, BillingUserID: v.BillingUserID, GroupID: v.GroupID, GroupName: v.GroupName, Endpoint: v.Endpoint, Provider: v.Platform, Model: v.Model, Protocol: v.Protocol, Body: v.Body, NoMediaRetention: v.NoMediaRetention})
+	result, err := m.source.Check(ctx, moderation.ContentModerationCheckInput{RequestID: v.RequestID, UserID: v.UserID, BillingUserID: v.BillingUserID, GroupID: v.GroupID, GroupName: v.GroupName, Endpoint: v.Endpoint, Provider: v.Platform, Model: v.Model, Protocol: v.Protocol, PreExtracted: &moderation.ContentModerationInput{Text: v.Prompt, Images: v.Images}, NoMediaRetention: v.NoMediaRetention})
 	if result == nil {
 		return nil, err
 	}
@@ -1735,7 +1737,7 @@ func bindCreativeTransientFixture(public *creative.Public, store creative.Creati
 // Prepare returns the configured preparation error or a provider-fifty-five
 // Gemini target. Its upstream model comes from the run, its release callback is
 // a no-op, and the target delegates the configured fake Execute behavior.
-func (e *creativeFakeExecutor) Prepare(ctx context.Context, run creative.CreativeRun) (*creative.CreativeExecution, error) {
+func (e *creativeFakeExecutor) Prepare(ctx context.Context, run creative.CreativeRun, _ creative.CreativeRunPayload) (*creative.CreativeExecution, error) {
 	if e.execPrepareErr != nil {
 		return nil, e.execPrepareErr
 	}
@@ -1745,8 +1747,9 @@ func (e *creativeFakeExecutor) Prepare(ctx context.Context, run creative.Creativ
 		Target: creativeFixtureTarget(func(ctx context.Context, run creative.CreativeRun, payload creative.CreativeRunPayload) (*creative.CreativeExecuteResult, error) {
 			return e.Execute(ctx, run, payload, nil)
 		}),
-		UpstreamModel: run.Model,
-		ReleaseFunc:   func() {},
+		UpstreamModel:  run.Model,
+		ReferenceModel: e.preparedReference,
+		ReleaseFunc:    func() {},
 	}, nil
 }
 
@@ -1981,4 +1984,13 @@ func newResolverWithPricingConfig(t *testing.T, cards []routing.ModelPricingEntr
 // ForGroup returns the read failure used to exercise catalogue error propagation.
 func (creativeAttributeFailureRepo) ForGroup(context.Context, int64) (*routing.ModelAttributeConfig, error) {
 	return nil, errors.New("attribute store unavailable")
+}
+
+// creativeTestPermissions preserves unconfigured fixtures while matching
+// explicit group entry restrictions used by production discovery.
+func creativeTestPermissions(value *routing.Group) func(protocol.ProtocolID) bool {
+	if value.ResponsesImagePolicy == "" && value.ProtocolFallbacks == nil {
+		return nil
+	}
+	return value.AllowsClientProtocol
 }

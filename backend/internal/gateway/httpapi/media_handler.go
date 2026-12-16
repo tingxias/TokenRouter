@@ -16,7 +16,9 @@ import (
 
 	"github.com/TokenFlux/TokenRouter/internal/billing/pricing"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/media"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/requeststate"
 	"github.com/TokenFlux/TokenRouter/internal/routing"
+	"github.com/TokenFlux/TokenRouter/internal/upstream"
 	"github.com/TokenFlux/TokenRouter/internal/upstream/grok"
 )
 
@@ -89,8 +91,8 @@ type GenerationHTTPInput struct {
 	// bytes. The request adapter shares that storage across serial attempts
 	// and captures completion before request exit; callers keep it stable
 	// during execution.
-	Parsed *media.ImageRequest // parsed image request state
-	Body   []byte              // original media request bytes
+	Parsed *upstream.ImageRequest // parsed image request state
+	Body   []byte                 // original media request bytes
 	// RequestModel keeps the parsed model; RoutingModel is the entry's
 	// selection model, which Images group-maps before construction.
 	// SessionHash retains an explicit client identity or a saved-video
@@ -228,13 +230,10 @@ type MediaHTTPPorts interface {
 	// Key identity. Callers require a positive returned ID for lookup; an
 	// error or absent identity produces the same client not-found response.
 	ResolveVideoProvider(context.Context, *int64, string, int64, int64) (int64, error)
-	// RewriteGrok replaces the selected media model while retaining request
-	// content encoding. It returns forwarding bytes and their content type,
-	// so callers pass both together to the current platform attempt.
-	RewriteGrok([]byte, string, string) ([]byte, string, error)
 	// RewriteSeedance replaces the top-level model while preserving the Ark
-	// content payload and its JSON representation.
-	RewriteSeedance([]byte, string, string) ([]byte, string, error)
+	// content payload and its JSON representation. Callers pass a validated
+	// creation body and a nonempty mapped model.
+	RewriteSeedance([]byte, string) []byte
 }
 
 // MediaHandler orders media HTTP admission before delegating provider
@@ -308,9 +307,13 @@ func (h *MediaHandler) Images(c *gin.Context) {
 		return
 	}
 	h.ports.ObserveRequest(c, "", false, false)
-	parsed, err := media.ParseImageRequest(c.Request.URL.Path, c.GetHeader("Content-Type"), body, false)
+	parsed, err := upstream.ParseImageRequest(c.Request.URL.Path, c.GetHeader("Content-Type"), body)
 	if err != nil {
-		h.ports.Error(c, 400, "invalid_request_error", err.Error())
+		status := http.StatusBadRequest
+		if errors.Is(err, upstream.ErrImagePartTooLarge) {
+			status = http.StatusRequestEntityTooLarge
+		}
+		h.ports.Error(c, status, "invalid_request_error", err.Error())
 		return
 	}
 	if parsed.Model == "" {
@@ -320,26 +323,24 @@ func (h *MediaHandler) Images(c *gin.Context) {
 		}
 	}
 	requestModel := parsed.Model
+	imageCtx := requeststate.WithClientProtocol(c.Request.Context(), parsed.Protocol())
+	c.Request = c.Request.WithContext(requeststate.WithImageIntent(imageCtx, parsed.ImageIntent()))
 	_, mapping := h.ports.Plan(c, requestModel, true)
 	routingModel := strings.TrimSpace(mapping.MappedModel)
 	if routingModel == "" {
 		routingModel = strings.TrimSpace(requestModel)
 	}
-	// The group-mapped name may still be a provider alias. Image
-	// eligibility is checked against each candidate's final upstream model.
-	routed := *parsed
-	routed.Model = routingModel
-	parsed.RequiredCapability = media.ClassifyImageCapability(&routed)
-	log = log.With(zap.String("model", requestModel), zap.Bool("stream", parsed.Stream), zap.Bool("multipart", parsed.Multipart), zap.String("capability", string(parsed.RequiredCapability)), zap.String("img_quality", parsed.Quality), zap.String("img_size", parsed.Size))
+	log = log.With(zap.String("model", requestModel), zap.Bool("stream", parsed.Stream), zap.Bool("multipart", parsed.Multipart), zap.String("img_quality", parsed.Image.Quality), zap.String("img_size", parsed.Image.Size))
 	if !access.ImagesAllowed {
 		h.ports.ImagePolicyDenied(c)
 		h.ports.Error(c, 403, "permission_error", h.ports.ImagePermissionMessage())
 		return
 	}
-	if h.ports.Moderate(c, log, subject, requestModel, parsed.ModerationBody()) {
+	review := parsed.ModerationBody()
+	if h.ports.Moderate(c, log, subject, requestModel, review) {
 		return
 	}
-	h.ports.CyberSnapshot(c, parsed.ModerationBody())
+	h.ports.CyberSnapshot(c, review)
 	release, ok := h.ports.AcquireImage(c, streamStarted)
 	if !ok {
 		return
@@ -554,10 +555,11 @@ func (h *MediaHandler) SeedanceTask(c *gin.Context, operation, taskID string) {
 	if routingModel == "" {
 		routingModel = requestModel
 	}
-	forwardBody, forwardType, err := media.RewriteMappedMediaBody(body, contentType, mapping.Mapped, mapping.MappedModel, h.ports.RewriteSeedance)
-	if err != nil {
-		h.ports.Error(c, 400, "invalid_request_error", "Failed to rewrite request model")
-		return
+	forwardBody := body
+	if mapping.Mapped && strings.TrimSpace(mapping.MappedModel) != "" {
+		// Keep the original Ark JSON for completion, applying the group model
+		// only to the body forwarded to the provider.
+		forwardBody = h.ports.RewriteSeedance(body, mapping.MappedModel)
 	}
 	input := GenerationHTTPInput{
 		Seedance:          true,
@@ -569,7 +571,7 @@ func (h *MediaHandler) SeedanceTask(c *gin.Context, operation, taskID string) {
 		Mapping:           mapping,
 		Endpoint:          operation,
 		RequestID:         taskID,
-		ContentType:       forwardType,
+		ContentType:       contentType,
 		SeedanceOperation: operation,
 		BoundProviderID:   boundProviderID,
 	}
@@ -727,7 +729,7 @@ func (h *MediaHandler) GrokMedia(c *gin.Context, endpoint, requestID string) {
 		}
 	}
 	ctx, mapping := h.ports.Plan(c, routingModel, false)
-	forwardBody, forwardType, err := media.RewriteMappedMediaBody(body, contentType, mapping.Mapped, mapping.MappedModel, h.ports.RewriteGrok)
+	forwardBody, forwardType, err := media.RewriteMappedMediaBody(body, contentType, mapping.Mapped, mapping.MappedModel)
 	if err != nil {
 		h.ports.Error(c, 400, "invalid_request_error", "Failed to rewrite request model")
 		return

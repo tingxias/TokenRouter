@@ -5,6 +5,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/TokenFlux/TokenRouter/internal/billing"
 	"github.com/TokenFlux/TokenRouter/internal/billing/pricing"
 	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 )
@@ -18,6 +19,33 @@ func TestNormalizeResultUsesDecodedImageDimensions(t *testing.T) {
 	require.Equal(t, pricing.ImageBillingSize2K, result.ImageSize)
 	require.Equal(t, "1672x941", result.ImageOutputSize)
 	require.Equal(t, pricing.ImageSizeSourceOutput, result.ImageSizeSource)
+}
+
+// TestNormalizeResultMapsSentResolutionToBillingTier verifies that converted
+// pixel dimensions resolve to storage tiers, while an explicit intermediate
+// Grok SKU and the original resolution evidence stay available for pricing.
+func TestNormalizeResultMapsSentResolutionToBillingTier(t *testing.T) {
+	for _, tc := range []struct {
+		sent string // upstream resolution or dimensions captured for pricing
+		tier string // canonical tier expected in the usage row
+	}{
+		{sent: "1024x1024", tier: pricing.ImageBillingSize1K},
+		{sent: "2048x2048", tier: pricing.ImageBillingSize2K},
+		{sent: "1.5K", tier: pricing.ImageBillingSize1Point5K},
+	} {
+		t.Run(tc.sent, func(t *testing.T) {
+			result := &Result{
+				ImageCount:       1,
+				ImageOutputSizes: []string{"1024x768"},
+				ImageUsage:       &billing.ImageUsage{Resolution: tc.sent},
+			}
+			(&Recorder{}).normalizeResult(result, nil, true, "local-request")
+			require.Equal(t, tc.tier, result.ImageSize)
+			require.Equal(t, map[string]int{tc.tier: 1}, result.ImageSizeBreakdown)
+			require.Equal(t, "1024x768", result.ImageOutputSize)
+			require.Equal(t, tc.sent, result.ImageUsage.Resolution)
+		})
+	}
 }
 
 // TestResolveBillingServiceTier compares requested and observed tier names

@@ -751,12 +751,7 @@ import { supportsUpstreamUsageQuery } from '@/utils/upstreamUsage'
 import { downloadJsonBlob, formatExportTimestamp } from '@/utils/download'
 import { usePersistedTableColumns } from '@/composables/usePersistedTableColumns'
 import { useSwipeSelect, type SwipeSelectVirtualContext } from '@/composables/useSwipeSelect'
-import {
-  useStepUp,
-  isStepUpBlocked,
-  isStepUpCancelled,
-  stepUpBlockReason,
-} from '@/composables/useStepUp'
+import { useStepUp, isStepUpBlocked, isStepUpCancelled } from '@/composables/useStepUp'
 import TotpStepUpDialog from '@/components/auth/TotpStepUpDialog.vue'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import TablePageLayout from '@/components/layout/TablePageLayout.vue'
@@ -2136,11 +2131,7 @@ const handleExportData = async () => {
     if (isStepUpCancelled(error)) {
       // Cancellation is the administrator declining verification, so close the export flow without displaying an additional request-error notification.
     } else if (isStepUpBlocked(error)) {
-      appStore.showError(
-        stepUpBlockReason(error) === 'STEP_UP_ADMIN_API_KEY_FORBIDDEN'
-          ? t('stepUp.adminApiKeyForbidden')
-          : t('stepUp.notEnabled'),
-      )
+      appStore.showError(t('stepUp.notEnabled'))
     } else {
       appStore.showError(error?.message || t('admin.providers.dataExportFailed'))
     }

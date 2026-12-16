@@ -18,6 +18,7 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/gateway/requeststate"
 	textflow "github.com/TokenFlux/TokenRouter/internal/gateway/text"
 	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry/logging"
+	"github.com/TokenFlux/TokenRouter/internal/pkg/apperror"
 	"github.com/TokenFlux/TokenRouter/internal/protocol"
 	protocolgemini "github.com/TokenFlux/TokenRouter/internal/protocol/gemini"
 	"github.com/TokenFlux/TokenRouter/internal/protocol/ir"
@@ -55,7 +56,8 @@ type nativeGeminiAttemptBridge struct {
 	stream            bool // native client streaming intent
 	// native HTTP capacity helper
 	geminiConcurrency *gatewayhttp.ConcurrencyHelper
-	useDigestFallback bool // digest affinity persistence enabled
+	acquireImage      func() bool // optional admission for inferred image-only models
+	useDigestFallback bool        // digest affinity persistence enabled
 	// geminiDigestChain stores the current digest chain; geminiPrefixHash
 	// stores its transcript prefix hash; geminiSessionUUID is the session
 	// identifier; matchedDigestChain names the previously matched chain.
@@ -120,6 +122,12 @@ func (b *nativeGeminiAttemptBridge) Select(excluded map[int64]struct{}) (textflo
 // in their message and may record routing capacity limitation before Google
 // error output.
 func (b *nativeGeminiAttemptBridge) FirstSelectionFailure(err error, _ bool) {
+	if routing.IsModelAttributeError(err) {
+		failure := apperror.FromError(err)
+		gatewayhttp.MarkOpsClientBusinessLimited(b.c, gatewayhttp.OpsClientBusinessLimitedReasonLocalFeatureGate)
+		gatewayhttp.WriteGoogleError(b.c, int(failure.Code), failure.Message)
+		return
+	}
 	if handleGeminiGroupModelUnsupportedError(b.c, err) {
 		return
 	}
@@ -259,6 +267,9 @@ func (b *nativeGeminiAttemptBridge) Forward(state textflow.AttemptState) textflo
 		gatewayhttp.WriteGoogleError(b.c, http.StatusInternalServerError, "Failed to check model pricing")
 		return textflow.Outcome{Err: routeErr, Stop: true}
 	}
+	if b.acquireImage != nil && attemptProvider.Route.Image() && !b.acquireImage() {
+		return textflow.Outcome{Stop: true, Err: errors.New("image generation concurrency limit exceeded")}
+	}
 	if !nativeRoute {
 		b.lastAttemptConverted = true
 		return b.forwardConvertedAttempt(requestCtx, attemptProvider)
@@ -355,7 +366,9 @@ func resolveGeminiAttemptTarget(
 	}
 	switch target.Record.Platform {
 	case capability.PlatformGemini, capability.PlatformAntigravity:
-		return target, true, nil
+		if !requeststate.ImageIntentFromContext(ctx).Infer {
+			return target, true, nil
+		}
 	}
 	resolved, err := gatewaycapture.ProviderForProtocolAttempt(ctx, target)
 	if err != nil {

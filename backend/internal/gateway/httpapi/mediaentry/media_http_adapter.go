@@ -314,18 +314,11 @@ func (p mediaHTTPAdapter) ResolveVideoProvider(ctx context.Context, groupID *int
 	return p.h.bindings.VideoTasks().ResolveGrokMediaVideoRequestProvider(ctx, groupID, id, userID, keyID)
 }
 
-// RewriteGrok delegates media model replacement and returns forwarding bytes
-// with their content type. Callers handle the codec error before execution
-// and keep both returned values paired when constructing the platform
-// attempt.
-func (p mediaHTTPAdapter) RewriteGrok(body []byte, contentType, model string) ([]byte, string, error) {
-	return gatewayadapter.GrokMediaCodec().RewriteGrokMediaRequestModel(body, contentType, model)
-}
-
 // RewriteSeedance changes only the top-level model in a valid native JSON
-// request. Ark's content array and all other request fields remain untouched.
-func (p mediaHTTPAdapter) RewriteSeedance(body []byte, contentType, model string) ([]byte, string, error) {
-	return openaiwire.ReplaceModelInBody(body, model), contentType, nil
+// request. It preserves the Ark content array and other request fields for
+// the selected provider.
+func (p mediaHTTPAdapter) RewriteSeedance(body []byte, model string) []byte {
+	return openaiwire.ReplaceModelInBody(body, model)
 }
 
 // AuxiliaryHTTPHandler constructs auxiliary media routes using this Runtime's

@@ -13,14 +13,10 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/routing"
 )
 
-// Chained mapping fixtures distinguish the public request name, group mapping,
-// and final upstream image name. Selection and release counters show which
-// restriction stage rejects a route, while executing a prepared target checks
-// that later mapping mutation cannot change its fixed model.
+// executor_test.go verifies group policy admission and provider slot release.
 
-// TestCreativeExecutorGroupPolicyUsesFinalModel prepares chained group and
-// provider mappings for each image platform. Executing after the mapping
-// changes still sends the prepared final model and resolves it only once.
+// TestCreativeExecutorGroupPolicyUsesFinalModel verifies that preparation
+// checks the final model once and leaves execution to the selected callback.
 func TestCreativeExecutorGroupPolicyUsesFinalModel(t *testing.T) {
 	for _, platform := range []string{PlatformOpenAI, PlatformGemini, PlatformGrok} {
 		t.Run(platform, func(t *testing.T) {
@@ -32,40 +28,39 @@ func TestCreativeExecutorGroupPolicyUsesFinalModel(t *testing.T) {
 			}}
 			mapping := map[string]string{"provider-alias": final, final: "forbidden-provider-hop"}
 			calls := 0
-			selectProvider := func(_ context.Context, run CreativeRun) (*Selection, error) {
+			var admitted string
+			selectProvider := func(_ context.Context, selected string, run CreativeRun) (*Selection, error) {
+				require.Equal(t, platform, selected)
 				require.Equal(t, "draw", run.Model, "调度器仍从原始请求模型解析分组规则")
 				return &Selection{
-					ResolveAttributes: func(_ context.Context, model string) (modelrules.Resolution, error) {
-						return testkit.OfflineView().Resolve(modelrules.Target{Model: model}, modelcatalog.Attributes{}), nil
-					},
 					ProviderID: 55, Platform: platform, Acquired: true,
-					ResolveModel: func(_ context.Context, model string) string {
+					Resolve: func(_ context.Context, model string) (modelrules.Resolution, error) {
 						require.Equal(t, "provider-alias", model)
 						calls++
-						return mapping[model]
+						admitted = mapping[model]
+						return testkit.OfflineView().Resolve(modelrules.Target{Model: admitted}, modelcatalog.Attributes{}), nil
 					},
-					Execute: func(_ context.Context, _ CreativeRun, _ CreativeRunPayload, model string) ([]CreativeOutput, error) {
-						require.Equal(t, final, model, "发送的必须是通过上游白名单检查的模型")
-						return []CreativeOutput{{Mime: "image/png", Bytes: []byte("image")}}, nil
+					ExecuteAttempt: func(context.Context, CreativeRun, CreativeRunPayload) (*CreativeExecuteResult, error) {
+						require.Equal(t, final, admitted, "发送的必须是通过上游白名单检查的模型")
+						return &CreativeExecuteResult{UpstreamModel: admitted, Outputs: []CreativeOutput{{Mime: "image/png", Bytes: []byte("image")}}}, nil
 					},
 				}, nil
 			}
 			executor := &Executor{
 				Group:  func(context.Context, int64) (*ExecutionGroup, error) { return group, nil },
-				OpenAI: selectProvider, Gemini: selectProvider, Grok: selectProvider,
+				Select: selectProvider,
 			}
 			run := CreativeRun{Platform: platform, GroupID: 12, Model: "draw", Operation: CreativeOperationGenerate}
-			prepared, err := executor.Prepare(context.Background(), run)
+			prepared, err := executor.Prepare(context.Background(), run, CreativeRunPayload{})
 			require.NoError(t, err)
 			require.Equal(t, final, prepared.UpstreamModel)
 			require.Equal(t, platform, prepared.Platform)
-			// Change the provider mapping after preparation to
-			// detect any remapping during
-			// execution; the target callback still expects the
-			// final model already selected.
+			// The callback owns execution-time revalidation. The preparation
+			// layer must not apply its old mapping again.
 			mapping["provider-alias"] = "changed-after-prepare"
-			_, err = prepared.Target.Execute(context.Background(), run, CreativeRunPayload{})
+			result, err := prepared.Target.Execute(t.Context(), run, CreativeRunPayload{})
 			require.NoError(t, err)
+			require.Equal(t, final, result.UpstreamModel)
 			require.Equal(t, 1, calls)
 		})
 	}
@@ -100,26 +95,26 @@ func TestCreativeExecutorGroupPolicyRestrictionStages(t *testing.T) {
 			}}
 			executor := &Executor{
 				Group: func(context.Context, int64) (*ExecutionGroup, error) { return group, nil },
-				OpenAI: func(context.Context, CreativeRun) (*Selection, error) {
+				Select: func(_ context.Context, platform string, _ CreativeRun) (*Selection, error) {
+					if platform != PlatformOpenAI {
+						return nil, nil
+					}
 					selected++
 					return &Selection{
-						ResolveAttributes: func(_ context.Context, model string) (modelrules.Resolution, error) {
-							return testkit.OfflineView().Resolve(modelrules.Target{Model: model}, modelcatalog.Attributes{}), nil
-						},
 						Acquired: true, Platform: PlatformOpenAI,
 						Release: func() { released++ },
-						ResolveModel: func(_ context.Context, model string) string {
+						Resolve: func(_ context.Context, model string) (modelrules.Resolution, error) {
 							if tc.disabled {
 								require.Equal(t, "gpt-image-1", model)
-								return model
+								return testkit.OfflineView().Resolve(modelrules.Target{Model: model}, modelcatalog.Attributes{}), nil
 							}
 							require.Equal(t, "group-model", model)
-							return "gpt-image-2"
+							return testkit.OfflineView().Resolve(modelrules.Target{Model: "gpt-image-2"}, modelcatalog.Attributes{}), nil
 						},
 					}, nil
 				},
 			}
-			prepared, err := executor.Prepare(context.Background(), CreativeRun{GroupID: 12, Model: "gpt-image-1"})
+			prepared, err := executor.Prepare(context.Background(), CreativeRun{GroupID: 12, Model: "gpt-image-1"}, CreativeRunPayload{})
 			if tc.blocked {
 				require.Error(t, err)
 				require.False(t, IsRetryableCreativeError(err))
@@ -146,11 +141,11 @@ func TestCreativeExecutorGroupPolicyRestrictionStages(t *testing.T) {
 func TestCreativeExecutorPolicyReadFailureStopsSelection(t *testing.T) {
 	executor := &Executor{Group: func(context.Context, int64) (*ExecutionGroup, error) {
 		return nil, errors.New("group store unavailable")
-	}, OpenAI: func(context.Context, CreativeRun) (*Selection, error) {
+	}, Select: func(context.Context, string, CreativeRun) (*Selection, error) {
 		t.Fatal("无法取得分组策略时不能继续选提供商")
 		return nil, nil
 	}}
-	_, err := executor.Prepare(context.Background(), CreativeRun{GroupID: 12, Model: "gpt-image-1"})
+	_, err := executor.Prepare(context.Background(), CreativeRun{GroupID: 12, Model: "gpt-image-1"}, CreativeRunPayload{})
 	require.ErrorContains(t, err, "policy is unavailable")
 }
 

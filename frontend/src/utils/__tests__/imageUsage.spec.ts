@@ -58,18 +58,19 @@ describe('imageUsage input helpers', () => {
   })
 
   /**
-   * The 512 and 8K image resolution tiers are standard billing sizes alongside
-   * 1K, 2K, and 4K. Size and breakdown formatters must display 512 and 8K
-   * directly without a legacy unstandardized prefix and preserve ascending tier order.
+   * The image billing tiers include the 512 and 8K endpoints and the
+   * intermediate 1.5K SKU. The formatters render them as standard sizes and
+   * order their breakdown entries by resolution.
    */
-  it('recognizes 512 and 8K billing tiers in size labels and tier breakdowns', () => {
+  it('recognizes 512, 1.5K, and 8K billing tiers in size labels and tier breakdowns', () => {
     const t = (key: string) => key
     expect(formatImageBillingSize({ image_size: '512' }, t)).toBe('512')
+    expect(formatImageBillingSize({ image_size: '1.5K' }, t)).toBe('1.5K')
     expect(formatImageBillingSize({ image_size: '8K' }, t)).toBe('8K')
     expect(
       formatImageSizeBreakdown({
-        image_size_breakdown: { '8K': 1, '4K': 1, '512': 2, '1K': 1 },
+        image_size_breakdown: { '8K': 1, '4K': 1, '512': 2, '1K': 1, '1.5K': 3 },
       }),
-    ).toBe('512 x 2, 1K x 1, 4K x 1, 8K x 1')
+    ).toBe('512 x 2, 1K x 1, 1.5K x 3, 4K x 1, 8K x 1')
   })
 })
