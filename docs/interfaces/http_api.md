@@ -268,11 +268,11 @@ RequestLogger
 <a id="subscription_self_revoke_api"></a>
 ### 订阅自助撤销
 
-`POST /api/v1/subscriptions/:id/revoke` 需要用户 JWT，提供带额度条件的自助撤销：
+`GET /api/v1/subscriptions` 在每条记录中返回布尔字段 `can_self_revoke`，按当前状态和重置后的周期用量计算。用户端据此展示撤销入口。提交 `POST /api/v1/subscriptions/:id/revoke` 需要用户 JWT，服务端重新校验资格。
 
-- 准入与事务：仅接受当前用户本人、处于 `active` 且最高层有限额度已用完的订阅。成功时在事务内撤销当前记录，让同套餐下一份 pending 订阅提前生效，并自动改绑指向原订阅的 Key。
+- 准入与事务：仅接受本人处于 `active` 且最长有限额度周期用量超过 90% 的订阅。周期选择、接续和 Key 改绑见[用户自助撤销](../domains/payments_and_entitlements.md#subscription_self_revoke)。
 - 响应结构：`data` 为 `{ revoked_subscription_id, replacement_subscription_id, rebound_api_key_count }`；无接续订阅时 `replacement_subscription_id` 为 `null`，改绑数为 `0`。
-- 错误与边界：订阅不存在或不属于当前用户返回 `SUBSCRIPTION_NOT_FOUND`；非 `active` 返回 `409 SUBSCRIPTION_NOT_ACTIVE`；最高层额度仍有余或不限额返回 `409 SUBSCRIPTION_QUOTA_NOT_EXHAUSTED`。撤销不退款，用户端无恢复接口。
+- 错误与边界：订阅不存在或不属于当前用户返回 `SUBSCRIPTION_NOT_FOUND`，非 `active` 返回 `409 SUBSCRIPTION_NOT_ACTIVE`，用量未超过门槛或不限额返回 `409 SUBSCRIPTION_QUOTA_NOT_EXHAUSTED`。撤销不退款，用户端无恢复接口。
 
 <a id="usage_export_tasks_api"></a>
 ### 使用记录后台导出与统计筛选
@@ -366,8 +366,24 @@ RequestLogger
 | Gemini / Google | HTTP code、message、status | `PERMISSION_DENIED` |
 
 - 分组禁用客户端协议时，在提供商选择、计费、重试和 fallback 之前返回 403 并记录 `LocalPolicyDenied`。模型列表 GET 不受生成协议开关限制。
-- 对话费用保护：单次预估超上限返回 `400`（`request_cost_limit_exceeded`），仅因并发预占不足返回 `429`（`rate_limit_exceeded`），排除预占仍不足返回 `403`，见[对话费用保护](../domains/routing_and_billing.md#chat_cost_guard)。
 - 错误响应隐去上游凭据、代理 URL、原始 service account、数据库错误和未脱敏请求正文。流式响应一旦开始，无法再写普通 JSON 错误，只能按流协议结束或发送协议允许的错误事件。
+
+<a id="chat_cost_errors"></a>
+### 对话费用保护拒绝
+
+仅[对话费用保护](../domains/routing_and_billing.md#chat_cost_guard)在转发前拦截的下列四类请求使用英文金额提示，并以 `No charges were incurred.` 结尾。普通 RPM、其他资金准入、服务故障和已经转发的请求均不附加该提示。
+
+| HTTP | 错误码 | 提示内容 |
+| --- | --- | --- |
+| 400 | `request_cost_limit_exceeded` | 预估费用与单次上限，建议缩短对话或换用低价模型 |
+| 429 | `concurrent_quota_exceeded` | 预估费用与当前可用额度，建议等待其他请求结束后重试 |
+| 403 | `insufficient_estimated_quota` | 预估费用与可用额度，建议缩短对话或充值，自动结算另建议购买订阅 |
+| 403 | `insufficient_subscription_quota` | 预估费用与指定订阅剩余额度，建议缩短对话或切换订阅，符合条件的本人另提示可在面板撤销 |
+
+- 金额使用站点余额单位的英文显示名，缺少译文时回退到站点原文。默认两位小数，小额和相近的费用按需提高精度。不披露透支容忍值或估算系数。
+- OpenAI 与 Anthropic 在 `error.code` 返回错误码。已提交的 SSE 保留 HTTP 状态，Responses 使用 `response.failed` 的 `response.error`，Chat 与 Messages 使用 `event: error`。
+- Gemini 原生与转换路径保留 Google 数值 `error.code` 与 `status`，在 `error.details` 的 `google.rpc.ErrorInfo` 中提供大写 `reason` 和原码 `metadata.code`，流式为纯 data 帧。
+- Responses WebSocket 先发 `type: error` 文本事件，含 `status` 与完整 `error` 对象，再以 1008 关闭。关闭原因只含错误码和未扣费提示，保持在网关 120 字节限制内。
 
 ### 使用记录性能观测与计时
 
