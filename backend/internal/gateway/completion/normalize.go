@@ -17,6 +17,10 @@ import (
 // Image dimensions are normalized before cost calculation so decoded output
 // sizes can determine the billing tier. normalizeResult mutates the captured
 // result, then emits a downgrade event using the executing provider's identity.
+// A provider-supplied named image tier can override measured dimensions when its
+// price is independent of output size. The resulting tier is copied to the
+// image-usage pricing record before price resolution, provider-cost calculation,
+// and persistence use it.
 
 // ServiceTierBillingResolution records normalized request, response, and charge
 // tiers selected for a completed attempt.
@@ -99,15 +103,10 @@ func (s *Recorder) normalizeResult(r *Result, a *ProviderSnapshot, openAI bool, 
 		if len(sizes) == 0 && strings.TrimSpace(r.ImageOutputSize) != "" {
 			sizes = []string{r.ImageOutputSize}
 		}
-		v := pricing.ResolveImageBillingSize(input, sizes)
+		v := pricing.ResolveImageCharge(input, sizes, r.FixedImageTier, r.ImageCount)
 		if r.ImageUsage != nil {
-			// The sent resolution can identify a priced SKU or pixel dimensions.
-			// Keep that evidence for pricing and store its canonical billing tier.
-			if tier, ok := pricing.ClassifyImageBillingTier(r.ImageUsage.Resolution); ok {
-				v.BillingSize = tier
-				v.Source = pricing.ImageSizeSourceInput
-				v.Breakdown = map[string]int{tier: r.ImageCount}
-			}
+			// Canonicalize before pricing so rates, provider cost, and usage records share one tier.
+			r.ImageUsage.Resolution = v.BillingSize
 		}
 		r.ImageSize, r.ImageInputSize, r.ImageOutputSize, r.ImageSizeSource, r.ImageSizeBreakdown = v.BillingSize, v.InputSize, v.OutputSize, v.Source, v.Breakdown
 	}
