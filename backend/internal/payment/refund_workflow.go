@@ -56,10 +56,12 @@ func (s *RefundWorkflow) ExecuteRefund(ctx context.Context, p *RefundPlan) (*Ref
 	if err != nil {
 		return nil, err
 	}
-	s.notifyRefundLifecycle(p.Order, PaymentLifecycleEventRefunding, OrderStatusRefunding, p.Order.Status, "admin", "refund preparation committed", p.GatewayAmount)
 	// The preparation transaction has returned before this provider call.
 	// External progress can therefore survive a later completion or compensation
 	// error in its separate transaction.
+	if p.OperationID == "" && receipt != nil {
+		p.OperationID = receipt.OperationID
+	}
 	resp, err := s.GwRefund(ctx, p)
 	// Persist a known reference before changing rights again. If that write
 	// fails, preserve the preparation for recovery without a second submission.
@@ -119,12 +121,13 @@ func (s *RefundWorkflow) FinishRefund(ctx context.Context, p *RefundPlan, r *Ref
 			// a terminal result. Only the order changes in this transaction.
 			compensate = func(context.Context, RefundRights, *RefundPlan) error { return nil }
 		}
-		if err := s.store.CompensateRefund(ctx, p, r, RefundResponseID(resp), "", compensate); err != nil {
+		pendingCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), refundLocalRecoveryTimeout)
+		defer cancel()
+		if err := s.store.CompensateRefund(pendingCtx, p, r, RefundResponseID(resp), "", compensate); err != nil {
 			return nil, RefundRecoveryRequired("could not record pending refund")
 		}
 		p.BalanceToDeduct = 0
 		p.SubDaysToDeduct = 0
-		s.notifyRefundLifecycle(p.Order, PaymentLifecycleEventRefundPending, OrderStatusRefundPending, OrderStatusRefunding, "provider", "provider reports refund pending", p.GatewayAmount)
 		return &RefundResult{Status: RefundResultPending, Warning: "gateway refund is pending confirmation"}, nil
 	}
 	var finalize RefundMutation
@@ -133,16 +136,13 @@ func (s *RefundWorkflow) FinishRefund(ctx context.Context, p *RefundPlan, r *Ref
 		// both its marker and the channel reference available for another query.
 		finalize = ApplyRefundDeduction
 	}
-	result, err := s.store.CompleteRefund(ctx, p, r, finalize)
+	completeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), refundLocalRecoveryTimeout)
+	defer cancel()
+	result, err := s.store.CompleteRefund(completeCtx, p, r, finalize)
 	if err != nil {
 		s.runtime.Warn("refund: completion failed", "orderID", p.OrderID, "error", err)
 		return nil, RefundRecoveryRequired("could not record the confirmed refund")
 	}
-	status := OrderStatusRefunded
-	if p.RefundAmount < p.Order.Amount {
-		status = OrderStatusPartiallyRefunded
-	}
-	s.notifyRefundLifecycle(p.Order, PaymentLifecycleEventRefunded, status, OrderStatusRefunding, "provider", "provider confirmed refund", p.GatewayAmount)
 	return result, nil
 }
 
@@ -167,39 +167,7 @@ func (s *RefundWorkflow) compensateFailure(ctx context.Context, p *RefundPlan, r
 		s.runtime.Warn("refund: compensation failed", "orderID", p.OrderID, "providerError", cause, "error", err)
 		return nil, RefundRecoveryRequired("could not restore the prepared entitlement")
 	}
-	s.notifyRefundLifecycle(p.Order, PaymentLifecycleEventRefundFailed, p.Order.Status, OrderStatusRefunding, "provider", "provider refund failed", p.GatewayAmount)
 	return &RefundResult{Status: RefundResultFailed, Warning: "gateway failed: " + cause.Error() + ", rolled back"}, nil
-}
-
-// notifyRefundLifecycle submits one completed refund outcome with the saved order context.
-func (s *RefundWorkflow) notifyRefundLifecycle(order *Order, eventType PaymentLifecycleEventType, status, previousStatus, actor, reason string, refundAmount float64) {
-	if order == nil || s.runtime.PaymentLifecycle == nil {
-		return
-	}
-	s.runtime.PaymentLifecycle(PaymentLifecycleEvent{
-		Type:           eventType,
-		OrderID:        order.ID,
-		UserID:         order.UserID,
-		OutTradeNo:     order.OutTradeNo,
-		TradeNo:        order.PaymentTradeNo,
-		OrderType:      order.OrderType,
-		PaymentType:    GetBasePaymentType(order.PaymentType),
-		Status:         status,
-		PreviousStatus: previousStatus,
-		Reason:         reason,
-		Actor:          actor,
-		Amount:         order.PayAmount,
-		RefundAmount:   refundAmount,
-		Currency:       PaymentOrderCurrency(order),
-		OccurredAt:     s.runtime.Now(),
-	})
-}
-
-// QueryAndFinalizeRefund reconciles an order using the refund evidence already
-// saved locally. It returns the same recovery guidance as the administrative
-// lookup when the provider cannot verify the existing attempt.
-func (s *RefundWorkflow) QueryAndFinalizeRefund(ctx context.Context, id int64) (*RefundResult, error) {
-	return s.QueryAndFinalizeRefundWithReference(ctx, id, "")
 }
 
 // QueryAndFinalizeRefundWithReference queries an existing pending or recoverable refunding
@@ -324,7 +292,6 @@ func (s *RefundWorkflow) QueryAndFinalizeRefundWithReference(ctx context.Context
 		if current.Status != OrderStatusRefundFailed {
 			return nil, apperror.Conflict("CONFLICT", "order status changed")
 		}
-		s.notifyRefundLifecycle(current, PaymentLifecycleEventRefundFailed, OrderStatusRefundFailed, OrderStatusRefundPending, "provider", "provider confirmed refund failure", amount)
 		return &RefundResult{Status: RefundResultFailed, Warning: "gateway refund failed: " + err.Error()}, nil
 	}
 	if receipt != nil {
@@ -351,16 +318,7 @@ func (s *RefundWorkflow) QueryAndFinalizeRefundWithReference(ctx context.Context
 // current status, version, and operation identity before recovering
 // compensated rights and writing success.
 func (s *RefundWorkflow) FinalizePendingRefundSuccess(ctx context.Context, p *RefundPlan) (*RefundResult, error) {
-	result, err := s.store.CompleteRefund(ctx, p, nil, ApplyRefundDeduction)
-	if err != nil {
-		return nil, err
-	}
-	status := OrderStatusRefunded
-	if p.RefundAmount < p.Order.Amount {
-		status = OrderStatusPartiallyRefunded
-	}
-	s.notifyRefundLifecycle(p.Order, PaymentLifecycleEventRefunded, status, OrderStatusRefundPending, "provider", "provider confirmed refund", p.GatewayAmount)
-	return result, nil
+	return s.store.CompleteRefund(ctx, p, nil, ApplyRefundDeduction)
 }
 
 // PrepareRefundRights pauses the purchased subscription or applies the planned

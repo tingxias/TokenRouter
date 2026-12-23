@@ -10,6 +10,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"go.uber.org/zap"
 
+	"github.com/TokenFlux/TokenRouter/internal/protocol"
 	"github.com/TokenFlux/TokenRouter/internal/upstream/deepseek"
 )
 
@@ -20,9 +21,9 @@ import (
 // ASR multipart uploads, run content moderation on extracted text, and present
 // terminal errors when no upstream response was committed.
 
-// maxDeepSeekMultipartBodyBytes bounds OCR and ASR multipart uploads to 100 MiB
-// of media plus 4 MiB of multipart framing before buffering into memory.
-const maxDeepSeekMultipartBodyBytes = 104 << 20
+// deepSeekUploadBodyLimit includes 100 MiB of media plus multipart framing
+// overhead for DeepSeek OCR and ASR uploads.
+const deepSeekUploadBodyLimit = 104 << 20
 
 // DeepSeekToolsHTTPExecution runs one DeepSeek standalone tool failover loop
 // and presents its terminal error when no output has been written.
@@ -44,6 +45,12 @@ type DeepSeekToolsHTTPPorts interface {
 	// ModerateDeepSeekTool checks extracted query, URL, or TTS text and reports
 	// whether the request was blocked with a client error already written.
 	ModerateDeepSeekTool(c *gin.Context, log *zap.Logger, model string, text string) bool
+}
+
+// deepSeekToolIsMultipart reports whether id accepts bounded binary multipart
+// uploads so raw PDF, image, or audio payloads stay out of parse diagnostics.
+func deepSeekToolIsMultipart(id protocol.ProtocolID) bool {
+	return id == protocol.ProtocolDeepSeekOCR || id == protocol.ProtocolDeepSeekASR
 }
 
 // DeepSeekSearch handles POST /v1/tools/search and its /tools/search alias.
@@ -125,11 +132,11 @@ func (h *AuxiliaryHandler) handleDeepSeekTool(c *gin.Context, kind deepseek.Tool
 		h.ports.Error(c, failure.Status, failure.Code, failure.Message)
 		return
 	}
-	isMultipartMedia := kind == deepseek.ToolOCR || kind == deepseek.ToolASR
+	multipart := deepSeekToolIsMultipart(kind.ProtocolID())
 	// Cap OCR and ASR multipart bodies below the general gateway limit so oversized
 	// uploads fail with 413 before PrepareToolRequest parses multipart parts.
-	if isMultipartMedia && c.Request != nil && c.Request.Body != nil {
-		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxDeepSeekMultipartBodyBytes)
+	if multipart && c.Request != nil && c.Request.Body != nil {
+		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, deepSeekUploadBodyLimit)
 	}
 	body, ok := h.base.readBody(c)
 	if !ok {
@@ -139,7 +146,7 @@ func (h *AuxiliaryHandler) handleDeepSeekTool(c *gin.Context, kind deepseek.Tool
 	if err != nil {
 		// Suppress raw body logging on OCR and ASR multipart uploads so binary PDF,
 		// image, or audio bytes are never emitted into structured parse-error logs.
-		if !isMultipartMedia {
+		if !multipart {
 			h.ports.ParseFailure(log, body)
 		}
 		errMsg := RequestBodyParseErrorMessage(err)

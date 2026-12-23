@@ -10,17 +10,19 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/TokenFlux/TokenRouter/internal/egress"
+	gatewayexecution "github.com/TokenFlux/TokenRouter/internal/gateway/execution"
 	gatewayprovider "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
-	openaiexecution "github.com/TokenFlux/TokenRouter/internal/gateway/provider/openaiforward"
+	gatewayresponses "github.com/TokenFlux/TokenRouter/internal/gateway/provider/responses"
 	"github.com/TokenFlux/TokenRouter/internal/protocol"
 	"github.com/TokenFlux/TokenRouter/internal/protocol/convert"
+	"github.com/TokenFlux/TokenRouter/internal/protocol/ir"
 	"github.com/TokenFlux/TokenRouter/internal/provider/modelrules"
 	"github.com/TokenFlux/TokenRouter/internal/upstream"
 	"github.com/TokenFlux/TokenRouter/internal/upstream/openai"
 )
 
 // openai_response_converted_ports.go adapts OpenAITextExecutor attempt state to
-// openaiforward.ConvertedResponsesPorts for merged IR Responses execution.
+// responses.ConvertedResponsesPorts for merged IR Responses execution.
 // Sharing openAIChatExecutionAdapter's transport, credential, session, and
 // policy methods keeps provider selection and error handling identical while
 // resolving model rules directly from raw request bytes for convert.Exchange.
@@ -62,17 +64,12 @@ func (s *OpenAITextExecutor) newConvertedResponsesAdapterForSource(
 	}
 }
 
-// PrepareMessages resolves the selected attempt provider, resets request
-// observations, and returns its Messages capability profile and dispatch target.
-// Identity or route lookup errors abort execution before parsing client bytes.
-func (p *openAIConvertedResponsesAdapter) PrepareMessages(ctx context.Context) (openaiexecution.MessagesProfile, openaiexecution.Dispatch, error) {
-	return p.Prepare(ctx)
+func (p *openAIConvertedResponsesAdapter) SendResponses(ctx context.Context, in gatewayprovider.ResponsesInput) (*gatewayexecution.Observation, error) {
+	return gatewayresponses.RunConvertedResponses(ctx, in, p)
 }
 
-// DispatchMessages delegates non-Responses Messages routes to NativeMessages or
-// MessagesViaRawChat using the active attempt state and TLS routing matches.
-func (p *openAIConvertedResponsesAdapter) DispatchMessages(ctx context.Context, route openaiexecution.Dispatch, body []byte, key, model string) (*openaiexecution.Result, error) {
-	return p.Dispatch(ctx, route, body, key, model)
+func (p *openAIConvertedResponsesAdapter) Rebuild(ctx context.Context, in gatewayprovider.TextInput) (*gatewayexecution.Observation, error) {
+	return gatewayprovider.RunCompatibleText(ctx, in, p)
 }
 
 // SourceError marks response commitment on p.c and writes a local error in
@@ -94,22 +91,22 @@ func (p *openAIConvertedResponsesAdapter) SourceError(source protocol.ProtocolID
 // bytes and builds the target convert.Dialect for OpenAI Responses execution.
 // Successful attribute lookup updates p.provider.Capabilities on the attempt,
 // and missing HTTP requests fall back to context.Background().
-func (p *openAIConvertedResponsesAdapter) ResolveResponsesDialect(model string, body []byte) (convert.Dialect, error) {
+func (p *openAIConvertedResponsesAdapter) ResolveResponsesDialect(model string, body []byte) (ir.Dialect, error) {
 	ctx := context.Background()
 	if p.c != nil && p.c.Request != nil {
 		ctx = p.c.Request.Context()
 	}
 	res, err := p.modelResolutionFromBytes(ctx, model, body, "openai_responses")
 	if err != nil {
-		return convert.Dialect{}, err
+		return ir.Dialect{}, err
 	}
 	return gatewayprovider.ConversionDialect(ctx, p.provider, res, protocol.ProtocolOpenAIResponses), nil
 }
 
 // ConversionRuntime returns the default wall-clock and crypto/rand ID runtime
 // used by convert.Exchange.
-func (p *openAIConvertedResponsesAdapter) ConversionRuntime() convert.Runtime {
-	return convert.DefaultRuntime()
+func (p *openAIConvertedResponsesAdapter) ConversionRuntime() ir.Runtime {
+	return ir.DefaultRuntime()
 }
 
 // ConvertCursorResponsesToChat resolves target Chat Completions model rules for
@@ -166,7 +163,7 @@ func (p *openAIConvertedResponsesAdapter) MessagesEffortValue(clientEffort, mode
 // SourceErrorResponse formats upstream HTTP >= 400 rejections in source's
 // client envelope using the replayable error body installed on r. Callers
 // retain ownership of closing r.Body after handling returns.
-func (p *openAIConvertedResponsesAdapter) SourceErrorResponse(source protocol.ProtocolID, r *http.Response, model string) (*openaiexecution.Result, error) {
+func (p *openAIConvertedResponsesAdapter) SourceErrorResponse(source protocol.ProtocolID, r *http.Response, model string) (*gatewayexecution.Observation, error) {
 	switch source {
 	case protocol.ProtocolAnthropicMessages:
 		return p.ErrorResponse(r, model)

@@ -5,9 +5,9 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	forwardcore "github.com/TokenFlux/TokenRouter/internal/gateway/forward"
+	gatewayexecution "github.com/TokenFlux/TokenRouter/internal/gateway/execution"
 	gatewayprovider "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
-	openaiexecution "github.com/TokenFlux/TokenRouter/internal/gateway/provider/openaiforward"
+	gatewaymessages "github.com/TokenFlux/TokenRouter/internal/gateway/provider/messages"
 	"github.com/TokenFlux/TokenRouter/internal/protocol"
 )
 
@@ -28,13 +28,13 @@ func (s *OpenAITextExecutor) NativeMessages(
 	provider *gatewayprovider.ExecutionProvider,
 	body []byte,
 	defaultMappedModel string,
-) (*forwardcore.OpenAIResult, error) {
+) (*gatewayexecution.Observation, error) {
 	adapter := &openAINativeAnthropicAdapter{
 		openAIMessagesExecutionAdapter: &openAIMessagesExecutionAdapter{s: s, c: c, provider: provider},
-		kind:                           openaiexecution.NativeMessages,
+		kind:                           gatewaymessages.NativeMessages,
 	}
-	result, err := openaiexecution.ForwardNativeMessages(ctx, body, defaultMappedModel, adapter)
-	return openaiexecution.ToForwardResult(result), err
+	result, err := gatewaymessages.ForwardNativeMessages(ctx, body, defaultMappedModel, adapter)
+	return result.DetachUsage(), err
 }
 
 // NativeChat executes Chat input through the selected compatible Anthropic
@@ -46,13 +46,13 @@ func (s *OpenAITextExecutor) NativeChat(
 	provider *gatewayprovider.ExecutionProvider,
 	body []byte,
 	defaultMappedModel string,
-) (*forwardcore.OpenAIResult, error) {
+) (*gatewayexecution.Observation, error) {
 	adapter := &openAINativeAnthropicAdapter{
 		openAIMessagesExecutionAdapter: &openAIMessagesExecutionAdapter{s: s, c: c, provider: provider},
-		kind:                           openaiexecution.NativeChat,
+		kind:                           gatewaymessages.NativeChat,
 	}
-	result, err := openaiexecution.ForwardConvertedAnthropic(ctx, protocol.ProtocolOpenAIChatCompletions, body, defaultMappedModel, adapter)
-	out := openaiexecution.ToForwardResult(result)
+	result, err := gatewaymessages.ForwardConvertedAnthropic(ctx, protocol.ProtocolOpenAIChatCompletions, body, defaultMappedModel, adapter)
+	out := result.DetachUsage()
 	captureResponseModel(c, out)
 	return out, err
 }
@@ -66,7 +66,7 @@ func (s *OpenAITextExecutor) NativeResponses(
 	provider *gatewayprovider.ExecutionProvider,
 	body []byte,
 	defaultMappedModel string,
-) (*forwardcore.OpenAIResult, error) {
+) (*gatewayexecution.Observation, error) {
 	return s.ConvertedAnthropic(ctx, c, provider, protocol.ProtocolOpenAIResponses, body, defaultMappedModel)
 }
 
@@ -80,17 +80,17 @@ func (s *OpenAITextExecutor) ConvertedAnthropic(
 	source protocol.ProtocolID,
 	body []byte,
 	defaultMappedModel string,
-) (*forwardcore.OpenAIResult, error) {
-	kind := openaiexecution.NativeChat
+) (*gatewayexecution.Observation, error) {
+	kind := gatewaymessages.NativeChat
 	if source == protocol.ProtocolOpenAIResponses {
-		kind = openaiexecution.NativeResponses
+		kind = gatewaymessages.NativeResponses
 	}
 	adapter := &openAINativeAnthropicAdapter{
 		openAIMessagesExecutionAdapter: &openAIMessagesExecutionAdapter{s: s, c: c, provider: provider},
 		kind:                           kind,
 	}
-	result, err := openaiexecution.ForwardConvertedAnthropic(ctx, source, body, defaultMappedModel, adapter)
-	out := openaiexecution.ToForwardResult(result)
+	result, err := gatewaymessages.ForwardConvertedAnthropic(ctx, source, body, defaultMappedModel, adapter)
+	out := result.DetachUsage()
 	captureResponseModel(c, out)
 	return out, err
 }

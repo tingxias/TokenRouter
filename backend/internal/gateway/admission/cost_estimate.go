@@ -35,11 +35,6 @@ const (
 	// inline binary media payload when its sample bytes match base64 encoding.
 	base64BlobMinBytes = 2048
 
-	// estimatedTokensPerMediaBlob assigns a flat token budget for each skipped
-	// inline image, video, or PDF payload. Audio with an unknown duration
-	// uses the same allowance in the protocol estimator.
-	estimatedTokensPerMediaBlob = openai.InlineMediaTokens
-
 	// base64SampleBytes bounds the prefix and suffix slices checked when
 	// classifying a long string as base64 in constant time.
 	base64SampleBytes = 64
@@ -103,7 +98,7 @@ func EstimateBodyTokens(body []byte) (inputTokens int, declaredMaxOutput int) {
 		if tokens, ok := audio[i]; ok {
 			mediaTokens += tokens
 		} else if isInlineMediaPayload(s) {
-			mediaTokens += estimatedTokensPerMediaBlob
+			mediaTokens += openai.InlineMediaTokens
 		} else {
 			for j := range s {
 				if s[j] < 0x80 {
@@ -161,6 +156,18 @@ func EstimateChatRequestCost(resolved *pricing.ResolvedPricing, model string, bo
 	if now.IsZero() {
 		now = time.Now()
 	}
+	// Resolve configured and catalog schedule timezones from the pricing card's
+	// IANA zone names instead of the host's local timezone, matching
+	// billing.Calculator.ProjectCostInput. Missing or invalid zones remain nil
+	// so the schedule evaluates at the unit multiplier.
+	var location *time.Location
+	if resolved.ConfigPricing != nil && resolved.ConfigPricing.TimePricing != nil {
+		location, _ = pricing.LoadPricingLocation(resolved.ConfigPricing.TimePricing.Timezone)
+	}
+	var modelLocation *time.Location
+	if resolved.BasePricing != nil && resolved.BasePricing.TimePricing != nil {
+		modelLocation, _ = pricing.LoadPricingLocation(resolved.BasePricing.TimePricing.Timezone)
+	}
 	breakdown, err := pricing.CalculateCost(resolved, pricing.CostInput{
 		Model:               model,
 		Tokens:              tokens,
@@ -170,8 +177,8 @@ func EstimateChatRequestCost(resolved *pricing.ResolvedPricing, model string, bo
 		ReasoningEffort:     reasoningEffort,
 		PricingAt:           now,
 		ModelPricingAt:      now,
-		TimePricingLocation: now.Location(),
-		ModelTimeLocation:   now.Location(),
+		TimePricingLocation: location,
+		ModelTimeLocation:   modelLocation,
 	})
 	if err != nil || breakdown == nil || math.IsNaN(breakdown.ActualCost) || math.IsInf(breakdown.ActualCost, 0) || breakdown.ActualCost <= 0 {
 		return 0

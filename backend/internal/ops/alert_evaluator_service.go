@@ -10,10 +10,13 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/TokenFlux/TokenRouter/internal/infra/lease"
+	"github.com/TokenFlux/TokenRouter/internal/pkg/logredact"
 )
 
 // alert_evaluator_service.go evaluates alert thresholds, maintains firing
-// events, and dispatches configured email and Feishu notifications.
+// events, and dispatches admitted email notifications.
 // Alert evaluation combines stored system samples and returned availability
 // with raw request windows and process-local consecutive-breach counts. Missing
 // observations reset those counts and leave firing events unchanged. A valid
@@ -21,15 +24,13 @@ import (
 // cooldown checks permit it; an existing firing event can instead be resolved
 // when the combined breach condition fails.
 //
-// Event persistence precedes channel callbacks, whose failures do not roll back
-// the alert or become automatic retries. Email callbacks apply recipient
-// admission and durable email markers; Feishu uses a separate rule flag and
-// severity floor without changing that marker. A successful heartbeat can
-// include failed rule actions or deliveries, while only failure to list rules
-// takes the error-heartbeat path. Redis leadership is optional and unrenewed;
-// state continuity and email reservations remain per instance. Startup and
-// shutdown require caller ordering because separate once guards do not
-// serialize loop registration against waiting.
+// Event persistence precedes email callbacks, whose per-recipient failures are
+// suppressed and whose rolling limit consumes admitted attempts. A successful
+// heartbeat can therefore include failed rule actions or mail, while only
+// failure to list rules takes the error-heartbeat path. Redis leadership is
+// optional and uses an unrenewed lease; state continuity and email reservations
+// remain per instance. Startup and shutdown require caller ordering because
+// separate once guards do not serialize loop registration against waiting.
 
 // opsAlertEvaluatorJobName and the evaluator constants govern job status, cycle
 // timeout, Redis lease fallback values, and the shared contention-diagnostic
@@ -49,7 +50,7 @@ const (
 )
 
 // OpsAlertEvaluatorService applies alert rules, stores event transitions, and
-// attempts configured email and Feishu delivery.
+// attempts configured email delivery.
 type OpsAlertEvaluatorService struct {
 	// opsService supplies monitoring, runtime preferences, and availability
 	// reads when present. Without it, request metrics use a
@@ -78,13 +79,9 @@ type OpsAlertEvaluatorService struct {
 	cfg        *Options // deployment evaluator options
 	instanceID string   // Redis lease owner
 
-	// stopCh, startOnce, stopOnce, and wg coordinate the one registered
-	// loop and its join. Callers serialize Start before Stop because
-	// independent once guards provide no common lifecycle barrier.
-	stopCh    chan struct{}  // loop termination signal
-	startOnce sync.Once      // first loop registration
-	stopOnce  sync.Once      // first signal closure
-	wg        sync.WaitGroup // registered loop completion
+	// lifecycle coordinates the single evaluator loop, cancellation, and bounded
+	// shutdown wait.
+	lifecycle opsLifecycle // startup, cancellation, and shutdown join
 
 	// mu protects ruleStates and the LastEvaluatedAt and
 	// ConsecutiveBreaches fields in its state objects. Removed rules lose state,
@@ -165,84 +162,51 @@ func NewOpsAlertEvaluatorService(
 	}
 }
 
-// Start registers one evaluator loop, accepting a nil receiver as a no-op. It
-// creates a stop channel when needed and registers the wait count before
-// launching work; dependency and deployment gates are checked by each cycle.
-//
-// Callers finish startup before invoking Stop and serialize lifecycle calls.
-// Separate once guards do not protect stop-channel publication or a first
-// WaitGroup increment against shutdown. Stopping before this registration
-// consumes the closure guard, so later startup can leave an open termination
-// channel.
-func (s *OpsAlertEvaluatorService) Start() {
+// Start registers one evaluator loop once unless Stop has permanently sealed
+// admission, accepting a nil receiver as a no-op. Nil ctx selects
+// context.Background; cycle queries derive their timeouts from ctx.
+func (s *OpsAlertEvaluatorService) Start(ctx context.Context) {
 	if s == nil {
 		return
 	}
-	// Publish the stop channel and register the wait count before launch;
-	// repeated starts share this guard, but Stop uses another guard.
-	s.startOnce.Do(func() {
-		if s.stopCh == nil {
-			s.stopCh = make(chan struct{})
-		}
-		s.wg.Add(1)
-		go s.run()
+	s.lifecycle.start(ctx, func(runCtx context.Context, wg *sync.WaitGroup) {
+		wg.Go(func() { s.run(runCtx) })
 	})
 }
 
-// Stop closes the published termination channel once and waits for registered
-// evaluator work. Call it after Start under serialized lifecycle ownership; it
-// accepts a nil receiver and repeated calls share the completed closure
-// attempt.
-//
-// Active queries use a background cycle timeout and are not cancelled by this
-// channel; accepted-mail marker updates use Background without that deadline. A
-// ready timer can also win the select before the closed channel is observed.
-// Stop before registration consumes stopOnce with no channel, leaving a later
-// loop outside this signal. Stop has no caller deadline.
-func (s *OpsAlertEvaluatorService) Stop() {
+// Stop permanently seals future Start calls, cancels the evaluator lifecycle
+// context, and waits for the registered loop or until ctx expires. Nil receiver
+// succeeds; nil ctx waits without a caller deadline.
+func (s *OpsAlertEvaluatorService) Stop(ctx context.Context) error {
 	if s == nil {
-		return
+		return nil
 	}
-	// Consume the first closure attempt even when registration has not
-	// published a channel; the subsequent wait joins only work already
-	// registered.
-	s.stopOnce.Do(func() {
-		if s.stopCh != nil {
-			close(s.stopCh)
-		}
-	})
-	s.wg.Wait()
+	return s.lifecycle.stop(ctx)
 }
 
-// run owns the registered loop's wait-count release and reusable timer. Start
-// establishes stopCh and increments wg before launch; direct calls require that
-// same setup.
-//
-// A zero-delay timer admits the first evaluation through select, where an
-// already-closed stop channel can compete with readiness. Every admitted cycle
-// reads its interval before evaluating and resets the timer after work
-// completes. Thus the delay follows completion, and shutdown waits for ongoing
-// background-budget evaluation before the loop can observe its signal.
-func (s *OpsAlertEvaluatorService) run() {
-	// Own both wait-count release and timer cleanup here; Stop's join
-	// completes after admitted evaluation and loop termination finish in
-	// this goroutine.
-	defer s.wg.Done()
-
+// run drives periodic alert evaluation with a reusable timer until runCtx is
+// canceled.
+func (s *OpsAlertEvaluatorService) run(runCtx context.Context) {
 	timer := time.NewTimer(0)
 	defer timer.Stop()
 
 	for {
 		select {
+		case <-runCtx.Done():
+			return
 		case <-timer.C:
+			if runCtx.Err() != nil {
+				return
+			}
 			interval := s.getInterval()
+			if runCtx.Err() != nil {
+				return
+			}
 			s.evaluateOnce(interval)
 			// Schedule the next delay after evaluation returns, so
 			// a slow query increases the interval between cycle
 			// starts instead of overlapping local work.
 			timer.Reset(interval)
-		case <-s.stopCh:
-			return
 		}
 	}
 }
@@ -257,7 +221,7 @@ func (s *OpsAlertEvaluatorService) getInterval() time.Duration {
 	if s == nil || s.opsService == nil {
 		return interval
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	ctx, cancel := context.WithTimeout(s.lifecycle.context(), 2*time.Second)
 	defer cancel()
 
 	// Read failure keeps the ordinary cadence for this cycle; the detached
@@ -296,11 +260,11 @@ func (s *OpsAlertEvaluatorService) getInterval() time.Duration {
 // count is still insufficient.
 //
 // Creating an event follows scoped silence and persisted cooldown checks, then
-// configured channel attempts use its returned positive identity. Per-rule
-// storage errors are logged and skipped, email recipient failures are
-// suppressed, and Feishu failures are logged without retry. Success summarizes
-// these handled attempts; each sent counter counts events with at least one
-// accepted callback rather than recipients or independently confirmed delivery.
+// email is attempted for a returned positive identity. Per-rule storage errors
+// are logged and skipped, and recipient failures are suppressed. Success
+// summarizes these handled attempts; emails_sent counts events with at least
+// one nil-returning delivery callback, not recipients or independently
+// confirmed SMTP receipts.
 func (s *OpsAlertEvaluatorService) evaluateOnce(interval time.Duration) {
 	if s == nil || s.opsRepo == nil {
 		return
@@ -309,9 +273,9 @@ func (s *OpsAlertEvaluatorService) evaluateOnce(interval time.Duration) {
 		return
 	}
 
-	// The cycle uses its own background budget, so a stop-channel closure
-	// waits for active query work instead of cancelling this context.
-	ctx, cancel := context.WithTimeout(context.Background(), opsAlertEvaluatorTimeout)
+	// Derive the cycle budget from the service lifecycle context so Stop
+	// cancels active query work promptly.
+	ctx, cancel := context.WithTimeout(s.lifecycle.context(), opsAlertEvaluatorTimeout)
 	defer cancel()
 
 	if s.opsService != nil && !s.opsService.IsMonitoringEnabled(ctx) {
@@ -328,11 +292,34 @@ func (s *OpsAlertEvaluatorService) evaluateOnce(interval time.Duration) {
 		}
 	}
 
-	release, ok := s.tryAcquireLeaderLock(ctx, runtimeCfg.DistributedLock)
-	if !ok {
-		return
-	}
-	if release != nil {
+	if lock := runtimeCfg.DistributedLock; lock.Enabled {
+		key := strings.TrimSpace(lock.Key)
+		if key == "" {
+			key = opsAlertEvaluatorLeaderLockKey
+		}
+		ttl := time.Duration(lock.TTLSeconds) * time.Second
+		if ttl <= 0 {
+			ttl = opsAlertEvaluatorLeaderLockTTL
+		}
+		release, ok := acquireOpsLeaderLock(ctx, s.redisClient, nil, key, s.instanceID, ttl, lease.Options{
+			MissingPolicy:  lease.FailOpen,
+			ErrorPolicy:    lease.FailClosed,
+			ReleaseTimeout: 5 * time.Second,
+			OnLeaderMissing: func() {
+				s.warnNoRedisOnce.Do(func() {
+					reportOptions(s.cfg, "[OpsAlertEvaluator] redis not configured; running without distributed lock")
+				})
+			},
+			OnLeaderError: func(err error) {
+				s.warnNoRedisOnce.Do(func() {
+					reportOptions(s.cfg, "[OpsAlertEvaluator] leader lock SetNX failed; skipping this cycle: %v", err)
+				})
+			},
+			OnContended: func() { s.maybeLogSkip(key) },
+		})
+		if !ok {
+			return
+		}
 		defer release()
 	}
 
@@ -459,10 +446,11 @@ func (s *OpsAlertEvaluatorService) evaluateOnce(interval time.Duration) {
 				CreatedAt:      now,
 			}
 
-			// Persist the firing event before channel delivery so a later
-			// callback failure leaves the observation available for
-			// administrators. A returned insertion error skips both
-			// destinations and continues evaluation.
+			// Persist the firing event before mail work; a later
+			// callback or marker failure leaves the created
+			// observation available for administrators. A returned
+			// insertion error skips this rule's mail and continues
+			// evaluation.
 			created, err := s.opsRepo.CreateAlertEvent(ctx, firedEvent)
 			if err != nil {
 				reportOptions(s.cfg, "[OpsAlertEvaluator] create event failed (rule=%d): %v", rule.ID, err)
@@ -471,21 +459,11 @@ func (s *OpsAlertEvaluatorService) evaluateOnce(interval time.Duration) {
 
 			eventsCreated++
 			if created != nil && created.ID > 0 {
-				result, handled := s.dispatchOpsAlertNotification(ctx, runtimeCfg, rule, created)
-				if handled {
-					if result.EmailDelivered {
-						emailsSent++
-					}
-					if result.FeishuDelivered {
-						feishuSent++
-					}
-				} else {
-					if s.maybeSendAlertEmail(ctx, runtimeCfg, rule, created) {
-						emailsSent++
-					}
-					if s.maybeSendAlertFeishu(ctx, runtimeCfg, rule, created) {
-						feishuSent++
-					}
+				if s.maybeSendAlertEmail(ctx, runtimeCfg, rule, created) {
+					emailsSent++
+				}
+				if s.maybeSendAlertFeishu(ctx, runtimeCfg, rule, created) {
+					feishuSent++
 				}
 			}
 			continue
@@ -509,7 +487,7 @@ func (s *OpsAlertEvaluatorService) evaluateOnce(interval time.Duration) {
 
 	// Bound the summary under the job's UTF-8 byte cap; individual rule
 	// failures already skipped can coexist with this success status.
-	result := truncateString(fmt.Sprintf("rules=%d enabled=%d evaluated=%d created=%d resolved=%d emails_sent=%d feishu_sent=%d", rulesTotal, rulesEnabled, rulesEvaluated, eventsCreated, eventsResolved, emailsSent, feishuSent), 2048)
+	result := logredact.TruncateUTF8(fmt.Sprintf("rules=%d enabled=%d evaluated=%d created=%d resolved=%d emails_sent=%d feishu_sent=%d", rulesTotal, rulesEnabled, rulesEvaluated, eventsCreated, eventsResolved, emailsSent, feishuSent), 2048)
 	s.recordHeartbeatSuccess(runAt, time.Since(startedAt), result)
 }
 
@@ -988,7 +966,7 @@ func (s *OpsAlertEvaluatorService) maybeSendAlertEmail(ctx context.Context, runt
 	if len(emailCfg.Alert.Recipients) == 0 {
 		return false
 	}
-	if !shouldSendOpsAlertByMinSeverity(strings.TrimSpace(emailCfg.Alert.MinSeverity), strings.TrimSpace(rule.Severity)) {
+	if !shouldSendOpsAlertEmailByMinSeverity(strings.TrimSpace(emailCfg.Alert.MinSeverity), strings.TrimSpace(rule.Severity)) {
 		return false
 	}
 
@@ -1046,90 +1024,18 @@ func (s *OpsAlertEvaluatorService) maybeSendAlertEmail(ctx context.Context, runt
 		anySent = true
 	}
 
-	// Mark the event after any accepted callback using Background with no
-	// method-specific timeout; ignored storage error leaves the true return
-	// independent of durable marking.
+	// Mark the event after any accepted callback using a bounded detached budget
+	// so shutdown cancellation does not lose the durable marker or hang forever.
 	if anySent {
-		_ = s.opsRepo.UpdateAlertEventEmailSent(context.Background(), event.ID, true)
+		markCtx, markCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer markCancel()
+		_ = s.opsRepo.UpdateAlertEventEmailSent(markCtx, event.ID, true)
 	}
 	return anySent
 }
 
-// dispatchOpsAlertNotification sends a new firing event through the configured
-// operations notification center and reports accepted email and Feishu outcomes.
-// The event row exists before delivery, and failures neither remove it nor start
-// a retry. Either legacy rule flag enables the event; both false suppress it,
-// while channel-specific restrictions apply only before the center has saved
-// routes. Runtime silence and saved per-channel severity floors are checked
-// before any outbound adapter runs.
-func (s *OpsAlertEvaluatorService) dispatchOpsAlertNotification(ctx context.Context, runtimeCfg *OpsAlertRuntimeSettings, rule *OpsAlertRule, event *OpsAlertEvent) (OpsNotificationDispatchResult, bool) {
-	if s == nil || s.opsService == nil || rule == nil || event == nil {
-		return OpsNotificationDispatchResult{}, false
-	}
-	allowedChannels := make([]OpsNotificationChannelType, 0, 2)
-	if rule.NotifyEmail {
-		allowedChannels = append(allowedChannels, OpsNotificationChannelEmail)
-	}
-	if rule.NotifyFeishu {
-		allowedChannels = append(allowedChannels, OpsNotificationChannelFeishu)
-	}
-	if len(allowedChannels) == 0 {
-		return OpsNotificationDispatchResult{}, false
-	}
-	if runtimeCfg != nil && runtimeCfg.Silencing.Enabled &&
-		isOpsAlertSilenced(time.Now().UTC(), rule, event, runtimeCfg.Silencing) {
-		return OpsNotificationDispatchResult{}, true
-	}
-	variables := opsAlertEmailVariables(rule, event)
-	message := OpsNotificationMessage{
-		Event:               OpsNotificationEventAlert,
-		Title:               "运维告警",
-		Summary:             strings.TrimSpace(event.Description),
-		Fields:              opsAlertNotificationFields(rule, event),
-		Footer:              "TokenRouter · 运维通知",
-		Severity:            strings.TrimSpace(rule.Severity),
-		AllowedChannelTypes: allowedChannels,
-		Email: &OpsNotificationEmail{
-			Template: Notification{
-				Event:      "ops.alert",
-				SourceType: "ops_alert",
-				SourceID:   fmt.Sprintf("%d", event.ID),
-				Variables:  variables,
-			},
-			Subject: fmt.Sprintf("[Ops Alert][%s] %s", strings.TrimSpace(rule.Severity), strings.TrimSpace(rule.Name)),
-			HTML:    buildOpsAlertEmailBody(rule, event),
-		},
-	}
-	result, handled, err := s.opsService.DispatchOpsNotification(ctx, message)
-	if !handled {
-		return result, false
-	}
-	if err != nil {
-		reportOptions(s.cfg, "[OpsAlertEvaluator] notification delivery failed (event=%d)", event.ID)
-	}
-	if result.EmailDelivered && s.opsRepo != nil {
-		_ = s.opsRepo.UpdateAlertEventEmailSent(context.Background(), event.ID, true)
-	}
-	return result, true
-}
-
-// opsAlertNotificationFields builds card details from the current rule and stored firing observation.
-func opsAlertNotificationFields(rule *OpsAlertRule, event *OpsAlertEvent) []OpsNotificationField {
-	variables := opsAlertEmailVariables(rule, event)
-	return []OpsNotificationField{
-		{Label: "规则", Value: variables["rule_name"]},
-		{Label: "级别", Value: variables["severity"]},
-		{Label: "指标", Value: variables["metric_type"]},
-		{Label: "当前值", Value: variables["metric_value"]},
-		{Label: "阈值", Value: variables["threshold_value"]},
-		{Label: "触发时间", Value: variables["triggered_at"]},
-	}
-}
-
-// maybeSendAlertFeishu attempts one configured group-bot message for a newly
-// created event. Disabled rules, delivery settings, severity floors, silences,
-// missing adapters, or missing credentials skip the attempt; callback failures
-// are logged without retaining an independent retry marker.
+// maybeSendAlertFeishu delivers a newly created alert event through the
+// configured group bot after applying rule, severity, and silence settings.
 func (s *OpsAlertEvaluatorService) maybeSendAlertFeishu(ctx context.Context, runtimeCfg *OpsAlertRuntimeSettings, rule *OpsAlertRule, event *OpsAlertEvent) bool {
 	if s == nil || s.opsService == nil || rule == nil || event == nil || !rule.NotifyFeishu {
 		return false
@@ -1151,12 +1057,32 @@ func (s *OpsAlertEvaluatorService) maybeSendAlertFeishu(ctx context.Context, run
 		return false
 	}
 
-	message := buildOpsAlertFeishuMessage(rule, event)
-	if err := s.opsService.SendFeishuNotification(ctx, config, message); err != nil {
+	if err := s.opsService.SendFeishuNotification(ctx, config, buildOpsAlertFeishuMessage(rule, event)); err != nil {
 		reportOptions(s.cfg, "[OpsAlertEvaluator] Feishu delivery failed (event=%d)", event.ID)
 		return false
 	}
 	return true
+}
+
+// buildOpsAlertFeishuMessage formats current rule labels and stored event
+// evidence as a plain-text group-bot message. Nil inputs produce an empty value.
+func buildOpsAlertFeishuMessage(rule *OpsAlertRule, event *OpsAlertEvent) string {
+	if rule == nil || event == nil {
+		return ""
+	}
+	values := opsAlertEmailVariables(rule, event)
+	return fmt.Sprintf(
+		"[TokenRouter Ops Alert]\nRule: %s\nSeverity: %s\nStatus: %s\nMetric: %s %s %s (threshold %s)\nFired at: %s\nDescription: %s",
+		values["rule_name"],
+		values["severity"],
+		values["alert_status"],
+		values["metric_type"],
+		values["operator"],
+		values["metric_value"],
+		values["threshold_value"],
+		values["triggered_at"],
+		values["alert_description"],
+	)
 }
 
 // opsAlertEmailVariables builds a new template map from the current rule and
@@ -1256,49 +1182,27 @@ func buildOpsAlertEmailBody(rule *OpsAlertRule, event *OpsAlertEvent) string {
 	)
 }
 
-// buildOpsAlertFeishuMessage formats the current rule and stored firing event as
-// plain text. Nil inputs produce an empty message, and event measurements,
-// description, status, and timestamp take precedence where the event captured
-// them so edits to a rule do not rewrite its recorded firing evidence.
-func buildOpsAlertFeishuMessage(rule *OpsAlertRule, event *OpsAlertEvent) string {
-	if rule == nil || event == nil {
-		return ""
-	}
-	values := opsAlertEmailVariables(rule, event)
-	return fmt.Sprintf(
-		"[TokenRouter Ops Alert]\nRule: %s\nSeverity: %s\nStatus: %s\nMetric: %s %s %s (threshold %s)\nFired at: %s\nDescription: %s",
-		values["rule_name"],
-		values["severity"],
-		values["alert_status"],
-		values["metric_type"],
-		values["operator"],
-		values["metric_value"],
-		values["threshold_value"],
-		values["triggered_at"],
-		values["alert_description"],
-	)
-}
-
-// shouldSendOpsAlertByMinSeverity compares rule priority with a configured
-// notification severity. Blank minimum permits sending; other minimums are
-// trimmed and lowercased.
+// shouldSendOpsAlertEmailByMinSeverity compares the evaluator's rule-priority
+// mapping with a configured mail severity. Blank minimum permits sending; other
+// minimums are trimmed and lowercased.
 //
 // P0 maps to critical, P1 to warning, and every other rule priority maps to
 // info. The ordering is critical above warning above info. Unknown minimum
 // labels receive rank zero and therefore permit every mapped priority. This
 // decision reads the current rule severity rather than the event's saved
 // severity.
-func shouldSendOpsAlertByMinSeverity(minSeverity string, ruleSeverity string) bool {
+func shouldSendOpsAlertEmailByMinSeverity(minSeverity string, ruleSeverity string) bool {
 	minSeverity = strings.ToLower(strings.TrimSpace(minSeverity))
 	if minSeverity == "" {
 		return true
 	}
 
-	eventLevel := opsAlertSeverityClass(ruleSeverity)
+	eventLevel := opsEmailSeverityForOps(ruleSeverity)
 	minLevel := strings.ToLower(minSeverity)
 
-	// Use the configured channel's shared severity classes for ordering, with
-	// unknown minimum labels ranked below every known rule class.
+	// Use the mail preference classes for ordering, with unknown minimum
+	// labels ranked below every mapped rule class and therefore accepting
+	// them.
 	rank := func(level string) int {
 		switch level {
 		case "critical":
@@ -1314,9 +1218,10 @@ func shouldSendOpsAlertByMinSeverity(minSeverity string, ruleSeverity string) bo
 	return rank(eventLevel) >= rank(minLevel)
 }
 
-// opsAlertSeverityClass maps trimmed P0 and P1 rule priorities to channel
-// classes; every other value, including blank input, becomes info.
-func opsAlertSeverityClass(severity string) string {
+// opsEmailSeverityForOps maps trimmed, case-insensitive P0 and P1 rule
+// priorities to critical and warning mail classes. Every other value, including
+// blank input, becomes info for the evaluator's minimum-severity comparison.
+func opsEmailSeverityForOps(severity string) string {
 	switch strings.ToUpper(strings.TrimSpace(severity)) {
 	case "P0":
 		return "critical"
@@ -1327,10 +1232,10 @@ func opsAlertSeverityClass(severity string) string {
 	}
 }
 
-// isOpsAlertSilenced selects channel suppression from a global deadline or the
-// first applicable entry. Disabled silencing returns false and zero now uses
-// the current UTC instant. Callers provide nonnil rule and event when entries
-// contain severity filters, because those checks read their fields.
+// isOpsAlertSilenced selects runtime mail suppression from a global deadline or
+// the first applicable entry. Disabled silencing returns false and zero now
+// uses the current UTC instant. Callers provide nonnil rule and event when
+// entries contain severity filters, because those checks read their fields.
 //
 // Valid global silence applies strictly before its end. Valid entries remain
 // active at equality and can restrict a supplied positive rule identity or
@@ -1390,58 +1295,6 @@ func isOpsAlertSilenced(now time.Time, rule *OpsAlertRule, event *OpsAlertEvent,
 	return false
 }
 
-// tryAcquireLeaderLock claims the configured evaluator lease and returns an
-// owner-checked release callback. Use a nonnil service when locking is enabled.
-// Disabled locking or missing Redis permits execution; configured Redis errors
-// and contention refuse it. Blank key and nonpositive TTL use evaluator
-// fallback constants. Claims are unrenewed, while release uses a detached
-// five-second budget and ignores errors.
-func (s *OpsAlertEvaluatorService) tryAcquireLeaderLock(ctx context.Context, lock OpsDistributedLockSettings) (func(), bool) {
-	if !lock.Enabled {
-		return nil, true
-	}
-	// Missing Redis permits local evaluation and selects a warning once;
-	// this shares its diagnostic guard with configured-client claim
-	// failures.
-	if s.redisClient == nil {
-		s.warnNoRedisOnce.Do(func() {
-			reportOptions(s.cfg, "[OpsAlertEvaluator] redis not configured; running without distributed lock")
-		})
-		return nil, true
-	}
-	key := strings.TrimSpace(lock.Key)
-	if key == "" {
-		key = opsAlertEvaluatorLeaderLockKey
-	}
-	ttl := time.Duration(lock.TTLSeconds) * time.Second
-	if ttl <= 0 {
-		ttl = opsAlertEvaluatorLeaderLockTTL
-	}
-
-	ok, err := s.redisClient.Claim(ctx, key, s.instanceID, ttl)
-	if err != nil {
-		// Reject the cycle when Redis cannot establish ownership; the
-		// shared warning guard can already have been consumed by the
-		// missing-client path.
-		s.warnNoRedisOnce.Do(func() {
-			reportOptions(s.cfg, "[OpsAlertEvaluator] leader lock SetNX failed; skipping this cycle: %v", err)
-		})
-		return nil, false
-	}
-	if !ok {
-		s.maybeLogSkip(key)
-		return nil, false
-	}
-	// Release through a detached five-second context so cycle cancellation
-	// need not block owner cleanup; ignored release failure still leaves
-	// expiration as the remaining lease exit.
-	return func() {
-		releaseCtx, releaseCancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer releaseCancel()
-		_ = s.redisClient.Release(releaseCtx, key, s.instanceID)
-	}, true
-}
-
 // maybeLogSkip selects a contention diagnostic at most once per shared skip
 // interval under skipLogMu. All supplied keys share skipLogAt, and timestamp
 // selection advances even when reportOptions has no configured output.
@@ -1479,7 +1332,7 @@ func (s *OpsAlertEvaluatorService) recordHeartbeatSuccess(runAt time.Time, durat
 		msg = "ok"
 	}
 	// Cap the job diagnostic by UTF-8 byte length.
-	msg = truncateString(msg, 2048)
+	msg = logredact.TruncateUTF8(msg, 2048)
 	// Record status with a detached budget after cycle work, so
 	// query-context expiry need not prevent diagnostics. Ignored write
 	// failure cannot undo earlier event changes; a zero duration is omitted
@@ -1505,7 +1358,7 @@ func (s *OpsAlertEvaluatorService) recordHeartbeatError(runAt time.Time, duratio
 	// diagnostics.
 	durMs := duration.Milliseconds()
 	// Cap the job diagnostic by UTF-8 byte length.
-	msg := truncateString(err.Error(), 2048)
+	msg := logredact.TruncateUTF8(err.Error(), 2048)
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	// Use detached status persistence after a rule-snapshot failure;

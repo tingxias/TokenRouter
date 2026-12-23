@@ -65,9 +65,7 @@ API Key 上游用量查询摘要（详情见 [API Key 上游用量查询](upstre
 <a id="public_gateway_protocols"></a>
 ## 公开网关协议
 
-27 个客户端入口由分组 `allowed_protocols` 控制，另 1 个上游专用项仅配置在提供商侧，完整目录见[统一协议能力](protocol_capabilities.md#protocol_catalog)。原生协议优先，其次按分组自动模式或有序 `protocol_fallbacks` 做单步转换（空数组仅走原生）。HTTP 与 SSE 共用一项，Responses WebSocket 独立。
-
-26 个客户端入口由分组 `allowed_protocols` 控制，另 1 个上游专用项仅配在提供商侧，完整清单见[统一协议能力](protocol_capabilities.md#protocol_catalog)。
+25 个客户端入口由分组 `allowed_protocols` 控制，另 1 个上游专用项仅配在提供商侧，完整清单见[统一协议能力](protocol_capabilities.md#protocol_catalog)。
 
 选路优先使用原生协议，其次按自动模式或有序 `protocol_fallbacks` 做单步转换（`[]` 仅走原生）；HTTP 与 SSE 共用控制项，Responses WebSocket 独立。
 
@@ -79,11 +77,11 @@ API Key 上游用量查询摘要（详情见 [API Key 上游用量查询](upstre
 | OpenAI Chat（`/v1/chat/completions`） | 分组允许后按候选原生能力与允许转换路由 | 各平台文档 |
 | 模型与用量（`/v1/models`、`/v1/usage`） | 返回 TokenRouter 本地解析结果，非上游原样转发 | [模型目录与市场](model_catalog_and_marketplace.md) |
 | Embeddings（`/v1/embeddings`） | 仅限启用了 Embeddings 能力的 OpenAI 提供商 | [OpenAI 上游](openai_upstream.md) |
-| Realtime、Live | 仅 OpenAI 平台，受分组与提供商能力限制 | [OpenAI 上游](openai_upstream.md) |
+| Realtime 语音（`GET /v1/realtime`） | 仅 Grok 平台（xAI Voice），受分组与提供商能力限制 | [Grok 上游](grok_upstream.md) |
 | Alpha Search（`/v1/alpha/search`） | OpenAI 与 DeepSeek API Key 均支持；OpenAI 走 `web_search_price_per_call`，DeepSeek 按实际 Search/Fetch 次数折算 | [OpenAI 上游](openai_upstream.md)、[路由与计费](../domains/routing_and_billing.md#deepseek_tools_pricing) |
 | DeepSeek 独立工具（`/v1/tools/{search,fetch,ocr,tts,asr}`） | 仅 DeepSeek API Key；无 `model` 参数，复合 Key 直接拒绝；Search/Fetch 按有效调用次数、OCR 按千页、TTS 按万字符、ASR 按小时计费 | [路由与结算](../domains/routing_and_billing.md#deepseek_tools_pricing) |
 | 同步图片生成与编辑 | OpenAI、Grok 与 Gemini，遵循[单步转换规则](protocol_capabilities.md#group_protocol_routes) | [OpenAI 上游](openai_upstream.md)、[Grok 上游](grok_upstream.md) |
-| 视频生成/编辑/扩展/下载 | Grok 提供视频生成、编辑、扩展和内容读取。OpenAI API Key 显式启用 Seedance 后提供 Ark 异步任务创建、查询和删除。复合 Key 按任务绑定查已有任务 | [Grok 上游](grok_upstream.md)、[OpenAI 上游](openai_upstream.md#seedance_tasks) |
+| 视频生成/编辑/扩展/下载 | 新任务仅 Grok；复合 Key 可凭任务绑定查已有任务 | [Grok 上游](grok_upstream.md) |
 | Gemini v1beta（`/v1beta/models/*`） | 除 Jev 外 11 个文本平台支持（Gemini、Antigravity 与 OpenCode 原生，其余平台按分组策略单步转换）；`:countTokens` 在 Anthropic（非 Bedrock）与 OpenAI 走上游计数、兼容平台走本地估算、Bedrock 与 Qoder 返回 404；模型列表 GET 不受开关限制 | [Gemini 上游](gemini_upstream.md)、[Antigravity 上游](antigravity_upstream.md) |
 | Antigravity 专用（`/antigravity/*`） | 在当前分组内额外限定 Antigravity 提供商 | [Antigravity 上游](antigravity_upstream.md) |
 
@@ -101,12 +99,14 @@ API Key 上游用量查询摘要（详情见 [API Key 上游用量查询](upstre
 
 补充规则：
 
-- 白名单为空时使用平台与认证类型默认目录；`*` 仍受认证、协议与端点硬能力约束。未关联分组的提供商不参与调度。
-- 混合分组无需 `mixed_scheduling` 开关，但同一会话内的签名、上游响应 ID、WS 与 Live 状态不可跨提供商复用。
+- `model_whitelist` 缺失或为空时默认放行任意模型（`*`），仍受认证、协议与端点硬能力约束（见[目录解析](model_catalog_and_marketplace.md#model_catalog_resolution)）。未关联分组的提供商不参与调度。
+- 混合分组无需 `mixed_scheduling` 开关，但同一会话内的签名、上游响应 ID 与 WS 状态不可跨提供商复用。
 
 ## 已移除的接入方式
 
 Antigravity 的 `apikey` 与历史 `upstream` 接入已移除，协议目录仅列 OAuth（存量静态提供商由迁移 286 停用，历史记录保留原 ID）。如需接中转网关，按对方协议创建 Anthropic 或 Gemini API Key 提供商并填写完整前缀 URL。
+
+OpenAI Live（`openai_live`）及其 `/v1/live`、`/backend-api/codex/realtime/calls` 与 sideband 入口已移除（迁移 350 剥离持久化协议与 `groups.allow_live`），历史用量 `request_type=5` 仅作只读展示保留；xAI Grok 实时语音仍保留 `GET /v1/realtime`。
 
 - 相关架构与领域文档：[提供商调度与缓存一致性](../architecture/provider_scheduling_and_cache.md)、[网关策略控制](../domains/gateway_policy_controls.md)。
 - 相关运维文档：[提供商维护](../operations/provider_maintenance.md)、[上游传输安全](../operations/upstream_transport_security.md)。

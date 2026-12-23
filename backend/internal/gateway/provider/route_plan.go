@@ -79,6 +79,31 @@ func RoutePlanForMapping(ctx context.Context, group *routing.Group, groupID *int
 	return routing.Plan(routing.PlanInput{ImageIntent: requeststate.ImageIntentFromContext(ctx), Group: view, GroupID: groupID, ClientProtocol: protocol, RequestedModel: requested, GroupMapping: mapping, ReasoningEffort: effort})
 }
 
+// BindTextAttempt rechecks the loaded record before price admission. The
+// private target is retained across preparation and same-provider repairs.
+// A new provider or turn enters here again with its own routing state.
+func BindTextAttempt(ctx context.Context, selected *ExecutionProvider) (*ExecutionProvider, error) {
+	target, err := ProviderForProtocolAttempt(ctx, selected)
+	if err != nil {
+		return nil, err
+	}
+	if target == selected {
+		copy := *target
+		target = &copy
+	}
+	target.boundTextPlan = true
+	return target, nil
+}
+
+// TextDispatchTarget preserves the priced candidate. Direct embedded callers
+// without outer text admission still resolve their own attempt from context.
+func TextDispatchTarget(ctx context.Context, target *ExecutionProvider) (*ExecutionProvider, error) {
+	if target != nil && target.boundTextPlan {
+		return target, nil
+	}
+	return ProviderForProtocolAttempt(ctx, target)
+}
+
 // ProviderForProtocolAttempt revalidates the target against request routing
 // state, active reasoning effort, and its existing candidate. Nil targets
 // return an error; unresolved context routing returns the original target,
@@ -144,7 +169,7 @@ func ProviderForProtocolAttempt(ctx context.Context, value *ExecutionProvider) (
 // IsImageAttempt distinguishes hosted image generation from a text request
 // that uses the same Responses protocol. Resolve the candidate before calling.
 func IsImageAttempt(ctx context.Context, target *ExecutionProvider) bool {
-	return target != nil && (target.Route.Image() || requeststate.ImageIntentFromContext(ctx).Explicit)
+	return target != nil && (target.Route.Operation().IsImage() || requeststate.ImageIntentFromContext(ctx).Explicit)
 }
 
 // ResolveImageCapabilities binds the final mapped model and exact protocol
@@ -152,7 +177,7 @@ func IsImageAttempt(ctx context.Context, target *ExecutionProvider) bool {
 // @project-doc docs/interfaces/protocol_capabilities.md#group_protocol_routes
 func ResolveImageCapabilities(ctx context.Context, target *ExecutionProvider, attrs *routing.ModelAttributeService) (routing.CandidatePlan, error) {
 	candidate, ok := target.Route.Candidate()
-	if !ok || !candidate.Image || candidate.Models.ProviderMappedModel == "" {
+	if !ok || !candidate.Operation.IsImage() || candidate.Models.ProviderMappedModel == "" {
 		return candidate, fmt.Errorf("missing image route plan")
 	}
 	resolved, err := ResolveModelAttributes(ctx, target, candidate.Models.ProviderMappedModel, attrs)

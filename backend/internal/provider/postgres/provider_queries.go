@@ -16,6 +16,7 @@ import (
 	dbpredicate "github.com/TokenFlux/TokenRouter/ent/predicate"
 	dbprovider "github.com/TokenFlux/TokenRouter/ent/provider"
 	dbprovidergroup "github.com/TokenFlux/TokenRouter/ent/providergroup"
+	"github.com/TokenFlux/TokenRouter/internal/billing"
 	"github.com/TokenFlux/TokenRouter/internal/pkg/pagination"
 	acctcore "github.com/TokenFlux/TokenRouter/internal/provider"
 )
@@ -140,7 +141,7 @@ func (r *ProviderStore) FindByExtraField(ctx context.Context, key string, value 
 		).
 		All(ctx)
 	if err != nil {
-		return nil, translatePersistenceError(err, acctcore.ErrProviderNotFound, nil)
+		return nil, translatePersistenceError(err, billing.ErrProviderNotFound, nil)
 	}
 
 	return r.RecordsFromEntities(ctx, providers)
@@ -276,20 +277,6 @@ func (r *ProviderStore) ListByGroup(ctx context.Context, groupID int64) ([]acctc
 		return nil, err
 	}
 	return providers, nil
-}
-
-// ListActive returns active providers ordered by their stored global
-// priority. It does not filter the scheduling switch or temporary health
-// windows, so consumers apply any request eligibility required by their use.
-func (r *ProviderStore) ListActive(ctx context.Context) ([]acctcore.Record, error) {
-	providers, err := r.client.Provider.Query().
-		Where(dbprovider.StatusEQ(acctcore.StatusActive)).
-		Order(dbent.Asc(dbprovider.FieldPriority)).
-		All(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return r.RecordsFromEntities(ctx, providers)
 }
 
 // ListOAuthRefreshCandidatePage selects a strictly ascending ID page for the

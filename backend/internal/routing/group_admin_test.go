@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/TokenFlux/TokenRouter/internal/pkg/pagination"
+	"github.com/TokenFlux/TokenRouter/internal/routing/accessview"
 	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 )
 
@@ -289,7 +290,7 @@ func TestGroupAdminCopyProvidersValidationOrder(t *testing.T) {
 		t.Run(operation, func(t *testing.T) {
 			repo, svc, _ := newGroupCopyCharacterization(t)
 			repo.sourceProviderIDs = []int64{71}
-			probe := GroupAvailabilityProbeConfig{Enabled: true}
+			probe := accessview.GroupAvailabilityProbeConfig{Enabled: true}
 			oauthOnly := true
 			var err error
 			var wantEvents []string
@@ -494,7 +495,7 @@ func (s *groupRepoStubForAdmin) Delete(_ context.Context, _ int64) error {
 // DeleteCascade panics when create or update fixtures receive a cascade
 // deletion. The fixture has no implementation for this repository path, so
 // invoking it exposes an unexpected dependency call immediately.
-func (s *groupRepoStubForAdmin) DeleteCascade(_ context.Context, _ int64) ([]int64, error) {
+func (s *groupRepoStubForAdmin) DeleteCascade(_ context.Context, _ int64) error {
 	panic("unexpected DeleteCascade call")
 }
 

@@ -10,10 +10,10 @@ import (
 
 	"github.com/TokenFlux/TokenRouter/internal/apikey"
 	"github.com/TokenFlux/TokenRouter/internal/billing"
-	forwardcore "github.com/TokenFlux/TokenRouter/internal/gateway/forward"
+	gatewayexecution "github.com/TokenFlux/TokenRouter/internal/gateway/execution"
 	gatewayhttp "github.com/TokenFlux/TokenRouter/internal/gateway/httpapi"
-	"github.com/TokenFlux/TokenRouter/internal/gateway/media"
 	gatewaycapture "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/video"
 	"github.com/TokenFlux/TokenRouter/internal/identity/httpapi/authctx"
 	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry"
 	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry/logging"
@@ -33,8 +33,19 @@ type seedanceVideoObserver struct {
 	log *zap.Logger
 }
 
+// firstNonEmptyString returns the first trimmed nonblank value so retained
+// billing identities keep a stable precedence across task lifecycle stages.
+func firstNonEmptyString(values ...string) string {
+	for _, value := range values {
+		if trimmed := strings.TrimSpace(value); trimmed != "" {
+			return trimmed
+		}
+	}
+	return ""
+}
+
 // ObserveVideo records task binding and pending-model cache failures.
-func (o seedanceVideoObserver) ObserveVideo(n media.VideoNotice) {
+func (o seedanceVideoObserver) ObserveVideo(n video.VideoNotice) {
 	switch n.Kind {
 	case "bind_failed":
 		o.log.Warn("seedance.bind_task_owner_failed", zap.Int64("provider_id", n.ProviderID), zap.String("task_id", n.TaskID), zap.Error(n.Err))
@@ -48,7 +59,7 @@ func (o seedanceVideoObserver) ObserveVideo(n media.VideoNotice) {
 // completeSeedance retains the creating provider and model identity or bills
 // a successful status response after claiming the task once. Completed video
 // units can settle from duration and resolution when token usage is absent.
-func (p *generationRequestAdapter) completeSeedance(requestCtx context.Context, result *forwardcore.OpenAIResult) {
+func (p *generationRequestAdapter) completeSeedance(requestCtx context.Context, result *gatewayexecution.Observation) {
 	if result == nil {
 		return
 	}
@@ -60,14 +71,14 @@ func (p *generationRequestAdapter) completeSeedance(requestCtx context.Context, 
 			p.reqLog.Warn("seedance.task_creation_response_missing_id")
 			return
 		}
-		pending := media.GrokVideoPendingBilling{
+		pending := video.GrokVideoPendingBilling{
 			Model:                p.requestModel,
 			BillingModel:         firstNonEmptyString(result.BillingModel, p.groupMapping.MappedModel, p.requestModel),
 			UpstreamModel:        result.UpstreamModel,
 			VideoResolution:      result.VideoResolution,
 			VideoDurationSeconds: result.VideoDurationSeconds,
 			OriginalModel:        gatewayhttp.ClientRequestedModel(c, p.requestModel),
-			CreatedAt:            media.GrokVideoPendingCreatedAtNow(),
+			CreatedAt:            video.GrokVideoPendingCreatedAtNow(),
 		}
 		tasks.TrackSeedanceCreated(requestCtx, apiKey.GroupID, taskID, subject.UserID, apiKey.ID, provider.Record.ID, pending, seedanceVideoObserver{log: p.reqLog})
 		return
@@ -77,7 +88,7 @@ func (p *generationRequestAdapter) completeSeedance(requestCtx context.Context, 
 	}
 
 	taskID := strings.TrimSpace(p.requestID)
-	billingKey := media.StableSeedanceVideoBillingRequestID(taskID)
+	billingKey := video.StableSeedanceVideoBillingRequestID(taskID)
 	telemetry.RecordRelatedRequest(requestCtx, telemetry.RequestRecord{
 		RequestID: telemetry.StableRequestID(fmt.Sprintf("%d/%s", apiKey.ID, billingKey)),
 		State:     firstNonEmptyString(result.VideoState, "running"),
@@ -142,7 +153,7 @@ func recordSeedanceUsage(
 	subject authctx.AuthSubject,
 	subscription *billing.UserSubscription,
 	provider *gatewaycapture.ExecutionProvider,
-	result *forwardcore.OpenAIResult,
+	result *gatewayexecution.Observation,
 	requestModel string,
 	groupMapping routing.GroupMappingResult,
 	body []byte,
@@ -161,7 +172,7 @@ func recordSeedanceUsage(
 	inboundEndpoint := gatewayhttp.GetInboundEndpoint(c)
 	upstreamEndpoint := gatewayhttp.GetUpstreamEndpoint(c, provider.Record.Platform)
 	pricingUsageFields := gatewayhttp.ClientRequestedUsageFields(c, groupMapping, requestModel, result.UpstreamModel)
-	result.RequestID = media.StableSeedanceVideoBillingRequestID(taskID)
+	result.RequestID = video.StableSeedanceVideoBillingRequestID(taskID)
 	completionInput := gatewaycapture.CaptureOpenAI(c.Request.Context(), &gatewaycapture.OpenAICapture{
 		Result:             result,
 		APIKey:             apiKey,
@@ -189,7 +200,7 @@ func recordSeedanceUsage(
 	tasks := h.bindings.VideoTasks()
 	userID, keyID := subject.UserID, apiKey.ID
 	h.submitOpenAIUsageRecordTask(c, result, func(ctx context.Context) {
-		if err := recorder.Record(ctx, completionInput, true); err != nil {
+		if err := recorder.Record(ctx, completionInput); err != nil {
 			if releaseErr := tasks.ReleaseSeedanceVideoBilling(ctx, taskID, userID, keyID); releaseErr != nil {
 				reqLog.Warn("seedance.task_billing_claim_release_failed", zap.String("task_id", taskID), zap.Error(releaseErr))
 			}

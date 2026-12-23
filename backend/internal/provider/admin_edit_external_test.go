@@ -15,13 +15,13 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/pkg/apperror"
 	"github.com/TokenFlux/TokenRouter/internal/pkg/pagination"
 	"github.com/TokenFlux/TokenRouter/internal/protocol"
+	protocolopenai "github.com/TokenFlux/TokenRouter/internal/protocol/openai"
 	providercore "github.com/TokenFlux/TokenRouter/internal/provider"
 	provideradapter "github.com/TokenFlux/TokenRouter/internal/provider/provider"
 	"github.com/TokenFlux/TokenRouter/internal/routing"
 	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 	"github.com/TokenFlux/TokenRouter/internal/server/httpx"
-	"github.com/TokenFlux/TokenRouter/internal/upstream/grok"
-	"github.com/TokenFlux/TokenRouter/internal/upstream/openai"
+	"github.com/TokenFlux/TokenRouter/internal/upstream/usageview"
 )
 
 // providerRepoStubForBulkUpdate records batch targeting, validation reads, and
@@ -109,6 +109,15 @@ type updateProviderOveragesRepoStub struct {
 	providercore.AdminStore                      // unused administrative store methods
 	provider                *providercore.Record // retained overages fixture record
 	updateCalls             int                  // recorded overages update count
+}
+
+type configGroupWriterRepoStub struct {
+	*editorRepoStub
+	atomicCalls    int
+	atomicGroupIDs []int64
+	atomicErr      error
+	updateCalls    int
+	bindCalls      int
 }
 
 // BulkUpdate records a copied target-ID slice and the submitted patch before
@@ -538,7 +547,7 @@ func TestAdminServiceBulkUpdateProviders_ResolvesIDsFromFilters(t *testing.T) {
 	filtersValue.Elem().FieldByName("Type").SetString(capability.ProviderTypeOAuth)
 	filtersValue.Elem().FieldByName("Status").SetString(billingcore.StatusActive)
 	filtersValue.Elem().FieldByName("Group").SetString("12")
-	filtersValue.Elem().FieldByName("PrivacyMode").SetString(openai.PrivacyModeCFBlocked)
+	filtersValue.Elem().FieldByName("PrivacyMode").SetString(protocolopenai.PrivacyModeCFBlocked)
 	filtersValue.Elem().FieldByName("Search").SetString("bulk-target")
 	filtersField.Set(filtersValue)
 
@@ -550,7 +559,7 @@ func TestAdminServiceBulkUpdateProviders_ResolvesIDsFromFilters(t *testing.T) {
 	require.Equal(t, billingcore.StatusActive, repo.lastListFilters.status)
 	require.Equal(t, "bulk-target", repo.lastListFilters.search)
 	require.Equal(t, int64(12), repo.lastListFilters.groupID)
-	require.Equal(t, openai.PrivacyModeCFBlocked, repo.lastListFilters.privacyMode)
+	require.Equal(t, protocolopenai.PrivacyModeCFBlocked, repo.lastListFilters.privacyMode)
 	require.Equal(t, []int64{7, 11}, repo.bulkUpdateIDs)
 	require.Equal(t, 2, result.Success)
 	require.Equal(t, 0, result.Failed)
@@ -1187,7 +1196,7 @@ func TestBulkUpdateProvidersDiscardsDeprecatedBillingProbeExtra(t *testing.T) {
 // observed billing prohibition.
 func TestUpdateProviderPreservesGrokBillingSnapshotForUnrelatedEdit(t *testing.T) {
 	providerID := int64(112)
-	billing := &grok.BillingSummary{
+	billing := &usageview.BillingSummary{
 		StatusCode:       http.StatusForbidden,
 		WeeklyStatusCode: http.StatusForbidden,
 	}
@@ -1602,4 +1611,106 @@ func TestUpdateProviderPreservesDisabledDeepSeekUserIDAcrossPartialExtraEdit(t *
 	})
 	require.Error(t, err)
 	require.Equal(t, http.StatusBadRequest, httpx.ErrorCode(err))
+}
+
+// TestAdminGeminiMixedToolsEdits checks that partial edits retain opt-outs,
+// explicit edits reverse them, and invalid batches stop before the first write.
+func TestAdminGeminiMixedToolsEdits(t *testing.T) {
+	const key = providercore.GeminiMixedToolsEnabledExtraKey
+	repo := &providerServiceTestRepo{providers: map[int64]*providercore.Record{
+		1: {ID: 1, Platform: capability.PlatformGemini, Type: capability.ProviderTypeAPIKey, Extra: map[string]any{key: false}},
+		2: {ID: 2, Platform: capability.PlatformGemini, Type: capability.ProviderTypeOAuth},
+		3: {ID: 3, Platform: capability.PlatformOpenAI, Type: capability.ProviderTypeAPIKey},
+	}}
+	editor := newProviderEditorForTest(repo)
+	for _, extra := range []map[string]any{{"base_rpm": 60}, {key: true}} {
+		updated, err := editor.UpdateProvider(t.Context(), 1, &providercore.UpdateProviderInput{Extra: extra})
+		require.NoError(t, err)
+		require.Equal(t, extra[key] == true, updated.IsGeminiMixedToolsEnabled())
+	}
+	require.Error(t, editor.UpdateProviderExtra(t.Context(), 1, map[string]any{key: "false"}))
+	require.Error(t, editor.UpdateProviderExtra(t.Context(), 3, map[string]any{key: false}))
+	require.NoError(t, editor.UpdateProviderExtra(t.Context(), 1, map[string]any{key: false}))
+	require.False(t, repo.providers[1].IsGeminiMixedToolsEnabled())
+	batch := &providercore.BulkUpdateProvidersInput{ProviderIDs: []int64{1, 3}, Extra: map[string]any{key: false}}
+	_, err := editor.BulkUpdateProviders(t.Context(), batch)
+	require.Error(t, err)
+	require.Empty(t, repo.bulkUpdates)
+	batch.ProviderIDs = []int64{1, 2}
+	_, err = editor.BulkUpdateProviders(t.Context(), batch)
+	require.NoError(t, err)
+	require.Len(t, repo.bulkUpdates, 1)
+	require.Equal(t, false, repo.bulkUpdates[0].Extra[key])
+}
+
+func (s *configGroupWriterRepoStub) Update(ctx context.Context, record *providercore.Record) error {
+	s.updateCalls++
+	return s.editorRepoStub.Update(ctx, record)
+}
+
+func (s *configGroupWriterRepoStub) BindGroups(ctx context.Context, providerID int64, groupIDs []int64) error {
+	s.bindCalls++
+	return s.editorRepoStub.BindGroups(ctx, providerID, groupIDs)
+}
+
+func (s *configGroupWriterRepoStub) UpdateConfigurationWithGroups(_ context.Context, record *providercore.Record, _ providercore.ConfigurationChange, groupIDs []int64) error {
+	s.atomicCalls++
+	s.atomicGroupIDs = append([]int64(nil), groupIDs...)
+	if s.atomicErr != nil {
+		return s.atomicErr
+	}
+	cp := *providercore.CloneRecord(record)
+	cp.GroupIDs = append([]int64(nil), groupIDs...)
+	s.providers[record.ID] = &cp
+	s.providersByID[record.ID] = &cp
+	return nil
+}
+
+// TestUpdateProviderUsesConfigurationGroupWriterForEmptyGroupIDs verifies that
+// clearing GroupIDs via UpdateProvider delegates both configuration and group
+// replacement to UpdateConfigurationWithGroups instead of splitting them into
+// two separate store calls.
+func TestUpdateProviderUsesConfigurationGroupWriterForEmptyGroupIDs(t *testing.T) {
+	base := newEditorRepoStub()
+	base.providers[1] = &providercore.Record{
+		ID:       1,
+		Name:     "before",
+		Platform: capability.PlatformOpenAI,
+		Type:     capability.ProviderTypeAPIKey,
+		Status:   billingcore.StatusActive,
+		GroupIDs: []int64{10, 20},
+	}
+	base.providersByID[1] = base.providers[1]
+	repo := &configGroupWriterRepoStub{editorRepoStub: base}
+	svc := newProviderEditorForTest(repo)
+
+	empty := []int64{}
+	updated, err := svc.UpdateProvider(context.Background(), 1, &providercore.UpdateProviderInput{
+		Name:     "after",
+		GroupIDs: &empty,
+	})
+	require.NoError(t, err)
+	require.Equal(t, 1, repo.atomicCalls)
+	require.Empty(t, repo.atomicGroupIDs)
+	require.Zero(t, repo.updateCalls)
+	require.Zero(t, repo.bindCalls)
+	require.Equal(t, "after", updated.Name)
+	require.Empty(t, updated.GroupIDs)
+}
+
+// TestBulkUpdateProvidersForwardsEmptyGroupIDsToBindGroups verifies that bulk
+// editing with GroupIDs: &[]int64{} invokes BindGroups for every targeted
+// provider so membership clearing triggers outbox publication.
+func TestBulkUpdateProvidersForwardsEmptyGroupIDsToBindGroups(t *testing.T) {
+	repo := &providerRepoStubForBulkUpdate{}
+	svc := newProviderEditorForTest(repo)
+
+	empty := []int64{}
+	res, err := svc.BulkUpdateProviders(context.Background(), &providercore.BulkUpdateProvidersInput{
+		ProviderIDs: []int64{4, 5},
+		GroupIDs:    &empty,
+	})
+	require.NoError(t, err)
+	require.Equal(t, 2, res.Success)
+	require.Equal(t, []int64{4, 5}, repo.bindGroupsCalls)
 }

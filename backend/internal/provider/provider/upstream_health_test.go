@@ -126,8 +126,8 @@ func TestJevHealthUsesRetryAfter(t *testing.T) {
 	for _, status := range []int{http.StatusTooManyRequests, 529} {
 		for _, pool := range []bool{false, true} {
 			repo := &jevRateLimitRepoStub{}
-			observer := &UpstreamHealth{Core: providercore.NewHealthService(repo, nil, providercore.HealthOptions{})}
-			value := &providercore.Record{ID: 9, Platform: providercore.PlatformJev, Type: providercore.ProviderTypeAPIKey, Credentials: map[string]any{"pool_mode": pool}}
+			observer := &UpstreamHealth{Core: providercore.NewHealthService(repo, providercore.HealthOptions{})}
+			value := &providercore.Record{ID: 9, Platform: capability.PlatformJev, Type: capability.ProviderTypeAPIKey, Credentials: map[string]any{"pool_mode": pool}}
 			before := time.Now()
 			decision := observer.ApplyUpstreamError(context.Background(), value, HealthObservation{Status: status, Headers: http.Header{"Retry-After": []string{"17"}}})
 			require.False(t, decision.StopScheduling)
@@ -148,7 +148,7 @@ func TestJevOverloadHonorsTemporaryRule(t *testing.T) {
 	repo := &errorPolicyRepoStub{}
 	observer := newErrorPolicyObserver(repo)
 	value := &providercore.Record{
-		ID: 9, Platform: providercore.PlatformJev, Type: providercore.ProviderTypeAPIKey,
+		ID: 9, Platform: capability.PlatformJev, Type: capability.ProviderTypeAPIKey,
 		Credentials: map[string]any{
 			"temp_unschedulable_enabled": true,
 			"temp_unschedulable_rules": []any{map[string]any{
@@ -1746,7 +1746,7 @@ func (r *errorPolicyRepoStub) SetModelRateLimit(_ context.Context, id int64, _ s
 // newErrorPolicyObserver binds captured writes to production error-policy
 // health rules.
 func newErrorPolicyObserver(repo *errorPolicyRepoStub) *UpstreamHealth {
-	return &UpstreamHealth{Core: providercore.NewHealthService(repo, nil, providercore.HealthOptions{})}
+	return &UpstreamHealth{Core: providercore.NewHealthService(repo, providercore.HealthOptions{})}
 }
 
 // SetTempUnschedulable counts provider-wide writes to detect unwanted
@@ -1813,7 +1813,7 @@ func openAICodexPlanGatedOAuthProvider() *providercore.Record {
 // media predicate, keeping endpoint-intent assertions on the same model
 // classification path.
 func newModelHealthObserver(repo *modelNotFoundProviderRepoStub) *UpstreamHealth {
-	core := providercore.NewHealthService(repo, nil, providercore.HealthOptions{})
+	core := providercore.NewHealthService(repo, providercore.HealthOptions{})
 	models := &ModelHealth{Health: core, ImageOutput: func(_ context.Context, value *providercore.Record, model string) bool {
 		attrs := catalogtestkit.OfflineView().Resolve(value.ModelAttributeTarget(model, ""), modelcatalog.Attributes{}).Attributes
 		support := attrs.OutputSupport("image")
@@ -1854,7 +1854,7 @@ func (r *overloadProviderRepoStub) SetOverloaded(_ context.Context, id int64, un
 // newOverloadObserver supplies production overload rules with the configured
 // store and options.
 func newOverloadObserver(repo providercore.HealthStore, options providercore.HealthOptions) *UpstreamHealth {
-	return &UpstreamHealth{Core: providercore.NewHealthService(repo, nil, options)}
+	return &UpstreamHealth{Core: providercore.NewHealthService(repo, options)}
 }
 
 // GetValue returns empty setting text and the configured read error. It ignores
@@ -1866,8 +1866,8 @@ func (s *errSettingRepo) GetValue(context.Context, string) (string, error) { ret
 // same capture repository. Window-limit clearing delegates to RecoveryService,
 // letting tests inspect both observation writes and recovery calls.
 func newSessionWindowService(repo *sessionWindowMockRepo) *providercore.HealthService {
-	recovery := providercore.NewRecoveryService(repo, nil, providercore.RecoveryOptions{})
-	return providercore.NewHealthService(repo, nil, providercore.HealthOptions{SessionWindows: repo, ClearWindowRateLimit: recovery.ClearRateLimit})
+	recovery := providercore.NewRecoveryService(repo, providercore.RecoveryOptions{})
+	return providercore.NewHealthService(repo, providercore.HealthOptions{SessionWindows: repo, ClearWindowRateLimit: recovery.ClearRateLimit})
 }
 
 // newUnauthorizedObserver binds production authentication health to the fixture
@@ -1878,7 +1878,7 @@ func newUnauthorizedObserver(repo *unauthorizedHealthStore, invalidator *unautho
 	if invalidator != nil {
 		options.InvalidateUnauthorizedToken = invalidator.InvalidateToken
 	}
-	return &UpstreamHealth{Core: providercore.NewHealthService(repo, nil, options)}
+	return &UpstreamHealth{Core: providercore.NewHealthService(repo, options)}
 }
 
 // GetByID returns a copy of a stored provider or nil for a missing ID.
@@ -1943,8 +1943,8 @@ func (s *unauthorizedTokenRecorder) InvalidateToken(_ context.Context, value *pr
 func TestOpenCodeHealthUsesRetryAfterDeadline(t *testing.T) {
 	repo := &jevRateLimitRepoStub{}
 	before := time.Now()
-	health := &UpstreamHealth{Core: providercore.NewHealthService(repo, nil, providercore.HealthOptions{})}
-	value := &providercore.Record{ID: 13, Platform: providercore.PlatformOpenCode, Type: providercore.ProviderTypeAPIKey}
+	health := &UpstreamHealth{Core: providercore.NewHealthService(repo, providercore.HealthOptions{})}
+	value := &providercore.Record{ID: 13, Platform: capability.PlatformOpenCode, Type: capability.ProviderTypeAPIKey}
 	headers := http.Header{"Retry-After": {"30"}}
 	health.ApplyUpstreamError(context.Background(), value, HealthObservation{Status: 429, Headers: headers})
 	require.Equal(t, 1, repo.calls)
@@ -1958,7 +1958,7 @@ func TestOpenCodeCustomPolicyPrecedesRetryAfter(t *testing.T) {
 	for _, pool := range []bool{false, true} {
 		repo := &errorPolicyRepoStub{}
 		observer := newErrorPolicyObserver(repo)
-		value := &providercore.Record{ID: 18, Platform: providercore.PlatformOpenCode, Type: providercore.ProviderTypeAPIKey, Credentials: map[string]any{
+		value := &providercore.Record{ID: 18, Platform: capability.PlatformOpenCode, Type: capability.ProviderTypeAPIKey, Credentials: map[string]any{
 			"pool_mode": pool, "custom_error_codes_enabled": true, "custom_error_codes": []any{float64(429)},
 		}}
 		headers := http.Header{"Retry-After": {"30"}}

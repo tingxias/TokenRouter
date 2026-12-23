@@ -9,6 +9,7 @@ import (
 
 	"github.com/TokenFlux/TokenRouter/internal/protocol"
 	"github.com/TokenFlux/TokenRouter/internal/routing"
+	"github.com/TokenFlux/TokenRouter/internal/routing/accessview"
 )
 
 // TestCurrentSnapshotDropsRetiredFields rejects an obsolete version, then
@@ -82,6 +83,10 @@ func migrateSnapshotPricingFields(value any) {
 		delete(node, "long_context_pricing_enabled")
 		delete(node, "free_openai_fast")
 		delete(node, "allow_batch_image_generation")
+		delete(node, "allow_live")
+		delete(node, "mcp_xml_inject")
+		delete(node, "supported_model_scopes")
+		delete(node, "default_mapped_model")
 		delete(node, "batch_image_discount_multiplier")
 		delete(node, "batch_image_hold_multiplier")
 		delete(node, "web_search_price_per_call")
@@ -91,6 +96,7 @@ func migrateSnapshotPricingFields(value any) {
 		delete(node, "audio_stt_price_per_hour")
 		delete(node, "model_pricing")
 
+		delete(node, "fallback_group_id_on_invalid_request")
 		delete(node, "messages_dispatch_model_config")
 		delete(node, "opus_mapped_model")
 		delete(node, "sonnet_mapped_model")
@@ -200,4 +206,20 @@ func TestPersistentAuthSnapshot(t *testing.T) {
 		require.NoError(t, json.Unmarshal(data, &snapshot))
 		require.Equal(t, disabled, KeyGroupFromAuthSnapshot(&snapshot).OpenAIPersistentDisabled)
 	}
+}
+
+// TestCodexCatalogAuthSnapshot verifies the feature survives cached group
+// serialization and mutations of either side remain request-local.
+func TestCodexCatalogAuthSnapshot(t *testing.T) {
+	group := &routing.Group{RoutingPolicy: accessview.GroupRoutingPolicy{FeaturesConfig: map[string]any{"codex_model_catalog": false}}}
+	snapshot := KeyAuthGroupSnapshotFromGroup(group)
+	group.RoutingPolicy.FeaturesConfig["codex_model_catalog"] = true
+	raw, err := json.Marshal(snapshot)
+	require.NoError(t, err)
+	var stored APIKeyAuthGroupSnapshot
+	require.NoError(t, json.Unmarshal(raw, &stored))
+	restored := KeyGroupFromAuthSnapshot(&stored)
+	require.False(t, restored.RoutingPolicy.FeaturesConfig.CodexModelCatalogEnabled())
+	restored.RoutingPolicy.FeaturesConfig["codex_model_catalog"] = true
+	require.False(t, stored.RoutingPolicy.FeaturesConfig.CodexModelCatalogEnabled())
 }

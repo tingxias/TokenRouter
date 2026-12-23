@@ -50,7 +50,7 @@ const (
 // selects the Anthropic default endpoint, and other provider types return
 // empty; the accessor does not validate or trim a supplied URL.
 func (r *Record) GetBaseURL() string {
-	if r.Type != ProviderTypeAPIKey {
+	if r.Type != capability.ProviderTypeAPIKey {
 		return ""
 	}
 	baseURL := r.GetCredential("base_url")
@@ -182,19 +182,12 @@ func (r *Record) IsOpenAIWSAllowStoreRecoveryEnabled() bool {
 	return ok && enabled
 }
 
-// IsOpenAIOAuthPassthroughEnabled restricts the shared passthrough setting to
-// OpenAI OAuth records. Nil records and other provider kinds return false;
-// eligible records use the current setting before its legacy alias.
-func (r *Record) IsOpenAIOAuthPassthroughEnabled() bool {
-	return r != nil && r.IsOpenAIOAuth() && r.IsOpenAIPassthroughEnabled()
-}
-
 // IsAnthropicAPIKeyPassthroughEnabled reads passthrough for Anthropic API Key
 // forwarding. Nil records, other platform/type combinations, missing
 // configuration, and nonboolean values return false, so the option needs both
 // eligibility and a true boolean.
 func (r *Record) IsAnthropicAPIKeyPassthroughEnabled() bool {
-	if r == nil || r.Platform != PlatformAnthropic || r.Type != ProviderTypeAPIKey || r.Extra == nil {
+	if r == nil || r.Platform != capability.PlatformAnthropic || r.Type != capability.ProviderTypeAPIKey || r.Extra == nil {
 		return false
 	}
 	enabled, ok := r.Extra["anthropic_passthrough"].(bool)
@@ -234,12 +227,6 @@ func (r *Record) GetOpenAIOAuthClientPolicy() string {
 		return OpenAIOAuthClientPolicyCodexOnly
 	}
 	return OpenAIOAuthClientPolicyAny
-}
-
-// IsOpenAIOAuthTLSRouterMatchedOnly reports whether the resolved policy
-// requires a TLS-router match.
-func (r *Record) IsOpenAIOAuthTLSRouterMatchedOnly() bool {
-	return r.GetOpenAIOAuthClientPolicy() == OpenAIOAuthClientPolicyTLSRouterMatchedOnly
 }
 
 // GetCodexCLIOnlyAllowedClients returns a new slice of preset client IDs for
@@ -282,7 +269,7 @@ func (r *Record) IsAnthropicOAuthOrSetupToken() bool {
 	if r == nil {
 		return false
 	}
-	return r.Platform == PlatformAnthropic && (r.Type == ProviderTypeOAuth || r.Type == ProviderTypeSetupToken)
+	return r.Platform == capability.PlatformAnthropic && (r.Type == capability.ProviderTypeOAuth || r.Type == capability.ProviderTypeSetupToken)
 }
 
 // SupportsTLSFingerprint classifies provider types whose outbound transport can
@@ -296,8 +283,8 @@ func (r *Record) SupportsTLSFingerprint() bool {
 	if r.IsAnthropicOAuthOrSetupToken() {
 		return true
 	}
-	return (r.Platform == PlatformOpenAI && r.Type == ProviderTypeOAuth) ||
-		(r.rules().apiKeyTLSFingerprint && r.Type == ProviderTypeAPIKey) ||
+	return (r.Platform == capability.PlatformOpenAI && r.Type == capability.ProviderTypeOAuth) ||
+		(r.rules().apiKeyTLSFingerprint && r.Type == capability.ProviderTypeAPIKey) ||
 		r.IsQoderCosy()
 }
 
@@ -426,11 +413,11 @@ func (r *Record) SupportsClaudeCodeClientRestriction() bool {
 	if r == nil {
 		return false
 	}
-	if r.Platform == PlatformAnthropic {
+	if r.Platform == capability.PlatformAnthropic {
 		return true
 	}
-	return r.Type == ProviderTypeAPIKey &&
-		slices.Contains(r.UpstreamProtocols(), capability.ProtocolAnthropicMessages)
+	return r.Type == capability.ProviderTypeAPIKey &&
+		slices.Contains(r.UpstreamProtocols(), protocol.ProtocolAnthropicMessages)
 }
 
 // IsClaudeCodeOnlyEnabled reports whether this provider restricts scheduling to
@@ -488,18 +475,17 @@ func (r *Record) GetClaudeCodeAllowedClients() []protocol.ClaudeCodeClientType {
 	}
 }
 
-// AllowsClaudeCodeClient reports whether a request arriving on source with the
-// detected official Claude Code surface may schedule onto this provider.
-// Unrestricted providers return true; restricted providers require empty or
-// Anthropic Messages ingress and a surface matched by GetClaudeCodeAllowedClients.
-func (r *Record) AllowsClaudeCodeClient(source protocol.ProtocolID, detected protocol.ClaudeCodeClientType) bool {
+// ClaudeCodeRestriction captures the provider's effective surface selection.
+func (r *Record) ClaudeCodeRestriction() capability.ClaudeCodeRestriction {
 	if !r.IsClaudeCodeOnlyEnabled() {
-		return true
+		return capability.ClaudeCodeRestriction{}
 	}
-	if source != "" && source != protocol.ProtocolAnthropicMessages {
-		return false
-	}
-	return protocol.AllowsClaudeCodeClient(true, r.GetClaudeCodeAllowedClients(), detected)
+	return capability.ClaudeCodeRestriction{Only: true, Clients: r.GetClaudeCodeAllowedClients()}
+}
+
+// AllowsClaudeCodeClient reports whether a request may use this provider.
+func (r *Record) AllowsClaudeCodeClient(source protocol.ProtocolID, detected protocol.ClaudeCodeClientType) bool {
+	return r.ClaudeCodeRestriction().Allows(source, detected)
 }
 
 // NormalizeClaudeCodeClientRestrictionExtra validates and canonicalizes

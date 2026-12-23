@@ -4,12 +4,15 @@ import type { ProtocolID } from '@/api/protocols.types'
 import {
   ALL_CLAUDE_CODE_CLIENT_TYPES,
   type ClaudeCodeClientType,
-  type Provider,
-  type ProviderPlatform,
-  type ProviderType,
-  type OpenAICompactMode,
-  type OpenAIOAuthClientPolicy,
-  type UpstreamUsageAdapter,
+  type ResponsesImagePolicy,
+} from '@/api/groups.types'
+import type {
+  Provider,
+  ProviderPlatform,
+  ProviderType,
+  OpenAICompactMode,
+  OpenAIOAuthClientPolicy,
+  UpstreamUsageAdapter,
 } from '@/api/admin/providers.types'
 import type { TempUnschedRuleForm } from '@/components/provider/TempUnschedRulesEditor.vue'
 import type { ModelMappingRow } from '@/utils/modelMappingRules'
@@ -23,15 +26,13 @@ import {
   apiKeyPreset,
   defaultCNBaseUrl,
   isCnProviderPlatform,
-  type CnApiProtocol,
   type EndpointSlotAddresses,
   type ProviderMode,
 } from '@/components/provider/form/providerEndpoints'
 import { DEFAULT_POOL_MODE_RETRY_COUNT } from '@/components/provider/form/poolMode'
 import { defaultUpstreamBalanceAlert } from '@/utils/upstreamBalanceAlert'
 import { RESPONSES_WS_POOLED, type ResponsesWSConnectionMode } from '@/utils/responsesWsConnection'
-import type { CodexImageToolMode } from '@/utils/codexImageToolMode'
-import type { QoderSite } from '@/composables/useModelWhitelist'
+import type { QoderSite } from '@/api/admin/qoder'
 
 // providerFormDraft.ts defines the shared reactive draft state, capability
 // predicates, and reset routines used by provider creation and editing dialogs.
@@ -75,15 +76,26 @@ export type GeminiProviderType = 'official' | 'third_party'
 // ProviderFormMode selects create-dialog versus edit-dialog baseline defaults.
 export type ProviderFormMode = 'create' | 'edit'
 
+// ProviderCreateCategory selects the top-level credential family in the creation dialog.
+export type ProviderCreateCategory = 'oauth-based' | 'apikey' | 'bedrock' | 'service_account'
+
+// supportsTLSFingerprintCapability reports whether a platform and credential type
+// pair supports simulated TLS client fingerprints.
+export function supportsTLSFingerprintCapability(
+  platform: ProviderPlatform | null | undefined,
+  type: ProviderType | null | undefined,
+): boolean {
+  if (!platform || !type) return false
+  return (
+    (platform === 'anthropic' && (type === 'oauth' || type === 'setup-token')) ||
+    (platform === 'openai' && type === 'oauth') ||
+    (platform === 'qoder' && type === 'cosy')
+  )
+}
+
 // supportsTLSFingerprint reports whether a persisted provider supports simulated TLS clients.
 export const supportsTLSFingerprint = (provider: Provider | null | undefined): boolean => {
-  return (
-    !!provider &&
-    ((provider.platform === 'anthropic' &&
-      (provider.type === 'oauth' || provider.type === 'setup-token')) ||
-      (provider.platform === 'openai' && provider.type === 'oauth') ||
-      (provider.platform === 'qoder' && provider.type === 'cosy'))
-  )
+  return !!provider && supportsTLSFingerprintCapability(provider.platform, provider.type)
 }
 
 // supportsProviderSchedulingThresholdOverridePlatform reports whether a platform
@@ -127,9 +139,9 @@ export function createProviderFormDraft(mode: ProviderFormMode = 'edit') {
     // An empty management token leaves the saved credential intact on edit.
     upstreamUsageWalletAccessToken: ref(''), // Management access token input.
     upstreamUsageWalletUserId: ref(''), // Management account user identifier.
+    geminiMixedToolsEnabled: ref(true), // Allow Google Search alongside client functions.
     geminiProviderType: ref<GeminiProviderType>('official'), // Gemini endpoint source selection.
     geminiAIStudioTier: ref<'aistudio_free' | 'aistudio_paid'>('aistudio_free'), // Official AI Studio tier.
-    editApiProtocol: ref<CnApiProtocol>('adaptive'), // CN endpoint editing protocol.
     editProviderMode: ref<ProviderMode>('payg'), // CN billing or OpenCode service mode.
     // Organization and project values apply to Zhipu Coding Plan credentials.
     editZhipuOrganization: ref(''), // Zhipu organization credential value.
@@ -217,7 +229,7 @@ export function createProviderFormDraft(mode: ProviderFormMode = 'edit') {
     codexCLIOnlyAllowClaudeCodeEnabled: ref(false), // Claude Code client exemption.
     openAIOAuthClientPolicy: ref<OpenAIOAuthClientPolicy>('any'), // Allowed OAuth client policy.
     codexFingerprintMode: ref<CodexFingerprintMode>('off'), // Codex client fingerprint mode.
-    codexImageToolMode: ref<CodexImageToolMode>('inherit'), // Codex image tool policy.
+    codexImageToolMode: ref<ResponsesImagePolicy>('inherit'), // Codex image tool policy.
     codexImageResponsesModel: ref(''), // Blank selects the backend image driver default.
     anthropicPassthroughEnabled: ref(false), // Anthropic direct forwarding switch.
     anthropicAPIKeyAuthScheme: ref<AnthropicAPIKeyAuthScheme>('x_api_key'), // Anthropic API authentication scheme.
@@ -263,9 +275,6 @@ export type ProviderFormDraft = ReturnType<typeof createProviderFormDraft>
 
 // createProviderEditDraft preserves the edit-mode factory signature for callers and tests.
 export const createProviderEditDraft = () => createProviderFormDraft('edit')
-
-// ProviderEditDraft aliases ProviderFormDraft for edit-dialog consumers.
-export type ProviderEditDraft = ProviderFormDraft
 
 // resetQuotaScheduleDraft clears local spending limits and their reset schedule fields.
 export function resetQuotaScheduleDraft(draft: ProviderFormDraft) {
@@ -335,7 +344,7 @@ export function resetPlatformScopedDraft(
     newPlatform === 'gemini' && draft.geminiProviderType.value === 'third_party'
       ? ''
       : isCnProviderPlatform(newPlatform)
-        ? defaultCNBaseUrl(newPlatform, draft.editProviderMode.value, draft.editApiProtocol.value)
+        ? defaultCNBaseUrl(newPlatform, draft.editProviderMode.value, 'adaptive')
         : apiKeyPreset(newPlatform).defaultBaseUrl
   draft.allowedModels.value = []
   draft.modelMappings.value = []
@@ -418,6 +427,7 @@ export function resetPlatformScopedDraft(
   draft.upstreamRequestIdHeader.value = ''
   draft.claudeCodeOnlyEnabled.value = false
   draft.claudeCodeAllowedClients.value = [...ALL_CLAUDE_CODE_CLIENT_TYPES]
+  draft.geminiMixedToolsEnabled.value = true
   draft.deepseekUserIdEnabled.value = true
   draft.grokOAuthCustomBaseUrlEnabled.value = false
   draft.grokOAuthBaseUrl.value = ''
@@ -452,7 +462,6 @@ export function resetProviderFormDraft(
   draft.upstreamProtocols.value = undefined
   draft.imageModes.value = readImageStreamModes()
   draft.editProviderMode.value = 'payg'
-  draft.editApiProtocol.value = 'adaptive'
   draft.editZhipuOrganization.value = ''
   draft.editZhipuProject.value = ''
   draft.editAdaptiveBaseUrls.value = { chat_completions: '', anthropic: '', responses: '' }
@@ -481,6 +490,7 @@ export function resetProviderFormDraft(
   draft.webSearchEmulationMode.value = 'default'
   draft.claudeCodeOnlyEnabled.value = false
   draft.claudeCodeAllowedClients.value = [...ALL_CLAUDE_CODE_CLIENT_TYPES]
+  draft.geminiMixedToolsEnabled.value = true
   draft.deepseekUserIdEnabled.value = true
   resetAnthropicOAuthControlDraft(draft)
   resetPlatformScopedDraft(draft, 'anthropic', resetQuotaNotify)

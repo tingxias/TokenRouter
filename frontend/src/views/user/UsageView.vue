@@ -92,8 +92,15 @@
         </div>
       </div>
 
-      <div class="card p-4">
-        <div class="flex items-center justify-between gap-2">
+      <!-- Tabs and filters share one card, matching the admin usage page. -->
+      <div class="card">
+        <UsageDetailTabs
+          v-if="errorViewEnabled"
+          :tabs="detailTabs"
+          :active="activeTab"
+          @select="selectTab"
+        />
+        <div class="flex items-center justify-between gap-2 p-4">
           <FilterDropdown
             :active-count="activeFilterCount"
             keep-mounted
@@ -289,23 +296,6 @@
         </div>
       </div>
 
-      <div v-if="errorViewEnabled" class="flex gap-2 border-b border-gray-200 dark:border-dark-700">
-        <button
-          class="tab"
-          :class="{ 'tab-active': activeTab === 'usage' }"
-          @click="activeTab = 'usage'"
-        >
-          {{ t('usage.tabs.usage') }}
-        </button>
-        <button
-          class="tab"
-          :class="{ 'tab-active': activeTab === 'errors' }"
-          @click="switchToErrors"
-        >
-          {{ t('usage.tabs.errors') }}
-        </button>
-      </div>
-
       <!-- The shared card owns table and pagination borders and corner clipping. -->
       <div
         v-if="activeTab === 'usage'"
@@ -380,7 +370,10 @@ import { vContentReveal } from '@/directives/contentReveal'
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
-import { keysAPI, usageAPI, userGroupsAPI } from '@/api'
+import { keysAPI } from '@/api/keys'
+import { usageAPI } from '@/api/usage'
+import { userGroupsAPI } from '@/api/groups'
+import { isAbortError } from '@/utils/abortError'
 import {
   teamAPI,
   type TeamAPIKey,
@@ -390,7 +383,8 @@ import {
 } from '@/api/team'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import Pagination from '@/components/common/Pagination.vue'
-import Select, { type SelectOption } from '@/components/common/Select.vue'
+import Select from '@/components/common/Select.vue'
+import type { SelectOption, UsageExportFilterLabel } from '@/types/ui'
 import DateRangePicker from '@/components/common/DateRangePicker.vue'
 import FilterDropdown from '@/components/common/FilterDropdown.vue'
 import FilterField from '@/components/common/FilterField.vue'
@@ -415,6 +409,7 @@ import TokenUsageTrend from '@/components/charts/TokenUsageTrend.vue'
 import TeamMemberUsageCharts from '@/components/charts/TeamMemberUsageCharts.vue'
 import Icon from '@/components/icons/Icon.vue'
 import UsageExportDialog from '@/components/usage/UsageExportDialog.vue'
+import UsageDetailTabs from '@/components/usage/UsageDetailTabs.vue'
 import UserErrorRequestsTable from '@/components/user/UserErrorRequestsTable.vue'
 import { normalizeTablePageSize } from '@/utils/tablePreferences'
 import { useUsageExportIndicator } from '@/composables/useUsageExportIndicator'
@@ -429,19 +424,21 @@ import {
   type RollingRangePreset,
 } from '@/utils/dateRange'
 import { requestTypeToLegacyStream } from '@/utils/usageRequestType'
-import type {
-  EndpointStat,
-  GroupStat,
-  ModelStat,
-  TrendDataPoint,
-  UsageLog,
-  UsageQueryParams,
-  UsageRequestType,
-  UsageStatsResponse,
-  UserErrorRequest,
+import {
+  USAGE_ERROR_CATEGORIES,
+  type DistributionMetric,
+  type EndpointSource,
+  type EndpointStat,
+  type GroupStat,
+  type ModelStat,
+  type TrendDataPoint,
+  type UsageLog,
+  type UsageQueryParams,
+  type UsageRequestType,
+  type UsageStatsResponse,
+  type UserErrorRequest,
 } from '@/api/usage.types'
 import type { Column } from '@/components/common/table/types'
-import type { UsageExportFilterLabel } from '@/types/ui'
 import { COMMON_ERROR_STATUS_CODES } from '@/utils/errorBadges'
 
 // UsageView.vue loads personal and team usage with summaries, charts, error records, and
@@ -460,11 +457,6 @@ import { COMMON_ERROR_STATUS_CODES } from '@/utils/errorBadges'
 // records, filters, and export actions.
 const { t } = useI18n()
 const appStore = useAppStore()
-
-// DistributionMetric selects token count or actual charge for distribution charts.
-type DistributionMetric = 'tokens' | 'actual_cost'
-// EndpointSource selects normalized inbound, upstream, or raw-path endpoint statistics.
-type EndpointSource = 'inbound' | 'upstream' | 'path'
 
 // Usage display state stores the current summary and page separately from trend and
 // distribution responses used by charts.
@@ -559,26 +551,16 @@ const errorModelOptions = computed<SelectOption[]>(() => {
   return opts
 })
 
-// errorCategoryCodes lists queryable server error categories used to build translated
-// filter options for the error tab.
-const errorCategoryCodes = [
-  'auth',
-  'rate_limit',
-  'quota',
-  'invalid_request',
-  'service_unavailable',
-  'upstream',
-  'internal',
-  'cyber',
-]
-
 // errorCategoryOptions translates queryable error categories and supplies the empty string
 // that clears the selected category predicate.
 const errorCategoryOptions = computed<SelectOption[]>(() =>
   withOptionIcons(
     [
       { value: '', label: t('usage.errors.allCategories') },
-      ...errorCategoryCodes.map((c) => ({ value: c, label: t('usage.errors.categories.' + c) })),
+      ...USAGE_ERROR_CATEGORIES.map((c) => ({
+        value: c,
+        label: t('usage.errors.categories.' + c),
+      })),
     ],
     ERROR_CATEGORY_ICONS,
   ),
@@ -691,7 +673,6 @@ const requestTypeOptions = computed<SelectOption[]>(() =>
     [
       { value: null, label: t('admin.usage.allTypes') },
       { value: 'ws_v2', label: t('usage.ws') },
-      { value: 'live', label: t('usage.live') },
       { value: 'stream', label: t('usage.stream') },
       { value: 'sync', label: t('usage.sync') },
     ],
@@ -829,7 +810,7 @@ const loadLogs = async () => {
   } catch (error: any) {
     // AbortError and client cancellation codes identify superseded work; other failures
     // notify the user while retaining the previously displayed usage records.
-    if (error?.name !== 'AbortError' && error?.code !== 'ERR_CANCELED') {
+    if (!isAbortError(error)) {
       appStore.showError(t('usage.failedToLoad'))
     }
   } finally {
@@ -1577,12 +1558,18 @@ const onErrorPageSize = (pageSize: number) => {
   void loadErrors()
 }
 
-// switchToErrors activates the error tab and loads when its rows are empty. The loader
+// detailTabs lists the usage and error tabs shown when error visibility is enabled.
+const detailTabs = computed(() => [
+  { key: 'usage' as const, label: t('usage.tabs.usage'), icon: 'document' as const },
+  { key: 'errors' as const, label: t('usage.tabs.errors'), icon: 'exclamationTriangle' as const },
+])
+
+// selectTab activates a tab; opening errors loads when its rows are empty. The loader
 // still checks the public visibility setting before sending any request for this
 // interaction.
-const switchToErrors = () => {
-  activeTab.value = 'errors'
-  if (errorRows.value.length === 0) void loadErrors()
+const selectTab = (tab: 'usage' | 'errors') => {
+  activeTab.value = tab
+  if (tab === 'errors' && errorRows.value.length === 0) void loadErrors()
 }
 
 onMounted(() => {

@@ -25,6 +25,8 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/config"
 	gatewayprovider "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
 	"github.com/TokenFlux/TokenRouter/internal/identity"
+	"github.com/TokenFlux/TokenRouter/internal/identity/authconfig"
+	"github.com/TokenFlux/TokenRouter/internal/identity/contact"
 	identityhttp "github.com/TokenFlux/TokenRouter/internal/identity/httpapi"
 	"github.com/TokenFlux/TokenRouter/internal/identity/httpapi/authctx"
 	identitytestkit "github.com/TokenFlux/TokenRouter/internal/identity/testkit"
@@ -35,7 +37,6 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/payment"
 	"github.com/TokenFlux/TokenRouter/internal/pkg/pagination"
 	"github.com/TokenFlux/TokenRouter/internal/pkg/timezone"
-	"github.com/TokenFlux/TokenRouter/internal/promotion"
 	protocolcore "github.com/TokenFlux/TokenRouter/internal/protocol"
 	providercore "github.com/TokenFlux/TokenRouter/internal/provider"
 	providerhttp "github.com/TokenFlux/TokenRouter/internal/provider/httpapi"
@@ -522,7 +523,7 @@ func TestAPIContracts(t *testing.T) {
 					Key:                          "sk_custom_1234567890",
 					Name:                         "Key One",
 					Status:                       billing.StatusActive,
-					BillingMode:                  apikey.APIKeyBillingModeAuto,
+					BillingMode:                  billing.APIKeyBillingModeAuto,
 					FallbackWhenGroupUnavailable: true,
 					CreatedAt:                    deps.now,
 					UpdatedAt:                    deps.now,
@@ -644,7 +645,6 @@ func TestAPIContracts(t *testing.T) {
 						],
 						"session_isolation_enabled": false,
 						"fallback_group_id": null,
-						"fallback_group_id_on_invalid_request": null,
 						"unavailable_fallback_group_id": null,
 						"require_oauth_only": false,
 						"require_privacy_set": false,
@@ -1110,13 +1110,13 @@ func TestAPIContracts(t *testing.T) {
 					"bstats_log_sent_data":                              "true",
 					"bstats_log_response_status_text":                   "true",
 					"bstats_server_uuid":                                "fe5233bb-2ed6-4a60-99da-45b42c6c29ec",
-					identity.SettingKeyRegistrationEnabled:              "true",
-					identity.SettingKeyEmailVerifyEnabled:               "false",
+					settingscore.SettingKeyRegistrationEnabled:          "true",
+					settingscore.SettingKeyEmailVerifyEnabled:           "false",
 					identity.SettingKeyRegistrationEmailNormalization:   "false",
 					identity.SettingKeyRegistrationEmailSuffixWhitelist: "[]",
-					promotion.SettingKeyPromoCodeEnabled:                "true", notification.SettingKeySMTPHost: "smtp.example.com", notification.SettingKeySMTPPort: "587", notification.SettingKeySMTPUsername: "user", notification.SettingKeySMTPPassword: "secret", notification.SettingKeySMTPFrom: "no-reply@example.com", notification.SettingKeySMTPFromName: "TokenRouter", notification.SettingKeySMTPUseTLS: "true", identity.SettingKeyTurnstileEnabled: "true",
-					identity.SettingKeyTurnstileSiteKey:   "site-key",
-					identity.SettingKeyTurnstileSecretKey: "secret-key",
+					settingscore.SettingKeyPromoCodeEnabled:             "true", notification.SettingKeySMTPHost: "smtp.example.com", notification.SettingKeySMTPPort: "587", notification.SettingKeySMTPUsername: "user", notification.SettingKeySMTPPassword: "secret", notification.SettingKeySMTPFrom: "no-reply@example.com", notification.SettingKeySMTPFromName: "TokenRouter", notification.SettingKeySMTPUseTLS: "true", settingscore.SettingKeyTurnstileEnabled: "true",
+					settingscore.SettingKeyTurnstileSiteKey: "site-key",
+					identity.SettingKeyTurnstileSecretKey:   "secret-key",
 
 					identity.SettingKeyOIDCConnectEnabled:              "false",
 					identity.SettingKeyOIDCConnectProviderName:         "OIDC",
@@ -1140,12 +1140,12 @@ func TestAPIContracts(t *testing.T) {
 					identity.SettingKeyOIDCConnectUserInfoIDPath:       "",
 					identity.SettingKeyOIDCConnectUserInfoUsernamePath: "",
 
-					site.SettingKeySiteName:     "TokenRouter",
-					site.SettingKeySiteLogo:     "",
-					site.SettingKeySiteSubtitle: "Subtitle",
-					site.SettingKeyAPIBaseURL:   "https://api.example.com",
-					site.SettingKeyContactInfo:  "support",
-					site.SettingKeyDocURL:       "https://docs.example.com",
+					settingscore.SettingKeySiteName: "TokenRouter",
+					site.SettingKeySiteLogo:         "",
+					site.SettingKeySiteSubtitle:     "Subtitle",
+					site.SettingKeyAPIBaseURL:       "https://api.example.com",
+					site.SettingKeyContactInfo:      "support",
+					site.SettingKeyDocURL:           "https://docs.example.com",
 
 					identity.SettingKeyDefaultConcurrency: "5",
 					billing.SettingKeyDefaultBalance:      "1.25",
@@ -1349,6 +1349,8 @@ func TestAPIContracts(t *testing.T) {
 					"usd_exchange_rate": 0,
 					"marketplace_availability_bucket_minutes": 120,
 					"marketplace_availability_window_days": 7,
+                    "marketplace_metrics_min_samples": 5,
+                    "marketplace_metrics_min_input_tokens": 10000,
 					"table_default_page_size": 20,
 						"table_page_size_options": [10, 20, 50, 100],
 					"usage_ranking_limit": 20,
@@ -1536,7 +1538,7 @@ func TestAPIContracts(t *testing.T) {
 			name: "GET /api/v1/admin/settings falls back to config oauth defaults",
 			setup: func(t *testing.T, deps *contractDeps) {
 				t.Helper()
-				deps.cfg.Auth.OAuth.OIDC = config.OIDCConnectConfig{
+				deps.cfg.Auth.OAuth.OIDC = authconfig.OIDCConnectConfig{
 					Enabled:             true,
 					ProviderName:        "ConfigOIDC",
 					ClientID:            "oidc-config-client",
@@ -1561,8 +1563,8 @@ func TestAPIContracts(t *testing.T) {
 					FrontendRedirectURL: "/auth/wechat/callback",
 				}
 				deps.settingRepo.SetAll(map[string]string{
-					identity.SettingKeyRegistrationEnabled:              "true",
-					identity.SettingKeyEmailVerifyEnabled:               "false",
+					settingscore.SettingKeyRegistrationEnabled:          "true",
+					settingscore.SettingKeyEmailVerifyEnabled:           "false",
 					identity.SettingKeyRegistrationEmailSuffixWhitelist: "[]",
 				})
 			},
@@ -1700,6 +1702,8 @@ func TestAPIContracts(t *testing.T) {
 					"usd_exchange_rate": 0,
 					"marketplace_availability_bucket_minutes": 120,
 					"marketplace_availability_window_days": 7,
+                    "marketplace_metrics_min_samples": 5,
+                    "marketplace_metrics_min_input_tokens": 10000,
 					"table_default_page_size": 20,
 					"table_page_size_options": [10, 20, 50],
 					"usage_ranking_limit": 20,
@@ -2060,7 +2064,7 @@ func newContractDeps(t *testing.T, setup func(*testing.T, *contractDeps)) *contr
 
 	authHandler := identityhttp.NewSessionHandler(nil, userService, authSettings, redeemService, nil, nil, identityhttp.SessionHTTPOptions{})
 	apiKeyHandler := keyhttp.NewAPIKeyHandler(apiKeyService, func(group *routing.Group, capacity *accessview.GroupCapacitySummary) *routingdto.Group {
-		result := routingdto.GroupFromRouting(apikey.RoutingGroup(group))
+		result := routingdto.GroupFromRouting(routing.CloneGroup(group))
 		if result != nil && capacity != nil {
 			result.Capacity = routingdto.GroupCapacityFromSummary(capacity)
 		}
@@ -2166,7 +2170,7 @@ func (r *stubUserRepo) CreateWithNormalizedEmailGuard(ctx context.Context, user 
 func (r *stubUserRepo) GetByID(ctx context.Context, id int64) (*identity.User, error) {
 	user, ok := r.users[id]
 	if !ok {
-		return nil, identity.ErrUserNotFound
+		return nil, billing.ErrUserNotFound
 	}
 	clone := *user
 	return &clone, nil
@@ -2182,7 +2186,7 @@ func (r *stubUserRepo) GetByEmail(ctx context.Context, email string) (*identity.
 			return &clone, nil
 		}
 	}
-	return nil, identity.ErrUserNotFound
+	return nil, billing.ErrUserNotFound
 }
 
 // Update rejects user updates with the profile fixture's
@@ -2254,14 +2258,14 @@ func (r *stubUserRepo) DeductBalance(ctx context.Context, id int64, amount float
 
 // AdjustBalance rejects wallet adjustments with the profile fixture's
 // unimplemented-operation error.
-func (r *stubUserRepo) AdjustBalance(ctx context.Context, id int64, delta float64) (identity.BalanceChange, error) {
-	return identity.BalanceChange{}, errors.New("not implemented")
+func (r *stubUserRepo) AdjustBalance(ctx context.Context, id int64, delta float64) (billing.BalanceChange, error) {
+	return billing.BalanceChange{}, errors.New("not implemented")
 }
 
 // SetBalance rejects wallet assignment with the profile fixture's
 // unimplemented-operation error.
-func (r *stubUserRepo) SetBalance(ctx context.Context, id int64, value float64) (identity.BalanceChange, error) {
-	return identity.BalanceChange{}, errors.New("not implemented")
+func (r *stubUserRepo) SetBalance(ctx context.Context, id int64, value float64) (billing.BalanceChange, error) {
+	return billing.BalanceChange{}, errors.New("not implemented")
 }
 
 // UpdateConcurrency rejects concurrency writes with the profile fixture's
@@ -2493,8 +2497,8 @@ func (stubGroupRepo) Delete(ctx context.Context, id int64) error {
 
 // DeleteCascade rejects cascading group removal with the fixture's
 // unimplemented-operation error.
-func (stubGroupRepo) DeleteCascade(ctx context.Context, id int64) ([]int64, error) {
-	return nil, errors.New("not implemented")
+func (stubGroupRepo) DeleteCascade(ctx context.Context, id int64) error {
+	return errors.New("not implemented")
 }
 
 // List rejects group pagination with the fixture's unimplemented-operation
@@ -2588,7 +2592,7 @@ func (s *stubProviderRepo) CreateWithProviderGroups(ctx context.Context, provide
 // fixture. No provider records are stored, so management cases needing actual
 // provider reads configure another store.
 func (s *stubProviderRepo) GetByID(ctx context.Context, id int64) (*gatewayprovider.ExecutionProvider, error) {
-	return nil, providercore.ErrProviderNotFound
+	return nil, billing.ErrProviderNotFound
 }
 
 // GetByIDs rejects batch provider lookup with the fixture's
@@ -3309,7 +3313,7 @@ func (r *stubApiKeyRepo) Create(ctx context.Context, key *apikey.APIKey) error {
 func (r *stubApiKeyRepo) GetByID(ctx context.Context, id int64) (*apikey.APIKey, error) {
 	key, ok := r.byID[id]
 	if !ok {
-		return nil, apikey.ErrAPIKeyNotFound
+		return nil, billing.ErrAPIKeyNotFound
 	}
 	clone := *key
 	return &clone, nil
@@ -3321,7 +3325,7 @@ func (r *stubApiKeyRepo) GetByID(ctx context.Context, id int64) (*apikey.APIKey,
 func (r *stubApiKeyRepo) GetKeyAndOwnerID(ctx context.Context, id int64) (string, int64, error) {
 	key, ok := r.byID[id]
 	if !ok {
-		return "", 0, apikey.ErrAPIKeyNotFound
+		return "", 0, billing.ErrAPIKeyNotFound
 	}
 	return key.Key, key.UserID, nil
 }
@@ -3332,7 +3336,7 @@ func (r *stubApiKeyRepo) GetKeyAndOwnerID(ctx context.Context, id int64) (string
 func (r *stubApiKeyRepo) GetByKey(ctx context.Context, key string) (*apikey.APIKey, error) {
 	found, ok := r.byKey[key]
 	if !ok {
-		return nil, apikey.ErrAPIKeyNotFound
+		return nil, billing.ErrAPIKeyNotFound
 	}
 	clone := *found
 	return &clone, nil
@@ -3367,7 +3371,7 @@ func (r *stubApiKeyRepo) Update(ctx context.Context, key *apikey.APIKey, _ apike
 		return errors.New("nil key")
 	}
 	if _, ok := r.byID[key.ID]; !ok {
-		return apikey.ErrAPIKeyNotFound
+		return billing.ErrAPIKeyNotFound
 	}
 	if key.UpdatedAt.IsZero() {
 		key.UpdatedAt = r.now
@@ -3387,7 +3391,7 @@ func (r *stubApiKeyRepo) Update(ctx context.Context, key *apikey.APIKey, _ apike
 func (r *stubApiKeyRepo) Delete(ctx context.Context, id int64) error {
 	key, ok := r.byID[id]
 	if !ok {
-		return apikey.ErrAPIKeyNotFound
+		return billing.ErrAPIKeyNotFound
 	}
 	// Remove the current ID and credential entries together during the serial
 	// fixture call. Earlier credential aliases are separate entries and are left
@@ -3554,7 +3558,7 @@ func (r *stubApiKeyRepo) ListKeysByGroupID(ctx context.Context, groupID int64) (
 func (r *stubApiKeyRepo) UpdateLastUsed(ctx context.Context, id int64, usedAt time.Time) error {
 	key, ok := r.byID[id]
 	if !ok {
-		return apikey.ErrAPIKeyNotFound
+		return billing.ErrAPIKeyNotFound
 	}
 	ts := usedAt
 	// Set both diagnostic timestamps before republishing the current lookup
@@ -4207,7 +4211,7 @@ func contractBillingUserSummary(u *identity.User) *billing.UserSummary {
 		DeletedAt:                  u.DeletedAt,
 	}
 	if u.BalanceNotifyExtraEmails != nil {
-		out.BalanceNotifyExtraEmails = make([]billing.NotifyEmailSummary, len(u.BalanceNotifyExtraEmails))
+		out.BalanceNotifyExtraEmails = make([]contact.Entry, len(u.BalanceNotifyExtraEmails))
 		copy(out.BalanceNotifyExtraEmails, u.BalanceNotifyExtraEmails)
 	}
 	return out

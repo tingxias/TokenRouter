@@ -37,7 +37,7 @@ import (
 // contributes its display fields, resolved pricing currency, converted day
 // duration, and quota pointers. Order.Clone detaches recognized mutable
 // snapshot shapes and quota pointers before the value is returned.
-func BuildCheckoutDraft(req CreateOrderRequest, user *Buyer, plan *SubscriptionPlan, cfg *PaymentConfig, amount, limitAmount float64, fee FeeBreakdown, sel *InstanceSelection) CheckoutDraft {
+func BuildCheckoutDraft(req CreateOrderRequest, user *Buyer, plan *billing.SubscriptionPlan, cfg *PaymentConfig, amount, limitAmount float64, fee FeeBreakdown, sel *InstanceSelection) CheckoutDraft {
 	order := Order{
 		UserID:           req.UserID,
 		UserEmail:        user.Email,
@@ -140,7 +140,7 @@ func BuildCheckoutDraft(req CreateOrderRequest, user *Buyer, plan *SubscriptionP
 // cfg.EffectiveBaseCurrency(); subscription orders prefer plan.Currency, honor
 // legacy unlabeled USD conversion when applicable, and otherwise inherit the
 // configured base currency.
-func ResolveOrderPricingCurrency(orderType string, plan *SubscriptionPlan, cfg *PaymentConfig) (string, error) {
+func ResolveOrderPricingCurrency(orderType string, plan *billing.SubscriptionPlan, cfg *PaymentConfig) (string, error) {
 	if orderType == OrderTypeSubscription && plan != nil {
 		if raw := strings.TrimSpace(plan.Currency); raw != "" {
 			return NormalizePaymentCurrency(raw)
@@ -164,20 +164,6 @@ func ValidateCheckoutPending(count, max int) error {
 		return apperror.TooManyRequests("TOO_MANY_PENDING", "too_many_pending").WithMetadata(map[string]string{"max": strconv.Itoa(max)})
 	}
 	return nil
-}
-
-// ValidateCheckoutDaily compares the supplied purchase amount with prior paid
-// purchase values and the ceiling. Supply nonnil order entries; CreateCheckout
-// invokes this check when its daily ceiling is positive.
-//
-// Balance history contributes PayAmount, including fees, while other order
-// types contribute Amount. The current amount comes from
-// CheckoutDraft.LimitAmount, so balance credit multipliers and subscription
-// gateway conversion do not replace that current principal here. The
-// comparison uses the unrounded floating total; exceeding the ceiling returns
-// remaining allowance clamped at zero and formatted to two decimals.
-func ValidateCheckoutDaily(orders []*Order, amount, limit float64) error {
-	return ValidateCheckoutDailyInBaseCurrency(orders, amount, limit, DefaultPaymentCurrency, nil)
 }
 
 // ValidateCheckoutDailyInBaseCurrency compares the current base-currency
@@ -224,10 +210,10 @@ func orderDailyLimitAmountInBaseCurrency(o *Order, base string, rates ExchangeRa
 	}
 	if o.OrderType == OrderTypeBalance {
 		orderCcy := PaymentOrderCurrency(o)
-		if orderCcy == "" || strings.EqualFold(orderCcy, base) {
-			return o.PayAmount, nil
-		}
 		principal := math.Max(0, o.PayAmount-o.FeeAmount)
+		if orderCcy == "" || strings.EqualFold(orderCcy, base) {
+			return principal, nil
+		}
 		converted, _, err := ConvertCurrencyAmount(principal, orderCcy, base, base, rates)
 		if err != nil {
 			return 0, apperror.BadRequest(CodePaymentCurrencyRateMissing, "exchange rate is not configured for daily limit evaluation").

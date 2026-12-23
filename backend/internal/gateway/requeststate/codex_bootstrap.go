@@ -69,16 +69,6 @@ func (r CodexBootstrapNormalizationResult) Changed() bool {
 	return r.AutomationChanged || r.DelegationChanged || r.StandaloneChanged
 }
 
-// NormalizeCodexBootstraps evaluates automation and delegation bootstrap
-// repairs in sequence while validating member uniqueness and decoding the
-// request object at most once. It returns the resulting bytes alongside
-// separate change flags for automation and delegation; declined requests return
-// the supplied slice and false flags.
-func NormalizeCodexBootstraps(body []byte) ([]byte, bool, bool) {
-	normalized, result := NormalizeCodexBootstrapsForClient(body, false)
-	return normalized, result.AutomationChanged, result.DelegationChanged
-}
-
 // NormalizeCodexBootstrapsForClient evaluates recognized automation and
 // delegation bootstraps and, when isCodexClient is true, normalizes remaining
 // standalone function_call_output items lacking a usable call_id. Clean
@@ -133,64 +123,6 @@ func NormalizeCodexBootstrapsForClient(body []byte, isCodexClient bool) ([]byte,
 		return body, CodexBootstrapNormalizationResult{}
 	}
 	return normalized, result
-}
-
-// NormalizeCodexDelegationBootstrap reclassifies recognized missing-ID
-// delegation output items as user input. It permits other identified historical
-// calls or item references and string previous-response evidence; declined
-// input retains the supplied slice and false.
-func NormalizeCodexDelegationBootstrap(body []byte) ([]byte, bool) {
-	if !mayContainCodexBootstrapCandidate(body, false, true, false) {
-		return body, false
-	}
-	// A resumed delegation can accompany identified call history. Permit that
-	// context while still rejecting a call ID on the injected candidate itself.
-	return NormalizeCodexCallOutputBootstrap(body, IsCodexDelegationCandidate, true)
-}
-
-// NormalizeCodexAutomationBootstrap reclassifies recognized automation text or
-// heartbeat items as user input. Nonblank previous-response evidence or other
-// call/reference context declines bootstrap conversion, returning the supplied
-// bytes and false.
-func NormalizeCodexAutomationBootstrap(body []byte) ([]byte, bool) {
-	if !mayContainCodexBootstrapCandidate(body, true, false, false) {
-		return body, false
-	}
-	return NormalizeCodexCallOutputBootstrap(body, IsCodexAutomationCandidate, false)
-}
-
-// NormalizeCodexCallOutputBootstrap returns rewritten bytes when supported
-// missing-ID bootstrap items are converted to user messages. Callers supply a
-// stable, nonnil candidate predicate; it is evaluated during both validation
-// and conversion and must leave decoded items unchanged.
-//
-// Unique-member validation precedes decoding so a conflicting field cannot
-// disappear when the object is rebuilt. Candidate call_id values may be absent,
-// null, or blank strings; ordinary identified history is admitted only when
-// allowHistoricalContext is true. Rewritten items retain their output text and
-// input order while losing their tool-output wrapper. The whole object is
-// reencoded with json.Number values, and any rejection or lack of conversion
-// returns the original slice with false.
-func NormalizeCodexCallOutputBootstrap(body []byte, isCandidate func(map[string]any) bool, allowHistoricalContext bool) ([]byte, bool) {
-	// A map rewrite would collapse duplicate members and choose one identity or
-	// discriminator. Decline before decoding so the supplied ambiguity remains visible.
-	if !HasUniqueJSONMembers(body) {
-		return body, false
-	}
-	request, ok := decodeCodexBootstrapRequest(body)
-	if !ok {
-		return body, false
-	}
-	if applyCodexCallOutputBootstrap(request, isCandidate, allowHistoricalContext) == 0 {
-		return body, false
-	}
-	normalized, err := wirejson.Marshal(request)
-	if err != nil {
-		// Reencoding failed after temporary object changes. Retain the original
-		// request so callers cannot adopt a partial bootstrap conversion.
-		return body, false
-	}
-	return normalized, true
 }
 
 // mayContainCodexBootstrapCandidate conservatively screens body for any

@@ -10,8 +10,8 @@ import (
 
 	"github.com/TokenFlux/TokenRouter/internal/billing"
 	"github.com/TokenFlux/TokenRouter/internal/pkg/pagination"
+	protocolopenai "github.com/TokenFlux/TokenRouter/internal/protocol/openai"
 	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
-	"github.com/TokenFlux/TokenRouter/internal/upstream/openai"
 )
 
 // providerRepoStubForClearProviderError records recovery steps while mutating a
@@ -161,6 +161,39 @@ func TestAdminService_ClearProviderError_AlsoClearsRecoverableRuntimeState(t *te
 	require.Equal(t, []int64{31}, blocker.clearedIDs)
 }
 
+// TestAdminService_ClearProviderError_DoesNotActivateDisabledAndResetsCounter
+// verifies that Admin.ClearProviderError delegates through RecoveryService:
+// disabled providers are never reactivated, and configured counters reset once
+// when an error provider is recovered.
+func TestAdminService_ClearProviderError_DoesNotActivateDisabledAndResetsCounter(t *testing.T) {
+	disabledRepo := &providerRepoStubForClearProviderError{
+		provider: &Record{ID: 32, Status: StatusDisabled, ErrorMessage: "manual disable"},
+	}
+	var resetIDs []int64
+	disabledRecovery := NewRecoveryService(disabledRepo, RecoveryOptions{
+		ResetCounter: func(_ context.Context, id int64) { resetIDs = append(resetIDs, id) },
+	})
+	disabledSvc := NewAdmin(disabledRepo, AdminOptions{Recovery: disabledRecovery})
+	got, err := disabledSvc.ClearProviderError(context.Background(), 32)
+	require.NoError(t, err)
+	require.Equal(t, StatusDisabled, got.Status)
+	require.Zero(t, disabledRepo.clearErrorCalls)
+	require.Empty(t, resetIDs)
+
+	errRepo := &providerRepoStubForClearProviderError{
+		provider: &Record{ID: 33, Status: StatusError, ErrorMessage: "boom"},
+	}
+	errRecovery := NewRecoveryService(errRepo, RecoveryOptions{
+		ResetCounter: func(_ context.Context, id int64) { resetIDs = append(resetIDs, id) },
+	})
+	errSvc := NewAdmin(errRepo, AdminOptions{Recovery: errRecovery})
+	got, err = errSvc.ClearProviderError(context.Background(), 33)
+	require.NoError(t, err)
+	require.Equal(t, StatusActive, got.Status)
+	require.Equal(t, 1, errRepo.clearErrorCalls)
+	require.Equal(t, []int64{33}, resetIDs)
+}
+
 // ClearProviderSchedulingBlock records the provider ID unblocked after storage
 // recovery calls finish.
 func (r *adminClearErrorRuntimeBlockRecorder) ClearProviderSchedulingBlock(id int64) {
@@ -179,9 +212,9 @@ func (s *deleteProviderStore) Delete(_ context.Context, id int64) error {
 // missing. The missing-provider error remains inspectable, and the fixture
 // records the attempted provider deletion identifier.
 func TestAdminDeleteProviderNotFound(t *testing.T) {
-	repo := &deleteProviderStore{deleteErr: ErrProviderNotFound}
+	repo := &deleteProviderStore{deleteErr: billing.ErrProviderNotFound}
 	err := NewAdmin(repo, AdminOptions{}).DeleteProvider(t.Context(), 55)
-	require.ErrorIs(t, err, ErrProviderNotFound)
+	require.ErrorIs(t, err, billing.ErrProviderNotFound)
 	require.Equal(t, []int64{55}, repo.deletedIDs)
 }
 
@@ -264,11 +297,11 @@ func TestAdminService_ListProviders_WithPrivacyMode(t *testing.T) {
 		}
 		svc := NewAdmin(repo, AdminOptions{})
 
-		providers, total, err := svc.ListProviders(context.Background(), 1, 20, capability.PlatformOpenAI, capability.ProviderTypeOAuth, billing.StatusActive, "acc2", 0, openai.PrivacyModeCFBlocked, "", "")
+		providers, total, err := svc.ListProviders(context.Background(), 1, 20, capability.PlatformOpenAI, capability.ProviderTypeOAuth, billing.StatusActive, "acc2", 0, protocolopenai.PrivacyModeCFBlocked, "", "")
 		require.NoError(t, err)
 		require.Equal(t, int64(1), total)
 		require.Equal(t, []Record{{ID: 2, Name: "acc2"}}, providers)
-		require.Equal(t, openai.PrivacyModeCFBlocked, repo.listWithFiltersPrivacy)
+		require.Equal(t, protocolopenai.PrivacyModeCFBlocked, repo.listWithFiltersPrivacy)
 	})
 }
 

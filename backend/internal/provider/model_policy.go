@@ -2,6 +2,9 @@ package provider
 
 import (
 	"strings"
+
+	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
+	"github.com/TokenFlux/TokenRouter/internal/routing/modelmap"
 )
 
 // model_policy.go evaluates provider model admission and enumerates configured
@@ -10,9 +13,11 @@ import (
 // then applies platform eligibility. Records use a nonempty explicit
 // whitelist or the global wildcard.
 //
-// Mapping precedence preserves the supplied request spelling: raw exact and raw
-// wildcard matches both precede a trimmed retry. Whitelist comparisons trim and
-// ignore case, with Qoder route aliases compared through an optional normalizer.
+// Mapping precedence checks exact keys (raw, then trimmed) before terminal
+// wildcard prefixes (trimmed, then raw) via routing/modelmap, preventing an
+// untrimmed wildcard from shadowing a trimmed exact key. Whitelist comparisons
+// trim and ignore case via modelmap.MatchesFold, with Qoder route aliases
+// compared through an optional normalizer.
 // Candidate enumeration gathers finite configured names for later admission;
 // platform eligibility remains a separate check for those candidates.
 
@@ -69,7 +74,7 @@ func (r *Record) modelPlatformAllows(model string, rules ModelPlatformRules) boo
 			return false
 		}
 	}
-	if r.Platform == PlatformQoder && rules.QoderCompatible != nil && !rules.QoderCompatible(model) {
+	if r.Platform == capability.PlatformQoder && rules.QoderCompatible != nil && !rules.QoderCompatible(model) {
 		return false
 	}
 	if r.IsOpenAIOAuth() && rules.OpenAIOAuthServable != nil {
@@ -90,7 +95,7 @@ func (r *Record) FinalModelWhitelisted(model string, defaults ModelMappingDefaul
 	if r == nil {
 		return false
 	}
-	if r.Platform == PlatformQoder && rules.QoderCompatible != nil && !rules.QoderCompatible(model) {
+	if r.Platform == capability.PlatformQoder && rules.QoderCompatible != nil && !rules.QoderCompatible(model) {
 		return false
 	}
 	return ModelInFinalWhitelist(r.Platform, model, r.effectiveModelScope(ResolveModelMapping(r, defaults)), rules.NormalizeQoder)
@@ -127,37 +132,10 @@ func (r *Record) GetConfiguredRequestModels(defaults ModelMappingDefaults) []str
 	return configuredRequestModels(mapping, effortMapping, scope, platformModels, func(model string) bool { return ModelInFinalWhitelist(r.Platform, model, scope, nil) })
 }
 
-// ResolveMappedModel returns one mapping target and whether a rule matched.
-// Exact keys and terminal wildcard prefixes are case-sensitive, with longer
-// wildcard patterns preferred and lexical order breaking equal-length ties.
-// Empty input cannot match, and identity targets still report true.
-//
-// The supplied spelling is tested first, including its wildcard matches. A
-// trimmed spelling is retried only after that complete pass misses, so a raw
-// wildcard can win over a trimmed exact key. Missing mappings return the input
-// unchanged with false; targets are returned as stored and are never remapped.
-func ResolveMappedModel(mapping map[string]string, requestedModel string) (mappedModel string, matched bool) {
-	if len(mapping) == 0 {
-		return requestedModel, false
-	}
-	if mappedModel, matched := ResolveRequestedModelInMapping(mapping, requestedModel); matched {
-		return mappedModel, true
-	}
-	// Raw wildcard matches already had precedence over trimmed exact keys. Retry
-	// only after a raw miss to retain that ordering for whitespace-bearing requests.
-	normalized := strings.TrimSpace(requestedModel)
-	if normalized != requestedModel {
-		if mappedModel, matched := ResolveRequestedModelInMapping(mapping, normalized); matched {
-			return mappedModel, true
-		}
-	}
-	return requestedModel, false
-}
-
 // ModelInFinalWhitelist reports whether a final model matches a supplied scope.
-// An empty scope rejects every model. Names and patterns are trimmed, exact
-// matching uses Unicode EqualFold, and terminal wildcards compare lowercased
-// prefixes, including the global wildcard's empty prefix.
+// An empty scope rejects every model. Names and patterns are trimmed and
+// compared via modelmap.MatchesFold (Unicode EqualFold for exact matches,
+// lowercased prefixes for terminal wildcards).
 //
 // Qoder can also compare the normalizer's route keys for each name and pattern.
 // A nil normalizer disables that alias comparison. These checks establish
@@ -171,24 +149,14 @@ func ModelInFinalWhitelist(platform, model string, whitelist map[string]struct{}
 	model = strings.TrimSpace(model)
 	for pattern := range whitelist {
 		pattern = strings.TrimSpace(pattern)
-		if strings.EqualFold(model, pattern) || (strings.HasSuffix(pattern, "*") && strings.HasPrefix(strings.ToLower(model), strings.ToLower(strings.TrimSuffix(pattern, "*")))) {
+		if modelmap.MatchesFold(pattern, model) {
 			return true
 		}
 		// Qoder request aliases can name the same route with different spellings.
 		// Compare normalized keys after direct matching so whitelist entries cover those aliases.
-		if platform == PlatformQoder && normalizeQoder != nil && normalizeQoder(pattern) == normalizeQoder(model) {
+		if platform == capability.PlatformQoder && normalizeQoder != nil && normalizeQoder(pattern) == normalizeQoder(model) {
 			return true
 		}
 	}
 	return false
-}
-
-// HasUnrestrictedModelScope reports whether the resolved scope contains the
-// global wildcard entry. Nil records return false.
-func (r *Record) HasUnrestrictedModelScope(defaults ModelMappingDefaults) bool {
-	if r == nil {
-		return false
-	}
-	_, all := r.effectiveModelScope(ResolveModelMapping(r, defaults))["*"]
-	return all
 }

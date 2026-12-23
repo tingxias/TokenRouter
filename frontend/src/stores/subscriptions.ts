@@ -37,7 +37,7 @@ export const useSubscriptionStore = defineStore('subscriptions', () => {
   let activePromise: Promise<UserSubscription[]> | null = null
 
   // pollerInterval owns the single periodic refresh timer, released when authentication
-  // clears the store or the caller stops polling.
+  // clears the store.
   let pollerInterval: ReturnType<typeof setInterval> | null = null
 
   // initialLoading keeps a successful empty list distinguishable from the
@@ -100,7 +100,7 @@ export const useSubscriptionStore = defineStore('subscriptions', () => {
 
   // startPolling starts one five-minute subscription refresh interval when none is
   // active. Each tick forces a refresh and logs failures; the authentication owner calls
-  // stopPolling or clear to release it.
+  // clear to release it.
   function startPolling() {
     if (pollerInterval) return
 
@@ -126,28 +126,19 @@ export const useSubscriptionStore = defineStore('subscriptions', () => {
     }
   }
 
-  // clear invalidates pending publication, removes cached subscriptions, and stops the
-  // polling interval. Advancing the module-level generation first prevents older
-  // responses from restoring the cleared records. The active promise is detached, but
-  // its transport continues and its caller can still receive the response. Loading
-  // retains its current value because detached completion no longer owns cleanup; a
-  // subsequent request can acquire and release that state through its own promise.
+  // clear invalidates pending publication, removes cached subscriptions, resets
+  // loading state, and stops the polling interval. Advancing the module-level
+  // generation first prevents older responses from restoring the cleared records.
   function clear() {
     // Advance the publication generation before clearing visible data so responses
     // already in flight cannot repopulate the cleared subscription list.
     requestGeneration++
     activePromise = null
+    loading.value = false
     activeSubscriptions.value = []
     loaded.value = false
     lastFetchedAt.value = null
     stopPolling()
-  }
-
-  // invalidateCache removes the freshness timestamp so the next idle read requests data.
-  // Existing subscription records remain visible, and an active request can still be
-  // joined by an ordinary caller.
-  function invalidateCache() {
-    lastFetchedAt.value = null
   }
 
   return {
@@ -157,8 +148,6 @@ export const useSubscriptionStore = defineStore('subscriptions', () => {
     hasActiveSubscriptions,
     fetchActiveSubscriptions,
     startPolling,
-    stopPolling,
     clear,
-    invalidateCache,
   }
 })

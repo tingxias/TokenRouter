@@ -12,13 +12,13 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/egress"
 	egressprovider "github.com/TokenFlux/TokenRouter/internal/egress/provider"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/failover"
-	"github.com/TokenFlux/TokenRouter/internal/gateway/forward"
 	gatewayprovider "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
 	"github.com/TokenFlux/TokenRouter/internal/infra/httpclient"
 	"github.com/TokenFlux/TokenRouter/internal/infra/httpclient/tlsfingerprint"
 	"github.com/TokenFlux/TokenRouter/internal/ops"
 	"github.com/TokenFlux/TokenRouter/internal/provider"
 	provideradapter "github.com/TokenFlux/TokenRouter/internal/provider/provider"
+	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 	"github.com/TokenFlux/TokenRouter/internal/upstream"
 	"github.com/TokenFlux/TokenRouter/internal/upstream/deepseek"
 )
@@ -76,7 +76,7 @@ func (s *DeepSeekToolsExecutor) Forward(ctx context.Context, c *gin.Context, tar
 		DefaultOpenAIErrorOutput().WriteError(c, http.StatusServiceUnavailable, "api_error", "DeepSeek tools execution is not configured")
 		return result, errors.New("DeepSeek tools execution is not configured")
 	}
-	if target == nil || target.Record.Platform != provider.PlatformDeepseek || target.Record.Type != provider.ProviderTypeAPIKey {
+	if target == nil || target.Record.Platform != capability.PlatformDeepseek || target.Record.Type != capability.ProviderTypeAPIKey {
 		return result, errors.New("DeepSeek API key provider is required")
 	}
 	selected, err := gatewayprovider.ProviderForProtocolAttempt(ctx, target)
@@ -172,7 +172,7 @@ func (s *DeepSeekToolsExecutor) Forward(ctx context.Context, c *gin.Context, tar
 			retryable := !healthDecision.StopScheduling &&
 				!decision.BalanceCooldown &&
 				healthDecision.RetryableOnSameProvider(selected.View(), failure.Status)
-			retryFailure := &forward.UpstreamFailoverError{
+			retryFailure := &failover.UpstreamFailoverError{
 				Platform:                selected.Record.Platform,
 				StatusCode:              failure.Status,
 				ResponseBody:            failure.Body,
@@ -195,7 +195,7 @@ func (s *DeepSeekToolsExecutor) Forward(ctx context.Context, c *gin.Context, tar
 	}
 	// Active transport failures did not deliver output and can switch providers.
 	if result.FailureClass == "transport" && ctx.Err() == nil {
-		return result, &forward.UpstreamFailoverError{Platform: selected.Record.Platform, StatusCode: http.StatusBadGateway}
+		return result, &failover.UpstreamFailoverError{Platform: selected.Record.Platform, StatusCode: http.StatusBadGateway}
 	}
 	return result, err
 }
@@ -226,7 +226,7 @@ func (s *DeepSeekToolsExecutor) writeUpstreamError(c *gin.Context, platform stri
 // failover error when no response has been written yet. It preserves
 // Retry-After, applies administrator error passthrough rules, and records Ops
 // upstream error metadata.
-func WriteDeepSeekToolsFailoverExhausted(c *gin.Context, failure *forward.UpstreamFailoverError) {
+func WriteDeepSeekToolsFailoverExhausted(c *gin.Context, failure *failover.UpstreamFailoverError) {
 	if c.Writer.Written() {
 		return
 	}
@@ -244,7 +244,7 @@ func WriteDeepSeekToolsFailoverExhausted(c *gin.Context, failure *forward.Upstre
 	case 500, 502, 503, 504:
 		message = "Upstream service temporarily unavailable"
 	}
-	status, kind, message, _ = ApplyErrorPassthroughRule(c, failure.ProviderPlatform(provider.PlatformDeepseek), failure.StatusCode, failure.ResponseBody, status, kind, message)
+	status, kind, message, _ = ApplyErrorPassthroughRule(c, failure.ProviderPlatform(capability.PlatformDeepseek), failure.StatusCode, failure.ResponseBody, status, kind, message)
 	SetOpsUpstreamError(c, failure.StatusCode, upstream.ExtractErrorMessage(failure.ResponseBody), "")
 	DefaultOpenAIErrorOutput().WriteError(c, status, kind, message)
 }

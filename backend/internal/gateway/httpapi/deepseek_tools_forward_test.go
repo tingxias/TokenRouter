@@ -11,11 +11,12 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 
-	"github.com/TokenFlux/TokenRouter/internal/gateway/forward"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/failover"
 	gatewayprovider "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
 	"github.com/TokenFlux/TokenRouter/internal/infra/httpclient/tlsfingerprint"
 	"github.com/TokenFlux/TokenRouter/internal/protocol"
 	"github.com/TokenFlux/TokenRouter/internal/provider"
+	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 	"github.com/TokenFlux/TokenRouter/internal/upstream/deepseek"
 )
 
@@ -74,7 +75,7 @@ func TestDeepSeekToolsRouteAndCompositeGuards(t *testing.T) {
 		"/v1/tools/tts", "/tools/tts",
 		"/v1/tools/asr", "/tools/asr",
 	} {
-		require.True(t, IsCompositeKeyUnsupportedEndpoint(http.MethodPost, path, path))
+		require.True(t, IsCompositeKeyUnsupportedEndpoint(http.MethodPost, path))
 		require.True(t, IsOpenAICompositeEndpoint(path))
 	}
 }
@@ -89,8 +90,8 @@ func TestDeepSeekToolsExecutorForwardPolicies(t *testing.T) {
 		Record: provider.Record{
 			ID:          42,
 			Name:        "deepseek-main",
-			Platform:    provider.PlatformDeepseek,
-			Type:        provider.ProviderTypeAPIKey,
+			Platform:    capability.PlatformDeepseek,
+			Type:        capability.ProviderTypeAPIKey,
 			Concurrency: 10,
 			Credentials: map[string]any{
 				"api_key":  "sk-deepseek-key",
@@ -179,7 +180,7 @@ func TestDeepSeekToolsExecutorForwardPolicies(t *testing.T) {
 			res, err := exec.Forward(context.Background(), c, execProvider, deepseek.ToolFetch, prepared)
 			require.Error(t, err)
 			require.False(t, res.Served)
-			var failoverErr *forward.UpstreamFailoverError
+			var failoverErr *failover.UpstreamFailoverError
 			require.False(t, errorAsFailover(err, &failoverErr))
 			require.Equal(t, status, rec.Code)
 		}
@@ -212,7 +213,7 @@ func TestDeepSeekToolsExecutorForwardPolicies(t *testing.T) {
 		res, err := exec.Forward(context.Background(), c, execProvider, deepseek.ToolOCR, ocrPrepared)
 		require.Error(t, err)
 		require.False(t, res.Served)
-		var failoverErr *forward.UpstreamFailoverError
+		var failoverErr *failover.UpstreamFailoverError
 		require.True(t, errorAsFailover(err, &failoverErr))
 		require.Equal(t, http.StatusNotFound, failoverErr.StatusCode)
 		require.False(t, c.Writer.Written())
@@ -239,7 +240,7 @@ func TestDeepSeekToolsExecutorForwardPolicies(t *testing.T) {
 		res, err := exec.Forward(context.Background(), c, execProvider, deepseek.ToolSearch, prepared)
 		require.Error(t, err)
 		require.False(t, res.Served)
-		var failoverErr *forward.UpstreamFailoverError
+		var failoverErr *failover.UpstreamFailoverError
 		require.True(t, errorAsFailover(err, &failoverErr))
 		require.Equal(t, http.StatusTooManyRequests, failoverErr.StatusCode)
 		require.False(t, c.Writer.Written())
@@ -263,8 +264,8 @@ func TestDeepSeekToolsExecutorForwardPolicies(t *testing.T) {
 			Record: provider.Record{
 				ID:       43,
 				Name:     "deepseek-no-key",
-				Platform: provider.PlatformDeepseek,
-				Type:     provider.ProviderTypeAPIKey,
+				Platform: capability.PlatformDeepseek,
+				Type:     capability.ProviderTypeAPIKey,
 				Credentials: map[string]any{
 					"base_url":                    "https://api.deepseek.com",
 					provider.UpstreamProtocolsKey: []string{"deepseek_search"},
@@ -299,8 +300,8 @@ func TestDeepSeekToolsExecutorForwardPolicies(t *testing.T) {
 			Record: provider.Record{
 				ID:       44,
 				Name:     "deepseek-pool-custom",
-				Platform: provider.PlatformDeepseek,
-				Type:     provider.ProviderTypeAPIKey,
+				Platform: capability.PlatformDeepseek,
+				Type:     capability.ProviderTypeAPIKey,
 				Credentials: map[string]any{
 					"api_key":                     "sk-deepseek-key",
 					"base_url":                    "https://api.deepseek.com",
@@ -319,7 +320,7 @@ func TestDeepSeekToolsExecutorForwardPolicies(t *testing.T) {
 		res, err := exec.Forward(context.Background(), c, customCodeProvider, deepseek.ToolSearch, prepared)
 		require.Error(t, err)
 		require.False(t, res.Served)
-		var failoverErr *forward.UpstreamFailoverError
+		var failoverErr *failover.UpstreamFailoverError
 		require.True(t, errorAsFailover(err, &failoverErr))
 		require.False(t, failoverErr.RetryableOnSameProvider)
 	})
@@ -335,8 +336,8 @@ func TestGrokNativeSearchCounterIsolation(t *testing.T) {
 	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
 
 	out := &OpenAIResponseOutput{}
-	grokProvider := &gatewayprovider.ExecutionProvider{Record: provider.Record{ID: 1, Platform: provider.PlatformGrok, Type: provider.ProviderTypeAPIKey}}
-	deepSeekProvider := &gatewayprovider.ExecutionProvider{Record: provider.Record{ID: 2, Platform: provider.PlatformDeepseek, Type: provider.ProviderTypeAPIKey}}
+	grokProvider := &gatewayprovider.ExecutionProvider{Record: provider.Record{ID: 1, Platform: capability.PlatformGrok, Type: capability.ProviderTypeAPIKey}}
+	deepSeekProvider := &gatewayprovider.ExecutionProvider{Record: provider.Record{ID: 2, Platform: capability.PlatformDeepseek, Type: capability.ProviderTypeAPIKey}}
 
 	grokStreamOpts := out.StreamOptions(context.Background(), c, grokProvider, "")
 	require.NotNil(t, grokStreamOpts.CountSearch)
@@ -355,8 +356,8 @@ func TestGrokNativeSearchCounterIsolation(t *testing.T) {
 
 // errorAsFailover extracts an UpstreamFailoverError pointer from err and
 // reports whether the concrete type matched.
-func errorAsFailover(err error, target **forward.UpstreamFailoverError) bool {
-	if fe, ok := err.(*forward.UpstreamFailoverError); ok {
+func errorAsFailover(err error, target **failover.UpstreamFailoverError) bool {
+	if fe, ok := err.(*failover.UpstreamFailoverError); ok {
 		*target = fe
 		return true
 	}

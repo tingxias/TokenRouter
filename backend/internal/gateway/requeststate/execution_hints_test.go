@@ -24,30 +24,13 @@ func TestIsClaudeCodeClient_Context(t *testing.T) {
 	require.False(t, IsClaudeCodeClient(ctx))
 }
 
-// TestSetGetClaudeCodeVersion reads a missing version and then stores a
-// supplied version string. The getter must return empty initially and the exact
-// captured spelling after derivation.
-func TestSetGetClaudeCodeVersion(t *testing.T) {
-	ctx := context.Background()
-	require.Equal(t, "", GetClaudeCodeVersion(ctx), "empty context should return empty string")
-
-	ctx = SetClaudeCodeVersion(ctx, "2.1.63")
-	require.Equal(t, "2.1.63", GetClaudeCodeVersion(ctx))
-}
-
-// TestRequestMetadataWriteAndRead_NoBridge records probe, thinking, sticky,
-// retry and switch observations through context helpers. Each reader must
-// return the matching value and true presence from the stored snapshot.
+// TestRequestMetadataWriteAndRead_NoBridge records thinking and sticky
+// observations through context helpers. Each reader must return the matching
+// value and true presence from the stored snapshot.
 func TestRequestMetadataWriteAndRead_NoBridge(t *testing.T) {
-	ctx := WithIsMaxTokensOneHaikuRequest(context.Background(), true)
-	ctx = WithThinkingEnabled(ctx, true)
+	ctx := WithThinkingEnabled(context.Background(), true)
 	ctx = WithPrefetchedStickySession(ctx, 123, 456)
-	ctx = WithSingleProviderRetry(ctx, true)
-	ctx = WithProviderSwitchCount(ctx, 2)
-	value, present := IsMaxTokensOneHaikuRequestFromContext(ctx)
-	require.True(t, value)
-	require.True(t, present)
-	value, present = ThinkingEnabledFromContext(ctx)
+	value, present := ThinkingEnabledFromContext(ctx)
 	require.True(t, value)
 	require.True(t, present)
 	id, present := PrefetchedStickyProviderIDFromContext(ctx)
@@ -55,12 +38,6 @@ func TestRequestMetadataWriteAndRead_NoBridge(t *testing.T) {
 	require.True(t, present)
 	id, present = PrefetchedStickyGroupIDFromContext(ctx)
 	require.Equal(t, int64(456), id)
-	require.True(t, present)
-	value, present = SingleProviderRetryFromContext(ctx)
-	require.True(t, value)
-	require.True(t, present)
-	count, present := ProviderSwitchCountFromContext(ctx)
-	require.Equal(t, 2, count)
 	require.True(t, present)
 }
 
@@ -86,17 +63,13 @@ func TestExecutionHintsSnapshotIsolation(t *testing.T) {
 }
 
 // TestExecutionHintsMissingAndExplicitZero compares absent evidence with stored
-// zero switch/sticky identifiers and nil contexts. Presence must survive
-// explicit zero, while unsupported nil derivation remains nil.
+// zero sticky identifiers and nil contexts. Presence must survive explicit
+// zero, while unsupported nil derivation remains nil.
 func TestExecutionHintsMissingAndExplicitZero(t *testing.T) {
 	value, present := ThinkingEnabledFromContext(context.Background())
 	require.False(t, value)
 	require.False(t, present)
-	ctx := WithProviderSwitchCount(context.Background(), 0)
-	count, present := ProviderSwitchCountFromContext(ctx)
-	require.Zero(t, count)
-	require.True(t, present)
-	ctx = WithPrefetchedStickySession(ctx, 0, 0)
+	ctx := WithPrefetchedStickySession(context.Background(), 0, 0)
 	id, present := PrefetchedStickyGroupIDFromContext(ctx)
 	require.Zero(t, id)
 	require.True(t, present)
@@ -104,43 +77,6 @@ func TestExecutionHintsMissingAndExplicitZero(t *testing.T) {
 	var missing context.Context
 	require.Zero(t, ExecutionHintsFromContext(missing))
 	require.Nil(t, WithThinkingEnabled(missing, true))
-}
-
-// TestIsSingleProviderRetry_True stores a true retry-state hint in a derived
-// context. The reader must expose true for the attempt while its separate
-// presence result is outside this assertion.
-func TestIsSingleProviderRetry_True(t *testing.T) {
-	ctx := WithSingleProviderRetry(context.Background(), true)
-	value, _ := SingleProviderRetryFromContext(ctx)
-	require.True(t, value)
-}
-
-// TestIsSingleProviderRetry_False_NoValue reads an unmarked context through the
-// retry-state helper. The value must default to false when this request has no
-// captured retry observation.
-func TestIsSingleProviderRetry_False_NoValue(t *testing.T) {
-	value, _ := SingleProviderRetryFromContext(context.Background())
-	require.False(t, value)
-}
-
-// TestIsSingleProviderRetry_False_ExplicitFalse records a false retry-state
-// hint through the setter. The reader must return false; this assertion
-// protects value reading separately from the presence checks elsewhere.
-func TestIsSingleProviderRetry_False_ExplicitFalse(t *testing.T) {
-	ctx := WithSingleProviderRetry(context.Background(), false)
-	value, _ := SingleProviderRetryFromContext(ctx)
-	require.False(t, value)
-}
-
-// TestIsSingleProviderRetry_False_WrongType stores a string under an unrelated
-// private context key. The retry reader must return its missing-evidence false
-// value because that key does not supply an ExecutionHints snapshot.
-func TestIsSingleProviderRetry_False_WrongType(t *testing.T) {
-	// unrelatedKey represents fixture data outside the execution-hints context key.
-	type unrelatedKey struct{}
-	ctx := context.WithValue(context.Background(), unrelatedKey{}, "true")
-	value, _ := SingleProviderRetryFromContext(ctx)
-	require.False(t, value)
 }
 
 // TestOutOfBandClientModelAndStreamHints stores URL-derived client model,

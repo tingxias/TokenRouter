@@ -356,6 +356,16 @@ func (r *Resolution) refreshClaudeThinkingMode() {
 	}
 }
 
+// StateForEffort derives the thinking state of an explicit wire effort.
+// Missing and stripped controls leave both fields unset for adapter defaults.
+func StateForEffort(effort string) RequestState {
+	effort = strings.ToLower(strings.TrimSpace(effort))
+	if effort == "" {
+		return RequestState{}
+	}
+	return RequestState{Effort: &effort, Thinking: new(effort != "none")}
+}
+
 // ForRequest evaluates attribute conditions against the request's reasoning
 // state and returns a copy of the attributes. Source labels, rules, and target
 // references remain shared with the receiver and are treated as read-only.
@@ -550,4 +560,17 @@ func clonePointer[T any](p *T) *T {
 		return nil
 	}
 	return new(*p)
+}
+
+// AllowsSampling retains controls whose support is unknown. Callers pass the
+// provider's spelling and edit either a probe payload or the original bytes.
+func (r *Resolution) AllowsSampling(field string) bool {
+	var supported *bool
+	switch field {
+	case "temperature":
+		supported = r.Attributes.Temperature
+	case "top_p", "topP":
+		supported = r.Attributes.TopP
+	}
+	return supported == nil || *supported
 }

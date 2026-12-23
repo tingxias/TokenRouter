@@ -7,12 +7,15 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/billing"
 	"github.com/TokenFlux/TokenRouter/internal/billing/pricing"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/completion"
-	forwardcore "github.com/TokenFlux/TokenRouter/internal/gateway/forward"
+	gatewayexecution "github.com/TokenFlux/TokenRouter/internal/gateway/execution"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/provider/modelidentity"
 	"github.com/TokenFlux/TokenRouter/internal/identity"
+	"github.com/TokenFlux/TokenRouter/internal/identity/contact"
+	"github.com/TokenFlux/TokenRouter/internal/protocol"
 	protocolopenai "github.com/TokenFlux/TokenRouter/internal/protocol/openai"
 	"github.com/TokenFlux/TokenRouter/internal/provider"
 	provideradapter "github.com/TokenFlux/TokenRouter/internal/provider/provider"
+	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 	"github.com/TokenFlux/TokenRouter/internal/upstream"
 	"github.com/TokenFlux/TokenRouter/internal/upstream/openai"
 )
@@ -41,11 +44,23 @@ type CompletionModels struct{}
 // forwarding result with the supplied billing model. Nil input returns nil;
 // nested headers and observation pointers are borrowed until later completion
 // capture copies required values.
-func ChatForwardResult(result *openai.CompatResponseResult, billingModel string) *forwardcore.OpenAIResult {
-	if result == nil {
+func ChatForwardResult(r *openai.CompatResponseResult, billing string) *gatewayexecution.Observation {
+	if r == nil {
 		return nil
 	}
-	return &forwardcore.OpenAIResult{RequestID: result.RequestID, ReasoningEffort: result.ReasoningEffort, ServiceTier: result.ResolvedTier, ResponseID: result.ResponseID, ClientDisconnect: result.ClientDisconnect, UpstreamHeaders: result.UpstreamHeaders, Usage: result.Usage, Model: result.Model, BillingModel: billingModel, UpstreamModel: result.UpstreamModel, UpstreamResponseServiceTier: result.ServiceTier, Stream: result.Stream, Duration: result.Duration, ProtocolConversion: result.ProtocolConversion, SearchCount: result.SearchCount}
+	return &gatewayexecution.Observation{
+		RequestID:       r.RequestID,
+		ResponseID:      r.ResponseID,
+		UpstreamHeaders: r.UpstreamHeaders,
+		Usage:           r.Usage, UsageState: r.UsageState,
+		ModelIdentity:      gatewayexecution.ModelIdentity{Model: r.Model, BillingModel: billing, UpstreamModel: r.UpstreamModel, UpstreamResponseModel: r.UpstreamResponseModel},
+		ConversationResult: gatewayexecution.ConversationResult{UpstreamResponseServiceTier: r.ServiceTier, ServiceTier: r.ResolvedTier, ReasoningEffort: r.ReasoningEffort},
+		Stream:             r.Stream,
+		Duration:           r.Duration,
+		ProtocolConversion: r.ProtocolConversion,
+		ClientDisconnect:   r.ClientDisconnect,
+		ToolResult:         gatewayexecution.ToolResult{SearchCount: r.SearchCount},
+	}
 }
 
 // Candidates delegates model and alternate identities to the shared
@@ -130,7 +145,7 @@ func ProjectCompletionPayer(v *identity.User) *completion.PayerSnapshot {
 // image metadata, and optional audio units for completion. Nil input returns
 // nil; header-derived upstream IDs follow provider configuration, and
 // SnapshotResult copies its supported mutable metadata before return.
-func ProjectMessagesCompletionResult(v *forwardcore.MessagesResult, a *provider.Record) *completion.Result {
+func ProjectMessagesCompletionResult(v *gatewayexecution.NativeResult, a *provider.Record) *completion.Result {
 	if v == nil {
 		return nil
 	}
@@ -157,26 +172,10 @@ func ProjectMessagesCompletionResult(v *forwardcore.MessagesResult, a *provider.
 		ImageSizeSource:             v.ImageSizeSource,
 		ImageSizeBreakdown:          v.ImageSizeBreakdown,
 		SearchCount:                 v.SearchCount,
-
-		Usage: completion.TokenUsage{
-			InputTokens:              v.Usage.InputTokens,
-			OutputTokens:             v.Usage.OutputTokens,
-			CacheCreationInputTokens: v.Usage.CacheCreationInputTokens,
-			CacheReadInputTokens:     v.Usage.CacheReadInputTokens,
-			CacheCreation5mTokens:    v.Usage.CacheCreation5mTokens,
-			CacheCreation1hTokens:    v.Usage.CacheCreation1hTokens,
-			ImageInputTokens:         v.Usage.ImageInputTokens,
-			ImageCacheReadTokens:     v.Usage.ImageCacheReadTokens,
-			ImageOutputTokens:        v.Usage.ImageOutputTokens,
-			Speed:                    v.Usage.Speed,
-		},
 	}
+	captureTokenEvidence(out, v.Usage.Evidence(v.UsageState, protocol.InputDisjoint), a)
 	if v.AudioUsage != nil {
 		out.AudioUsage = &completion.AudioUsage{Mode: v.AudioUsage.Mode, DurationOrUnits: v.AudioUsage.DurationOrUnits}
-	}
-	if a != nil && a.Platform == provider.PlatformDeepseek {
-		out.DeepSeekSearchCalls = v.Usage.ServerToolUse.Search + v.Usage.ServerToolUse.ImageSearch
-		out.DeepSeekFetchCalls = v.Usage.ServerToolUse.Fetch
 	}
 	return completion.SnapshotResult(out)
 }
@@ -185,12 +184,8 @@ func ProjectMessagesCompletionResult(v *forwardcore.MessagesResult, a *provider.
 // completion usage and metadata. Nil input returns nil, and header-derived
 // upstream IDs are omitted for WS turns.
 //
-// When NativeUsage is present, it replaces the compatibility token buckets
-// together and marks the result as native. This retains cache-duration buckets
-// and Speed from the original Messages usage so billing does not mix
-// incompatible token representations. SnapshotResult then separates the
-// mutable pointers and collections used by worker normalization.
-func ProjectOpenAICompletionResult(v *forwardcore.OpenAIResult, a *provider.Record) *completion.Result {
+// Token evidence determines the cache layout before the snapshot is frozen.
+func ProjectOpenAICompletionResult(v *gatewayexecution.Observation, a *provider.Record) *completion.Result {
 	if v == nil {
 		return nil
 	}
@@ -232,56 +227,37 @@ func ProjectOpenAICompletionResult(v *forwardcore.OpenAIResult, a *provider.Reco
 		DeepSeekTTSChars:            v.DeepSeekTTSChars,
 		DeepSeekASRHours:            v.DeepSeekASRHours,
 		DeepSeekToolStandalone:      v.DeepSeekToolStandalone,
-
-		Usage: completion.TokenUsage{
-			InputTokens:              v.Usage.InputTokens,
-			OutputTokens:             v.Usage.OutputTokens,
-			CacheCreationInputTokens: v.Usage.CacheCreationInputTokens,
-			CacheReadInputTokens:     v.Usage.CacheReadInputTokens,
-			ImageInputTokens:         v.Usage.ImageInputTokens,
-			ImageCacheReadTokens:     v.Usage.ImageCacheReadTokens,
-			ImageOutputTokens:        v.Usage.ImageOutputTokens,
-		},
 	}
+	captureTokenEvidence(out, v.TokenEvidence(), a)
 	if v.AudioUsage != nil {
 		out.AudioUsage = &completion.AudioUsage{Mode: v.AudioUsage.Mode, DurationOrUnits: v.AudioUsage.DurationOrUnits}
 	}
 	// Forward raw 30m and 12h counters whenever upstream supplied a lifetime
 	// detail object so SettleCacheWrite can reconcile partial, missing-total,
 	// or overreported splits and record administrator anomaly diagnostics.
-	if details := v.Usage.CacheWriteDetails; details != nil {
+	if details := v.Usage.CacheWriteDetails; out.Accounting == protocol.InputInclusive && details != nil {
 		out.Usage.CacheCreation30mTokens = new(details.Tokens30m)
 		out.Usage.CacheCreation12hTokens = new(details.Tokens12h)
 	}
-	// Replace the token set together when the source was native Messages usage;
-	// its cache-duration and Speed fields must accompany that representation into billing.
-	if v.NativeUsage != nil {
-		out.NativeUsage = true
-		out.Usage = completion.TokenUsage{
-			InputTokens:              v.NativeUsage.InputTokens,
-			OutputTokens:             v.NativeUsage.OutputTokens,
-			CacheCreationInputTokens: v.NativeUsage.CacheCreationInputTokens,
-			CacheReadInputTokens:     v.NativeUsage.CacheReadInputTokens,
-			CacheCreation5mTokens:    v.NativeUsage.CacheCreation5mTokens,
-			CacheCreation1hTokens:    v.NativeUsage.CacheCreation1hTokens,
-			ImageInputTokens:         v.NativeUsage.ImageInputTokens,
-			ImageCacheReadTokens:     v.NativeUsage.ImageCacheReadTokens,
-			ImageOutputTokens:        v.NativeUsage.ImageOutputTokens,
-			Speed:                    v.NativeUsage.Speed,
-		}
-	}
-	if !out.DeepSeekToolStandalone && a != nil && a.Platform == provider.PlatformDeepseek {
-		// Model-API server-side tool counts come from whichever usage representation
-		// owns this attempt so converted Messages results are not counted twice.
-		if v.NativeUsage != nil {
-			out.DeepSeekSearchCalls += v.NativeUsage.ServerToolUse.Search + v.NativeUsage.ServerToolUse.ImageSearch
-			out.DeepSeekFetchCalls += v.NativeUsage.ServerToolUse.Fetch
-		} else {
-			out.DeepSeekSearchCalls += v.Usage.ServerToolUse.Search + v.Usage.ServerToolUse.ImageSearch
-			out.DeepSeekFetchCalls += v.Usage.ServerToolUse.Fetch
-		}
-	}
 	return completion.SnapshotResult(out)
+}
+
+// captureTokenEvidence projects the authoritative layout once. In particular,
+// server tools must not be counted in both the native and compatible views.
+func captureTokenEvidence(out *completion.Result, e protocol.UsageEvidence, a *provider.Record) {
+	out.Accounting = e.Accounting
+	out.UsageState = e.State
+	u := e.Tokens
+	out.Usage = completion.TokenUsage{
+		InputTokens: u.InputTokens, OutputTokens: u.OutputTokens,
+		CacheCreationInputTokens: u.CacheCreationInputTokens, CacheReadInputTokens: u.CacheReadInputTokens,
+		CacheCreation5mTokens: u.CacheCreation5mTokens, CacheCreation1hTokens: u.CacheCreation1hTokens,
+		ImageInputTokens: u.ImageInputTokens, ImageCacheReadTokens: u.ImageCacheReadTokens, ImageOutputTokens: u.ImageOutputTokens, Speed: u.Speed,
+	}
+	if !out.DeepSeekToolStandalone && a != nil && a.Platform == capability.PlatformDeepseek {
+		out.DeepSeekSearchCalls += u.ServerToolUse.Search + u.ServerToolUse.ImageSearch
+		out.DeepSeekFetchCalls += u.ServerToolUse.Fetch
+	}
 }
 
 // completionUserSummary extracts user fields used when constructing payer
@@ -315,7 +291,7 @@ func completionUserSummary(u *identity.User) *billing.UserSummary {
 		DeletedAt:                  u.DeletedAt,
 	}
 	if u.BalanceNotifyExtraEmails != nil {
-		out.BalanceNotifyExtraEmails = make([]billing.NotifyEmailSummary, len(u.BalanceNotifyExtraEmails))
+		out.BalanceNotifyExtraEmails = make([]contact.Entry, len(u.BalanceNotifyExtraEmails))
 		copy(out.BalanceNotifyExtraEmails, u.BalanceNotifyExtraEmails)
 	}
 	return out
@@ -325,17 +301,16 @@ func completionUserSummary(u *identity.User) *billing.UserSummary {
 // the supplied image count and parsed request sizes. parsed must be nonnil;
 // response headers are cloned, while upstream headers and image-size
 // collections remain borrowed.
-func ImagesForwardResult(result upstream.AttemptResult, parsed *upstream.ImageRequest, imageCount int) *forwardcore.OpenAIResult {
+func ImagesForwardResult(result upstream.AttemptResult, parsed *upstream.ImageRequest, imageCount int) *gatewayexecution.Observation {
 	// A requested animation requires validated returned frames before image units
 	// are billable. Token evidence remains available after a malformed GIF result.
 	if parsed.Image.OutputFormat == "gif" && result.ImageFrameCount == 0 {
 		imageCount = 0
 	}
-	return &forwardcore.OpenAIResult{
-		RequestAttempt:  result.RequestAttempt,
+	return &gatewayexecution.Observation{
+		RequestAttempt: result.RequestAttempt, UsageState: result.TokenState(),
 		RequestID:       result.RequestID,
 		UpstreamHeaders: result.UpstreamHeaders,
-
 		Usage: protocolopenai.ForwardUsage{
 			InputTokens:              result.Usage.InputTokens,
 			OutputTokens:             result.Usage.OutputTokens,
@@ -345,23 +320,17 @@ func ImagesForwardResult(result upstream.AttemptResult, parsed *upstream.ImageRe
 			ImageCacheReadTokens:     result.ImageCacheReadTokens,
 			ImageOutputTokens:        result.Usage.ImageOutputTokens,
 		},
-
-		Model:            result.Model,
-		UpstreamModel:    result.UpstreamModel,
-		Stream:           result.Stream,
-		ResponseHeaders:  result.UpstreamHeaders.Clone(),
-		Duration:         result.Duration,
-		Timings:          result.Timings,
-		ImageCount:       imageCount,
-		ImageFrameCount:  result.ImageFrameCount,
-		ImageSize:        pricing.NormalizeImageBillingTierOrDefault(parsed.Image.Size),
-		ImageInputSize:   parsed.Image.Size,
-		ImageOutputSizes: result.ImageOutputSizes,
+		ModelIdentity:   gatewayexecution.ModelIdentity{Model: result.Model, UpstreamModel: result.UpstreamModel},
+		Stream:          result.Stream,
+		ResponseHeaders: result.UpstreamHeaders.Clone(),
+		Duration:        result.Duration,
+		Timings:         result.Timings,
+		ImageResult:     gatewayexecution.ImageResult{ImageCount: imageCount, ImageFrameCount: result.ImageFrameCount, ImageSize: pricing.NormalizeImageBillingTierOrDefault(parsed.Image.Size), ImageInputSize: parsed.Image.Size, ImageOutputSizes: result.ImageOutputSizes},
 	}
 }
 
 // completionImageUsage captures scalar evidence before the forwarding result is reused.
-func completionImageUsage(v *forwardcore.OpenAIResult) *billing.ImageUsage {
+func completionImageUsage(v *gatewayexecution.Observation) *pricing.ImageUsage {
 	if v.ImageOperation == "" || v.ImageCount <= 0 {
 		return nil
 	}

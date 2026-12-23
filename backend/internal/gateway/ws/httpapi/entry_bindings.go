@@ -3,7 +3,9 @@ package httpapi
 import (
 	"context"
 	"errors"
+	"maps"
 	"net/http"
+	"reflect"
 	"strings"
 	"time"
 
@@ -17,11 +19,11 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/egress"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/admission"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/completion"
+	gatewayexecution "github.com/TokenFlux/TokenRouter/internal/gateway/execution"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/failover"
-	forwardcore "github.com/TokenFlux/TokenRouter/internal/gateway/forward"
 	gatewayhttp "github.com/TokenFlux/TokenRouter/internal/gateway/httpapi"
-	"github.com/TokenFlux/TokenRouter/internal/gateway/httpapi/openaiattempt"
-	gatewaymedia "github.com/TokenFlux/TokenRouter/internal/gateway/media"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/httpapi/attemptsupport"
+	gatewayimage "github.com/TokenFlux/TokenRouter/internal/gateway/image"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/moderationflow"
 	gatewayprovider "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/requeststate"
@@ -61,7 +63,7 @@ type Bindings struct {
 	BindSticky   func(context.Context, *int64, string, int64) error // optional session provider binder
 	Pricing      *admission.ModelPricing                            // selected model price admission
 	CostGuard    *admission.ChatCostGuard                           // optional per-turn cost guard and hold
-	Common       openaiattempt.Bindings                             // shared attempt support services
+	Common       attemptsupport.Bindings                            // shared attempt support services
 	Dependencies gatewayhttp.OpenAIDependencies                     // entry service availability checks
 	Prompt       gatewayhttp.MessagesPrompt                         // user prompt replacement dependency
 	// Keys supplies current authentication and request allowance operations. Nil
@@ -89,7 +91,6 @@ type Bindings struct {
 	Isolate         func(context.Context, *apikey.APIKey, int64, string, string) error                                                                          // session group ownership checker
 	ResponseOwner   func() session.HTTPResponseOwnerReader                                                                                                      // grouped response ownership reader
 	ReportSelection func(*gatewayprovider.SelectionResult, int64, string, bool, *int)                                                                           // selected provider outcome reporter
-	Stop429         func(*gatewayprovider.ExecutionProvider, int, int, *failover.OAuth429State) bool                                                            // OAuth 429 switch stopping policy
 	Credential      func(context.Context, *gin.Context, *gatewayprovider.ExecutionProvider) (string, string, error)                                             // provider request credential resolver
 	ResolveRouting  func(context.Context, *int64, *gatewayprovider.ExecutionProvider, string, provider.OpenAIEndpointCapability) (string, error)                // selected provider eligibility resolver
 	BeginPreemption func(context.Context, *gin.Context, *gatewayprovider.ExecutionProvider, []byte) (context.Context, func(), bool)                             // session replacement registration callback
@@ -170,11 +171,9 @@ func (p openAIWSHTTPBackend) Access(c *gin.Context) (*gatewayws.EntryKey, bool) 
 	}
 	if key.Group != nil {
 		out.Group = &gatewayws.EntryGroup{
-			OpenAIPersistentDisabled:    !key.Group.AllowsOpenAIPersistent(),
-			MaxReasoningEffort:          key.Group.MaxReasoningEffort,
-			MaxReasoningEffortOverLimit: key.Group.MaxReasoningEffortOverLimit,
-			ReasoningEffortMappings:     append([]routing.ReasoningEffortMapping(nil), key.Group.ReasoningEffortMappings...),
-			ImagesAllowed:               routing.GroupAllowsResponsesImages(key.Group),
+			OpenAIPersistentDisabled: !key.Group.AllowsOpenAIPersistent(),
+			EffortPolicy:             key.Group.EffortPolicy(),
+			ImagesAllowed:            routing.GroupAllowsResponsesImages(key.Group),
 		}
 	}
 	return out, true
@@ -214,6 +213,9 @@ func (p openAIWSHTTPBackend) SummarizeRead(err error) (string, string) {
 // adapter retains their references and uses the call's logger for entry
 // diagnostics.
 func (p openAIWSHTTPBackend) Entry(c *gin.Context, call ResponsesWSCall) gatewayws.EntryPorts {
+	if p.bindings.Common.Support != nil && p.bindings.Common.Support.Rules != nil {
+		gatewayhttp.BindErrorPassthroughService(c, p.bindings.Common.Support.Rules)
+	}
 	key, _ := keyhttp.GetAPIKeyFromContext(c)
 	subject, _ := authctx.GetAuthSubjectFromContext(c)
 	return &openAIWSEntryAdapter{bindings: p.bindings, c: c, call: call, key: key, subject: subject, log: call.Logger}
@@ -357,7 +359,7 @@ func (p *openAIWSEntryAdapter) ImagesAllowed() bool {
 // ImageDeniedMessage returns the standard explanation for denied image
 // generation permission.
 func (p *openAIWSEntryAdapter) ImageDeniedMessage() string {
-	return gatewaymedia.ImageGenerationPermissionMessage
+	return gatewayimage.ImageGenerationPermissionMessage
 }
 
 // PolicyDenied marks a local policy refusal in the Gin request's Ops
@@ -479,9 +481,7 @@ func (p *openAIWSEntryAdapter) SessionHash(body []byte, seed string) string {
 	return gatewayhttp.GenerateOpenAISessionHashWithFallback(p.c, body, seed)
 }
 
-// ExplicitHash derives affinity from client-provided session signals for this
-// body. An absent usable session returns empty; a successful derivation also
-// attaches the corresponding legacy hash to Gin for compatibility lookup.
+// ExplicitHash derives affinity only from declared session signals.
 func (p *openAIWSEntryAdapter) ExplicitHash(body []byte) string {
 	return gatewayhttp.GenerateExplicitOpenAISessionHash(p.c, body)
 }
@@ -602,11 +602,17 @@ func (p *openAIWSEntryAdapter) RefreshFast(ctx context.Context) (string, bool) {
 // same error and report flags used before releasing or replacing the selected
 // provider.
 func (p *openAIWSEntryAdapter) Failover(err error) (*gatewayws.EntryFailure, bool) {
-	var failure *forwardcore.UpstreamFailoverError
+	var failure *failover.UpstreamFailoverError
 	if !errors.As(err, &failure) || failure == nil {
 		return nil, false
 	}
-	return &gatewayws.EntryFailure{Err: failure, StatusCode: failure.StatusCode, ReportScheduleFailure: failure.ShouldReportProviderScheduleFailure(), RetryNext: failure.ShouldRetryNextProvider()}, true
+	return &gatewayws.EntryFailure{
+		Err:                   failure,
+		StatusCode:            failure.StatusCode,
+		ReportScheduleFailure: failover.IsProviderFault(failure, failure.StatusCode),
+		RetryNext:             failure.ShouldRetryNextProvider(),
+		Policy:                failure.RetryFailure(),
+	}, true
 }
 
 // CloseFailover translates a typed upstream failure into Responses WS client
@@ -614,7 +620,7 @@ func (p *openAIWSEntryAdapter) Failover(err error) (*gatewayws.EntryFailure, boo
 // to the HTTP helper, which owns Ops failure marking and the selected close
 // response.
 func (p *openAIWSEntryAdapter) CloseFailover(failure *gatewayws.EntryFailure) {
-	var old *forwardcore.UpstreamFailoverError
+	var old *failover.UpstreamFailoverError
 	if failure != nil {
 		_ = errors.As(failure.Err, &old)
 	}
@@ -698,7 +704,7 @@ func (p *openAIWSEntryAdapter) CompletionObserver() func(int64, string, error) {
 // image-aware submission service. A nil result supplies zero images; nonnil
 // results supply ImageCount, while the service owns its background or overflow
 // execution policy.
-func (p *openAIWSEntryAdapter) SubmitCompletion(source context.Context, result *forwardcore.OpenAIResult, task func(context.Context)) {
+func (p *openAIWSEntryAdapter) SubmitCompletion(source context.Context, result *gatewayexecution.Observation, task func(context.Context)) {
 	images := 0
 	if result != nil {
 		images = result.ImageCount
@@ -707,10 +713,13 @@ func (p *openAIWSEntryAdapter) SubmitCompletion(source context.Context, result *
 }
 
 // MappedModel resolves the selected provider's effort-aware mapped model for
-// entry feedback.
-func (t *openAIWSEntryTarget) MappedModel(model string) string {
+// entry feedback using ctx when supplied and otherwise the connection request
+// context.
+func (t *openAIWSEntryTarget) MappedModel(ctx context.Context, model string) string {
 	policy := gatewayprovider.ExecutionModelPolicy(t.provider)
-	if t.root != nil && t.root.c != nil && t.root.c.Request != nil {
+	if ctx != nil {
+		policy = policy.WithContext(ctx)
+	} else if t.root != nil && t.root.c != nil && t.root.c.Request != nil {
 		policy = policy.WithContext(t.root.c.Request.Context())
 	}
 	return policy.Mapped(model)
@@ -726,12 +735,6 @@ func (t *openAIWSEntryTarget) Report(model string, ok bool, first *int) {
 // scheduler statistics.
 func (t *openAIWSEntryTarget) Switched() {
 	t.root.bindings.Common.Selection.RecordOpenAIProviderSwitchForSelection(t.selection)
-}
-
-// Stop429 asks the bound OAuth policy whether status and switch history end
-// provider replacement.
-func (t *openAIWSEntryTarget) Stop429(status, count int, state *failover.OAuth429State) bool {
-	return t.root.bindings.Stop429(t.provider, status, count, state)
 }
 
 // Credential resolves request credentials for the selected provider and
@@ -810,13 +813,24 @@ func (t *openAIWSEntryTarget) Warning(_ context.Context, model string, status in
 }
 
 // RecordMarked handles marked Cyber policy for this target and turn body using
-// the retained subscription, Key, pricing mapping and payload hash. True
-// reports handling or prior deduplication; the Cyber service sets its handling
-// flag before warning persistence and completion dispatch, so it does not
-// establish successful storage or task acceptance.
-func (t *openAIWSEntryTarget) RecordMarked(_ context.Context, model string, failed bool, body []byte, mapping routing.PricingUsageFields, hash string) bool {
+// the turn context when supplied, together with the retained subscription, Key,
+// pricing mapping and payload hash. True reports handling or prior deduplication;
+// newly recorded or updated Gin keys are copied back onto the connection context.
+func (t *openAIWSEntryTarget) RecordMarked(ctx context.Context, model string, failed bool, body []byte, mapping routing.PricingUsageFields, hash string) bool {
 	p := t.root
-	return p.bindings.Common.Support.RecordCyberPolicyIfMarked(p.c, p.key, t.provider, p.subscription, model, failed, body, mapping, hash)
+	if ctx == nil || p.c == nil || p.c.Request == nil {
+		return p.bindings.Common.Support.RecordCyberPolicyIfMarked(p.c, p.key, t.provider, p.subscription, model, failed, body, mapping, hash)
+	}
+	turnGin := p.c.Copy()
+	turnGin.Request = turnGin.Request.WithContext(ctx)
+	prior := maps.Clone(turnGin.Keys)
+	handled := p.bindings.Common.Support.RecordCyberPolicyIfMarked(turnGin, p.key, t.provider, p.subscription, model, failed, body, mapping, hash)
+	for k, v := range turnGin.Keys {
+		if prev, existed := prior[k]; !existed || !reflect.DeepEqual(prev, v) {
+			p.c.Set(k, v)
+		}
+	}
+	return handled
 }
 
 // UpdateUsage records Codex quota observations for this selected provider from
@@ -837,7 +851,7 @@ func (t *openAIWSEntryTarget) UpdateUsage(ctx context.Context, headers map[strin
 // completion snapshot with client endpoint, upstream endpoint, client session
 // and network metadata; result must be nonnil because mapping reads its
 // UpstreamModel.
-func (t *openAIWSEntryTarget) PrepareCompletion(ctx context.Context, result *forwardcore.OpenAIResult, capture gatewayws.TurnCapture, model string, mapping routing.GroupMappingResult, body []byte, cyber bool) *completion.Input {
+func (t *openAIWSEntryTarget) PrepareCompletion(ctx context.Context, result *gatewayexecution.Observation, capture gatewayws.TurnCapture, model string, mapping routing.GroupMappingResult, body []byte, cyber bool) *completion.Input {
 	p := t.root
 	// Restore this child request's identity and record before CaptureOpenAI reads
 	// them; the shared Gin context still carries the connection-level request ID.
@@ -848,7 +862,7 @@ func (t *openAIWSEntryTarget) PrepareCompletion(ctx context.Context, result *for
 	captureContext = telemetry.CopyRequestCapture(captureContext, ctx)
 	return gatewayprovider.CaptureOpenAI(captureContext, &gatewayprovider.OpenAICapture{
 		Result: result, APIKey: p.key, User: p.key.User, Provider: gatewayprovider.ExecutionCompletionRecord(t.provider), Subscription: p.subscription,
-		InboundEndpoint: gatewayhttp.GetInboundEndpoint(p.c), UpstreamEndpoint: openaiattempt.ResolveOpenAIUpstreamEndpoint(p.c, t.provider, result), UserAgent: p.call.UserAgent, IPAddress: p.call.ClientIP,
+		InboundEndpoint: gatewayhttp.GetInboundEndpoint(p.c), UpstreamEndpoint: attemptsupport.ResolveOpenAIUpstreamEndpoint(p.c, t.provider, result), UserAgent: p.call.UserAgent, IPAddress: p.call.ClientIP,
 		RequestPayloadHash: billing.HashUsageRequestPayload(body), RequestBody: append([]byte(nil), body...), PricingAt: capture.StartedAt, APIKeyService: p.bindings.Common.Support.Quota,
 		ClientSessionID: gatewayhttp.ExtractClientSessionID(p.c), PricingUsageFields: mapping.ToUsageFields(model, result.UpstreamModel), CyberBlocked: cyber,
 	})
@@ -872,21 +886,20 @@ func (t *openAIWSEntryTarget) Run(ctx context.Context, client gatewayws.ClientSo
 		return errors.New("unsupported websocket HTTP frame adapter")
 	}
 	old := &gatewayws.OpenAIIngressHooks{
-		Chain:                       hooks.Chain,
-		ContextForTurn:              hooks.ContextForTurn,
-		ClientLifecycleContext:      hooks.ClientLifecycleContext,
-		InitialRequestModel:         hooks.InitialRequestModel,
-		InitialTurnStartedAt:        hooks.InitialTurnStartedAt,
-		MaxReasoningEffort:          hooks.MaxReasoningEffort,
-		MaxReasoningEffortOverLimit: hooks.MaxReasoningEffortOverLimit,
-		ReasoningEffortMappings:     hooks.ReasoningEffortMappings,
-		ResolveFastModePolicy:       hooks.ResolveFastModePolicy,
-		ResolveRoutingModel:         hooks.ResolveRoutingModel,
-		TurnStarted:                 hooks.TurnStarted,
-		BeforeTurn:                  hooks.BeforeTurn,
-		BeforeRequest:               hooks.BeforeRequest,
-		OnUpstreamError:             hooks.OnUpstreamError,
-		AfterTurn:                   hooks.AfterTurn,
+		Chain:                  hooks.Chain,
+		ContextForTurn:         hooks.ContextForTurn,
+		ClientLifecycleContext: hooks.ClientLifecycleContext,
+		InitialRequestModel:    hooks.InitialRequestModel,
+		InitialTurnStartedAt:   hooks.InitialTurnStartedAt,
+		EffortPolicy:           hooks.EffortPolicy,
+		EffortModel:            hooks.EffortModel,
+		ResolveFastModePolicy:  hooks.ResolveFastModePolicy,
+		ResolveRoutingModel:    hooks.ResolveRoutingModel,
+		TurnStarted:            hooks.TurnStarted,
+		BeforeTurn:             hooks.BeforeTurn,
+		BeforeRequest:          hooks.BeforeRequest,
+		OnUpstreamError:        hooks.OnUpstreamError,
+		AfterTurn:              hooks.AfterTurn,
 	}
 	return t.root.bindings.Relay(ctx, t.root.c, frames.Conn, t.provider, t.token, first, old)
 }
@@ -897,7 +910,7 @@ func (t *openAIWSEntryTarget) Run(ctx context.Context, client gatewayws.ClientSo
 func (t *openAIWSEntryTarget) LogFailure(err error) {
 	status, reason := gatewayhttp.SummarizeWSCloseErrorForLog(err)
 	fields := []zap.Field{zap.Int64("provider_id", t.provider.Record.ID), zap.Error(err), zap.String("close_status", status), zap.String("close_reason", reason)}
-	fields = openaiattempt.AppendOpenAIProviderProxyLogFields(fields, t.provider)
+	fields = attemptsupport.AppendOpenAIProviderProxyLogFields(fields, t.provider)
 	t.root.log.Warn("openai.websocket_proxy_failed", fields...)
 }
 
@@ -953,14 +966,16 @@ func (l wsEntryLogger) Debug(message string, fields ...gatewayws.EntryField) {
 // writer. Nil errors return nil; nonnil values retain reason and status, mark
 // provider-auth stage, and include the shared credential-unavailable client
 // message.
-func FailoverPresentation(err *forwardcore.UpstreamFailoverError) *gatewayhttp.ResponsesWSFailure {
+func FailoverPresentation(err *failover.UpstreamFailoverError) *gatewayhttp.ResponsesWSFailure {
 	if err == nil {
 		return nil
 	}
 	return &gatewayhttp.ResponsesWSFailure{
 		Reason:            string(err.Reason),
 		StatusCode:        err.StatusCode,
-		ProviderAuth:      err.Stage == forwardcore.GatewayFailureStageProviderAuth,
-		CredentialMessage: forwardcore.GrokCredentialUnavailableClientMessage,
+		ProviderAuth:      err.Stage == failover.GatewayFailureStageProviderAuth,
+		CredentialMessage: failover.GrokCredentialUnavailableClientMessage,
+		Platform:          err.Platform,
+		ResponseBody:      err.ResponseBody,
 	}
 }

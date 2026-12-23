@@ -21,6 +21,7 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/billing"
 	"github.com/TokenFlux/TokenRouter/internal/config"
 	identitycore "github.com/TokenFlux/TokenRouter/internal/identity"
+	"github.com/TokenFlux/TokenRouter/internal/identity/authconfig"
 	identityhttp "github.com/TokenFlux/TokenRouter/internal/identity/httpapi"
 	"github.com/TokenFlux/TokenRouter/internal/identity/httpapi/authctx"
 	identitypostgres "github.com/TokenFlux/TokenRouter/internal/identity/postgres"
@@ -38,7 +39,7 @@ import (
 // authenticated user with PKCE enabled. It checks the authorize target,
 // verifier and browser cookies, bind intent, and signed user ID.
 func TestLinuxDoOAuthBindStartRedirectsAndSetsBindCookies(t *testing.T) {
-	handler := newLinuxDoOAuthTestHandler(t, false, config.LinuxDoConnectConfig{
+	handler := newLinuxDoOAuthTestHandler(t, false, authconfig.LinuxDoConnectConfig{
 		Enabled:             true,
 		ClientID:            "linuxdo-client",
 		ClientSecret:        "linuxdo-secret",
@@ -74,7 +75,7 @@ func TestLinuxDoOAuthBindStartRedirectsAndSetsBindCookies(t *testing.T) {
 
 	intentCookie := findCookie(cookies, identityhttp.LinuxDoOAuthIntentCookieName)
 	require.NotNil(t, intentCookie)
-	require.Equal(t, identityhttp.OauthIntentBindCurrentUser, decodeCookieValueForTest(t, intentCookie.Value))
+	require.Equal(t, identitycore.OAuthIntentBindCurrentUser, decodeCookieValueForTest(t, intentCookie.Value))
 
 	bindCookie := findCookie(cookies, identityhttp.LinuxDoOAuthBindUserCookieName)
 	require.NotNil(t, bindCookie)
@@ -87,7 +88,7 @@ func TestLinuxDoOAuthBindStartRedirectsAndSetsBindCookies(t *testing.T) {
 // disabled. The authorize redirect omits code_challenge, and the response sets
 // no browser verifier cookie.
 func TestLinuxDoOAuthStartOmitsPKCEWhenDisabled(t *testing.T) {
-	handler := newLinuxDoOAuthTestHandler(t, false, config.LinuxDoConnectConfig{
+	handler := newLinuxDoOAuthTestHandler(t, false, authconfig.LinuxDoConnectConfig{
 		Enabled:             true,
 		ClientID:            "linuxdo-client",
 		ClientSecret:        "linuxdo-secret",
@@ -136,7 +137,7 @@ func TestLinuxDoOAuthCallbackAllowsMissingVerifierWhenPKCEDisabled(t *testing.T)
 	}))
 	defer upstream.Close()
 
-	handler, client := newLinuxDoOauthHTTPFixtureAndClient(t, false, config.LinuxDoConnectConfig{
+	handler, client := newLinuxDoOauthHTTPFixtureAndClient(t, false, authconfig.LinuxDoConnectConfig{
 		Enabled:             true,
 		ClientID:            "linuxdo-client",
 		ClientSecret:        "linuxdo-secret",
@@ -159,7 +160,7 @@ func TestLinuxDoOAuthCallbackAllowsMissingVerifierWhenPKCEDisabled(t *testing.T)
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/auth/oauth/linuxdo/callback?code=linuxdo-code&state=state-123", nil)
 	req.AddCookie(encodedCookie(identityhttp.LinuxDoOAuthStateCookieName, "state-123"))
 	req.AddCookie(encodedCookie(identityhttp.LinuxDoOAuthRedirectCookie, "/dashboard"))
-	req.AddCookie(encodedCookie(identityhttp.LinuxDoOAuthIntentCookieName, identityhttp.OauthIntentLogin))
+	req.AddCookie(encodedCookie(identityhttp.LinuxDoOAuthIntentCookieName, identitycore.OAuthIntentLogin))
 	req.AddCookie(encodedCookie(identityhttp.OauthPendingBrowserCookieName, "browser-123"))
 	c.Request = req
 
@@ -167,9 +168,12 @@ func TestLinuxDoOAuthCallbackAllowsMissingVerifierWhenPKCEDisabled(t *testing.T)
 
 	require.Equal(t, http.StatusFound, recorder.Code)
 	location := recorder.Header().Get("Location")
-	require.Contains(t, location, "/auth/linuxdo/callback#")
-	require.Contains(t, location, "access_token=")
-	requireCookieCleared(t, recorder, identityhttp.OauthPendingSessionCookieName)
+	require.Equal(t, "/auth/linuxdo/callback", location)
+	require.NotContains(t, location, "access_token=")
+	require.NotContains(t, location, "refresh_token=")
+	sessionCookie := findCookie(recorder.Result().Cookies(), identityhttp.OauthPendingSessionCookieName)
+	require.NotNil(t, sessionCookie)
+	require.NotEmpty(t, sessionCookie.Value)
 
 	identity, err := client.AuthIdentity.Query().
 		Where(
@@ -186,7 +190,7 @@ func TestLinuxDoOAuthCallbackAllowsMissingVerifierWhenPKCEDisabled(t *testing.T)
 // token through the temporary bind cookie. Start selects that token's user for
 // its signed bind-user cookie and clears the temporary access-token cookie.
 func TestLinuxDoOAuthBindStartAcceptsAccessTokenCookie(t *testing.T) {
-	handler, client := newLinuxDoOauthHTTPFixtureAndClient(t, false, config.LinuxDoConnectConfig{
+	handler, client := newLinuxDoOauthHTTPFixtureAndClient(t, false, authconfig.LinuxDoConnectConfig{
 		Enabled:             true,
 		ClientID:            "linuxdo-client",
 		ClientSecret:        "linuxdo-secret",
@@ -248,7 +252,7 @@ func TestLinuxDoOAuthBindStartAcceptsAccessTokenCookie(t *testing.T) {
 // header into the bind-token handler. Its HTTP 204 response records the escaped
 // token in an HttpOnly cookie with the configured path and lifetime.
 func TestPrepareOAuthBindAccessTokenCookieSetsHttpOnlyCookie(t *testing.T) {
-	handler, client := newLinuxDoOauthHTTPFixtureAndClient(t, false, config.LinuxDoConnectConfig{})
+	handler, client := newLinuxDoOauthHTTPFixtureAndClient(t, false, authconfig.LinuxDoConnectConfig{})
 	// This later registration closes the client before fixture task-stop
 	// callbacks. Close errors are discarded after the case has inspected its
 	// handler results.
@@ -293,7 +297,7 @@ func TestLinuxDoOAuthCallbackCreatesLoginPendingSessionForExistingIdentityUser(t
 	}))
 	defer upstream.Close()
 
-	handler, client := newLinuxDoOauthHTTPFixtureAndClient(t, false, config.LinuxDoConnectConfig{
+	handler, client := newLinuxDoOauthHTTPFixtureAndClient(t, false, authconfig.LinuxDoConnectConfig{
 		Enabled:             true,
 		ClientID:            "linuxdo-client",
 		ClientSecret:        "linuxdo-secret",
@@ -335,7 +339,7 @@ func TestLinuxDoOAuthCallbackCreatesLoginPendingSessionForExistingIdentityUser(t
 	req.AddCookie(encodedCookie(identityhttp.LinuxDoOAuthStateCookieName, "state-123"))
 	req.AddCookie(encodedCookie(identityhttp.LinuxDoOAuthRedirectCookie, "/dashboard"))
 	req.AddCookie(encodedCookie(identityhttp.LinuxDoOAuthVerifierCookie, "verifier-123"))
-	req.AddCookie(encodedCookie(identityhttp.LinuxDoOAuthIntentCookieName, identityhttp.OauthIntentLogin))
+	req.AddCookie(encodedCookie(identityhttp.LinuxDoOAuthIntentCookieName, identitycore.OAuthIntentLogin))
 	req.AddCookie(encodedCookie(identityhttp.OauthPendingBrowserCookieName, "browser-123"))
 	c.Request = req
 
@@ -351,13 +355,13 @@ func TestLinuxDoOAuthCallbackCreatesLoginPendingSessionForExistingIdentityUser(t
 		Where(pendingauthsession.SessionTokenEQ(decodeCookieValueForTest(t, sessionCookie.Value))).
 		Only(ctx)
 	require.NoError(t, err)
-	require.Equal(t, identityhttp.OauthIntentLogin, session.Intent)
+	require.Equal(t, identitycore.OAuthIntentLogin, session.Intent)
 	require.NotNil(t, session.TargetUserID)
 	require.Equal(t, existingUser.ID, *session.TargetUserID)
 	require.Equal(t, identitycore.OAuthLinuxDoSyntheticEmail("321"), session.ResolvedEmail)
 	require.Equal(t, "LinuxDo Display", session.UpstreamIdentityClaims["suggested_display_name"])
 
-	completion, ok := session.LocalFlowState[identityhttp.OauthCompletionResponseKey].(map[string]any)
+	completion, ok := session.LocalFlowState[identitycore.OAuthCompletionResponseKey].(map[string]any)
 	require.True(t, ok)
 	require.Equal(t, "/dashboard", completion["redirect"])
 	_, hasAccessToken := completion["access_token"]
@@ -389,7 +393,7 @@ func TestLinuxDoOAuthCallbackRejectsDisabledExistingIdentityUser(t *testing.T) {
 	}))
 	defer upstream.Close()
 
-	handler, client := newLinuxDoOauthHTTPFixtureAndClient(t, false, config.LinuxDoConnectConfig{
+	handler, client := newLinuxDoOauthHTTPFixtureAndClient(t, false, authconfig.LinuxDoConnectConfig{
 		Enabled:             true,
 		ClientID:            "linuxdo-client",
 		ClientSecret:        "linuxdo-secret",
@@ -413,7 +417,7 @@ func TestLinuxDoOAuthCallbackRejectsDisabledExistingIdentityUser(t *testing.T) {
 		SetUsername("disabled-user").
 		SetPasswordHash("hash").
 		SetRole(identitycore.RoleUser).
-		SetStatus(billing.StatusDisabled).
+		SetStatus(identitycore.StatusDisabled).
 		Save(ctx)
 	require.NoError(t, err)
 	_, err = client.AuthIdentity.Create().
@@ -430,7 +434,7 @@ func TestLinuxDoOAuthCallbackRejectsDisabledExistingIdentityUser(t *testing.T) {
 	req.AddCookie(encodedCookie(identityhttp.LinuxDoOAuthStateCookieName, "state-disabled"))
 	req.AddCookie(encodedCookie(identityhttp.LinuxDoOAuthRedirectCookie, "/dashboard"))
 	req.AddCookie(encodedCookie(identityhttp.LinuxDoOAuthVerifierCookie, "verifier-disabled"))
-	req.AddCookie(encodedCookie(identityhttp.LinuxDoOAuthIntentCookieName, identityhttp.OauthIntentLogin))
+	req.AddCookie(encodedCookie(identityhttp.LinuxDoOAuthIntentCookieName, identitycore.OAuthIntentLogin))
 	req.AddCookie(encodedCookie(identityhttp.OauthPendingBrowserCookieName, "browser-disabled"))
 	c.Request = req
 
@@ -467,7 +471,7 @@ func TestLinuxDoOAuthCallbackCreatesBindPendingSessionForCompatEmailUser(t *test
 	}))
 	defer upstream.Close()
 
-	handler, client := newLinuxDoOauthHTTPFixtureAndClient(t, false, config.LinuxDoConnectConfig{
+	handler, client := newLinuxDoOauthHTTPFixtureAndClient(t, false, authconfig.LinuxDoConnectConfig{
 		Enabled:             true,
 		ClientID:            "linuxdo-client",
 		ClientSecret:        "linuxdo-secret",
@@ -501,7 +505,7 @@ func TestLinuxDoOAuthCallbackCreatesBindPendingSessionForCompatEmailUser(t *test
 	req.AddCookie(encodedCookie(identityhttp.LinuxDoOAuthStateCookieName, "state-compat"))
 	req.AddCookie(encodedCookie(identityhttp.LinuxDoOAuthRedirectCookie, "/dashboard"))
 	req.AddCookie(encodedCookie(identityhttp.LinuxDoOAuthVerifierCookie, "verifier-compat"))
-	req.AddCookie(encodedCookie(identityhttp.LinuxDoOAuthIntentCookieName, identityhttp.OauthIntentLogin))
+	req.AddCookie(encodedCookie(identityhttp.LinuxDoOAuthIntentCookieName, identitycore.OAuthIntentLogin))
 	req.AddCookie(encodedCookie(identityhttp.OauthPendingBrowserCookieName, "browser-compat"))
 	c.Request = req
 
@@ -517,16 +521,16 @@ func TestLinuxDoOAuthCallbackCreatesBindPendingSessionForCompatEmailUser(t *test
 		Where(pendingauthsession.SessionTokenEQ(decodeCookieValueForTest(t, sessionCookie.Value))).
 		Only(ctx)
 	require.NoError(t, err)
-	require.Equal(t, identityhttp.OauthIntentLogin, session.Intent)
+	require.Equal(t, identitycore.OAuthIntentLogin, session.Intent)
 	require.NotNil(t, session.TargetUserID)
 	require.Equal(t, existingUser.ID, *session.TargetUserID)
 	require.Equal(t, strings.TrimSpace(existingUser.Email), session.ResolvedEmail)
 	require.Equal(t, "legacy@example.com", session.UpstreamIdentityClaims["compat_email"])
 
-	completion, ok := session.LocalFlowState[identityhttp.OauthCompletionResponseKey].(map[string]any)
+	completion, ok := session.LocalFlowState[identitycore.OAuthCompletionResponseKey].(map[string]any)
 	require.True(t, ok)
 	require.Equal(t, "/dashboard", completion["redirect"])
-	require.Equal(t, identityhttp.OauthPendingChoiceStep, completion["step"])
+	require.Equal(t, identitycore.OAuthPendingChoiceStep, completion["step"])
 	require.Equal(t, strings.TrimSpace(existingUser.Email), completion["email"])
 	require.Equal(t, strings.TrimSpace(existingUser.Email), completion["existing_account_email"])
 	require.Equal(t, true, completion["existing_account_bindable"])
@@ -557,7 +561,7 @@ func TestLinuxDoOAuthCallbackCreatesChoicePendingSessionWhenSignupRequiresInvite
 	}))
 	defer upstream.Close()
 
-	handler, client := newLinuxDoOauthHTTPFixtureAndClient(t, true, config.LinuxDoConnectConfig{
+	handler, client := newLinuxDoOauthHTTPFixtureAndClient(t, true, authconfig.LinuxDoConnectConfig{
 		Enabled:             true,
 		ClientID:            "linuxdo-client",
 		ClientSecret:        "linuxdo-secret",
@@ -581,7 +585,7 @@ func TestLinuxDoOAuthCallbackCreatesChoicePendingSessionWhenSignupRequiresInvite
 	req.AddCookie(encodedCookie(identityhttp.LinuxDoOAuthStateCookieName, "state-456"))
 	req.AddCookie(encodedCookie(identityhttp.LinuxDoOAuthRedirectCookie, "/dashboard"))
 	req.AddCookie(encodedCookie(identityhttp.LinuxDoOAuthVerifierCookie, "verifier-456"))
-	req.AddCookie(encodedCookie(identityhttp.LinuxDoOAuthIntentCookieName, identityhttp.OauthIntentLogin))
+	req.AddCookie(encodedCookie(identityhttp.LinuxDoOAuthIntentCookieName, identitycore.OAuthIntentLogin))
 	req.AddCookie(encodedCookie(identityhttp.OauthPendingBrowserCookieName, "browser-456"))
 	c.Request = req
 
@@ -598,12 +602,12 @@ func TestLinuxDoOAuthCallbackCreatesChoicePendingSessionWhenSignupRequiresInvite
 		Where(pendingauthsession.SessionTokenEQ(decodeCookieValueForTest(t, sessionCookie.Value))).
 		Only(ctx)
 	require.NoError(t, err)
-	require.Equal(t, identityhttp.OauthIntentLogin, session.Intent)
+	require.Equal(t, identitycore.OAuthIntentLogin, session.Intent)
 	require.Nil(t, session.TargetUserID)
 
-	completion, ok := session.LocalFlowState[identityhttp.OauthCompletionResponseKey].(map[string]any)
+	completion, ok := session.LocalFlowState[identitycore.OAuthCompletionResponseKey].(map[string]any)
 	require.True(t, ok)
-	require.Equal(t, identityhttp.OauthPendingChoiceStep, completion["step"])
+	require.Equal(t, identitycore.OAuthPendingChoiceStep, completion["step"])
 	require.Equal(t, "/dashboard", completion["redirect"])
 	require.Equal(t, "third_party_signup", completion["choice_reason"])
 }
@@ -630,7 +634,7 @@ func TestLinuxDoOAuthCallbackEmailVerificationCompletesWithBoundEmail(t *testing
 	}))
 	defer upstream.Close()
 
-	handler, client := newLinuxDoOauthHTTPFixtureAndClientWithEmailVerification(t, false, "fresh@example.com", "246810", config.LinuxDoConnectConfig{
+	handler, client := newLinuxDoOauthHTTPFixtureAndClientWithEmailVerification(t, false, "fresh@example.com", "246810", authconfig.LinuxDoConnectConfig{
 		Enabled:             true,
 		ClientID:            "linuxdo-client",
 		ClientSecret:        "linuxdo-secret",
@@ -654,7 +658,7 @@ func TestLinuxDoOAuthCallbackEmailVerificationCompletesWithBoundEmail(t *testing
 	req.AddCookie(encodedCookie(identityhttp.LinuxDoOAuthStateCookieName, "state-email"))
 	req.AddCookie(encodedCookie(identityhttp.LinuxDoOAuthRedirectCookie, "/dashboard"))
 	req.AddCookie(encodedCookie(identityhttp.LinuxDoOAuthVerifierCookie, "verifier-email"))
-	req.AddCookie(encodedCookie(identityhttp.LinuxDoOAuthIntentCookieName, identityhttp.OauthIntentLogin))
+	req.AddCookie(encodedCookie(identityhttp.LinuxDoOAuthIntentCookieName, identitycore.OAuthIntentLogin))
 	req.AddCookie(encodedCookie(identityhttp.OauthPendingBrowserCookieName, "browser-email"))
 	c.Request = req
 
@@ -670,12 +674,12 @@ func TestLinuxDoOAuthCallbackEmailVerificationCompletesWithBoundEmail(t *testing
 		Where(pendingauthsession.SessionTokenEQ(decodeCookieValueForTest(t, sessionCookie.Value))).
 		Only(ctx)
 	require.NoError(t, err)
-	require.Equal(t, identityhttp.OauthIntentLogin, session.Intent)
+	require.Equal(t, identitycore.OAuthIntentLogin, session.Intent)
 	require.Nil(t, session.TargetUserID)
 	require.Empty(t, session.ResolvedEmail)
 	require.Equal(t, "linuxdo-email-verify-123@linuxdo-connect.invalid", session.UpstreamIdentityClaims["email"])
 
-	completion, ok := session.LocalFlowState[identityhttp.OauthCompletionResponseKey].(map[string]any)
+	completion, ok := session.LocalFlowState[identitycore.OAuthCompletionResponseKey].(map[string]any)
 	require.True(t, ok)
 	require.Equal(t, "create_account_required", completion["step"])
 	require.Equal(t, true, completion["email_binding_required"])
@@ -742,7 +746,7 @@ func TestLinuxDoOAuthCallbackDirectlyLogsInNewUserWhenEmailVerificationDisabled(
 	}))
 	defer upstream.Close()
 
-	handler, client := newLinuxDoOauthHTTPFixtureAndClient(t, false, config.LinuxDoConnectConfig{
+	handler, client := newLinuxDoOauthHTTPFixtureAndClient(t, false, authconfig.LinuxDoConnectConfig{
 		Enabled:             true,
 		ClientID:            "linuxdo-client",
 		ClientSecret:        "linuxdo-secret",
@@ -766,7 +770,7 @@ func TestLinuxDoOAuthCallbackDirectlyLogsInNewUserWhenEmailVerificationDisabled(
 	req.AddCookie(encodedCookie(identityhttp.LinuxDoOAuthStateCookieName, "state-direct"))
 	req.AddCookie(encodedCookie(identityhttp.LinuxDoOAuthRedirectCookie, "/dashboard"))
 	req.AddCookie(encodedCookie(identityhttp.LinuxDoOAuthVerifierCookie, "verifier-direct"))
-	req.AddCookie(encodedCookie(identityhttp.LinuxDoOAuthIntentCookieName, identityhttp.OauthIntentLogin))
+	req.AddCookie(encodedCookie(identityhttp.LinuxDoOAuthIntentCookieName, identitycore.OAuthIntentLogin))
 	req.AddCookie(encodedCookie(identityhttp.OauthPendingBrowserCookieName, "browser-direct"))
 	c.Request = req
 
@@ -774,13 +778,13 @@ func TestLinuxDoOAuthCallbackDirectlyLogsInNewUserWhenEmailVerificationDisabled(
 
 	require.Equal(t, http.StatusFound, recorder.Code)
 	location := recorder.Header().Get("Location")
-	require.Contains(t, location, "/auth/linuxdo/callback#")
-	require.Contains(t, location, "access_token=")
-	require.Contains(t, location, "refresh_token=")
-	fragmentValues := parseOAuthRedirectFragment(t, location)
-	require.Equal(t, "/dashboard", fragmentValues.Get("redirect"))
-	requireCookieCleared(t, recorder, identityhttp.OauthPendingSessionCookieName)
-	requireCookieCleared(t, recorder, identityhttp.OauthPendingBrowserCookieName)
+	require.Equal(t, "/auth/linuxdo/callback", location)
+	require.NotContains(t, location, "#")
+	require.NotContains(t, location, "access_token=")
+	require.NotContains(t, location, "refresh_token=")
+	sessionCookie := findCookie(recorder.Result().Cookies(), identityhttp.OauthPendingSessionCookieName)
+	require.NotNil(t, sessionCookie)
+	require.NotEmpty(t, sessionCookie.Value)
 
 	ctx := context.Background()
 	userEntity, err := client.User.Query().
@@ -801,9 +805,12 @@ func TestLinuxDoOAuthCallbackDirectlyLogsInNewUserWhenEmailVerificationDisabled(
 	require.Equal(t, userEntity.ID, identity.UserID)
 	require.Equal(t, "https://cdn.example/direct.png", identity.Metadata["suggested_avatar_url"])
 
-	sessionCount, err := client.PendingAuthSession.Query().Count(ctx)
+	pendingSession, err := client.PendingAuthSession.Query().Only(ctx)
 	require.NoError(t, err)
-	require.Zero(t, sessionCount)
+	require.Equal(t, identitycore.OAuthIntentLogin, pendingSession.Intent)
+	require.NotNil(t, pendingSession.TargetUserID)
+	require.Equal(t, userEntity.ID, *pendingSession.TargetUserID)
+	require.Equal(t, "/dashboard", pendingSession.RedirectTo)
 }
 
 // TestLinuxDoOAuthCallbackCreatesBindPendingSessionForCurrentUser sends a
@@ -828,7 +835,7 @@ func TestLinuxDoOAuthCallbackCreatesBindPendingSessionForCurrentUser(t *testing.
 	}))
 	defer upstream.Close()
 
-	handler, client := newLinuxDoOauthHTTPFixtureAndClient(t, false, config.LinuxDoConnectConfig{
+	handler, client := newLinuxDoOauthHTTPFixtureAndClient(t, false, authconfig.LinuxDoConnectConfig{
 		Enabled:             true,
 		ClientID:            "linuxdo-client",
 		ClientSecret:        "linuxdo-secret",
@@ -862,7 +869,7 @@ func TestLinuxDoOAuthCallbackCreatesBindPendingSessionForCurrentUser(t *testing.
 	req.AddCookie(encodedCookie(identityhttp.LinuxDoOAuthStateCookieName, "state-bind"))
 	req.AddCookie(encodedCookie(identityhttp.LinuxDoOAuthRedirectCookie, "/settings/connections"))
 	req.AddCookie(encodedCookie(identityhttp.LinuxDoOAuthVerifierCookie, "verifier-bind"))
-	req.AddCookie(encodedCookie(identityhttp.LinuxDoOAuthIntentCookieName, identityhttp.OauthIntentBindCurrentUser))
+	req.AddCookie(encodedCookie(identityhttp.LinuxDoOAuthIntentCookieName, identitycore.OAuthIntentBindCurrentUser))
 	req.AddCookie(encodedCookie(identityhttp.LinuxDoOAuthBindUserCookieName, buildEncodedOAuthBindUserCookie(t, currentUser.ID, "test-secret")))
 	req.AddCookie(encodedCookie(identityhttp.OauthPendingBrowserCookieName, "browser-bind"))
 	c.Request = req
@@ -879,12 +886,12 @@ func TestLinuxDoOAuthCallbackCreatesBindPendingSessionForCurrentUser(t *testing.
 		Where(pendingauthsession.SessionTokenEQ(decodeCookieValueForTest(t, sessionCookie.Value))).
 		Only(ctx)
 	require.NoError(t, err)
-	require.Equal(t, identityhttp.OauthIntentBindCurrentUser, session.Intent)
+	require.Equal(t, identitycore.OAuthIntentBindCurrentUser, session.Intent)
 	require.NotNil(t, session.TargetUserID)
 	require.Equal(t, currentUser.ID, *session.TargetUserID)
 	require.Equal(t, identitycore.OAuthLinuxDoSyntheticEmail("999"), session.ResolvedEmail)
 
-	completion, ok := session.LocalFlowState[identityhttp.OauthCompletionResponseKey].(map[string]any)
+	completion, ok := session.LocalFlowState[identitycore.OAuthCompletionResponseKey].(map[string]any)
 	require.True(t, ok)
 	require.Equal(t, "/settings/connections", completion["redirect"])
 	require.Empty(t, completion["access_token"])
@@ -1006,7 +1013,7 @@ func TestCompleteLinuxDoOAuthRegistrationRejectsAdoptExistingUserSession(t *test
 			"username": "linuxdo_user",
 		}).
 		SetLocalFlowState(map[string]any{
-			identityhttp.OauthCompletionResponseKey: map[string]any{
+			identitycore.OAuthCompletionResponseKey: map[string]any{
 				"step": "bind_login_required",
 			},
 		}).
@@ -1053,8 +1060,8 @@ func TestCompleteLinuxDoOAuthRegistrationReturnsPendingSessionWhenChoiceStillReq
 			"username": "linuxdo_user",
 		}).
 		SetLocalFlowState(map[string]any{
-			identityhttp.OauthCompletionResponseKey: map[string]any{
-				"step":                  identityhttp.OauthPendingChoiceStep,
+			identitycore.OAuthCompletionResponseKey: map[string]any{
+				"step":                  identitycore.OAuthPendingChoiceStep,
 				"redirect":              "/dashboard",
 				"email":                 "fresh@example.com",
 				"resolved_email":        "fresh@example.com",
@@ -1080,7 +1087,7 @@ func TestCompleteLinuxDoOAuthRegistrationReturnsPendingSessionWhenChoiceStillReq
 	require.Equal(t, http.StatusOK, recorder.Code)
 	responseData := decodeJSONBody(t, recorder)
 	require.Equal(t, "pending_session", responseData["auth_result"])
-	require.Equal(t, identityhttp.OauthPendingChoiceStep, responseData["step"])
+	require.Equal(t, identitycore.OAuthPendingChoiceStep, responseData["step"])
 	require.Equal(t, true, responseData["force_email_on_signup"])
 	require.Empty(t, responseData["access_token"])
 
@@ -1231,7 +1238,7 @@ func TestCompleteLinuxDoOAuthRegistrationRejectsIdentityOwnershipConflictBeforeU
 // newLinuxDoOAuthTestHandler returns the configured LinuxDo handler from a
 // shared SQLite fixture. Its underlying pool cleanup belongs to t, and static
 // OAuth configuration is installed through configureLinuxDoOAuthTestHandler.
-func newLinuxDoOAuthTestHandler(t *testing.T, invitationEnabled bool, oauthCfg config.LinuxDoConnectConfig) *authHTTPFixture {
+func newLinuxDoOAuthTestHandler(t *testing.T, invitationEnabled bool, oauthCfg authconfig.LinuxDoConnectConfig) *authHTTPFixture {
 	t.Helper()
 	handler, _ := newLinuxDoOauthHTTPFixtureAndClient(t, invitationEnabled, oauthCfg)
 	return handler
@@ -1241,7 +1248,7 @@ func newLinuxDoOAuthTestHandler(t *testing.T, invitationEnabled bool, oauthCfg c
 // returns their client with a statically configured LinuxDo handler. The helper
 // registers pool and task cleanup; callers can register client closure after
 // construction.
-func newLinuxDoOauthHTTPFixtureAndClient(t *testing.T, invitationEnabled bool, oauthCfg config.LinuxDoConnectConfig) (*authHTTPFixture, *dbent.Client) {
+func newLinuxDoOauthHTTPFixtureAndClient(t *testing.T, invitationEnabled bool, oauthCfg authconfig.LinuxDoConnectConfig) (*authHTTPFixture, *dbent.Client) {
 	t.Helper()
 	handler, client := newOAuthPendingFlowTestHandler(t, invitationEnabled)
 	configureLinuxDoOAuthTestHandler(t, handler, oauthCfg)
@@ -1257,7 +1264,7 @@ func newLinuxDoOauthHTTPFixtureAndClientWithEmailVerification(
 	invitationEnabled bool,
 	email string,
 	code string,
-	oauthCfg config.LinuxDoConnectConfig,
+	oauthCfg authconfig.LinuxDoConnectConfig,
 ) (*authHTTPFixture, *dbent.Client) {
 	t.Helper()
 	handler, client := newOAuthPendingFlowTestHandlerWithEmailVerification(t, invitationEnabled, email, code)
@@ -1269,7 +1276,7 @@ func newLinuxDoOauthHTTPFixtureAndClientWithEmailVerification(
 // oauthCfg and the test JWT configuration, then rebuilds HTTP handlers. The
 // already constructed authentication service retains its original dependencies,
 // so this change selects static configuration for handler callbacks.
-func configureLinuxDoOAuthTestHandler(t *testing.T, handler *authHTTPFixture, oauthCfg config.LinuxDoConnectConfig) {
+func configureLinuxDoOAuthTestHandler(t *testing.T, handler *authHTTPFixture, oauthCfg authconfig.LinuxDoConnectConfig) {
 	handler.settingSvc = nil
 	handler.cfg = &config.Config{Auth: config.AuthConfig{
 		JWT: config.JWTConfig{

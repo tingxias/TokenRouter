@@ -26,13 +26,13 @@ import (
 // LegacyGroupProtocolPatch carries optional legacy switches applied to a
 // validated protocol set.
 type LegacyGroupProtocolPatch struct {
-	// Messages, Image, and Live distinguish omitted compatibility input from an
+	// Messages and Image distinguish omitted compatibility input from an
 	// explicit false. Nil pointers retain their entries, and
 	// ApplyLegacyGroupProtocolPatch toggles only the entries governed by each
 	// supplied flag.
 	// Messages toggles Messages admission; Image toggles image generation and
-	// editing; Live toggles Live admission.
-	Messages, Image, Live *bool
+	// editing.
+	Messages, Image *bool
 }
 
 // EffectiveAllowedProtocols returns a separate slice containing the saved
@@ -53,6 +53,14 @@ func (g *Group) AllowsClientProtocol(protocol protocol.ProtocolID) bool {
 		return false
 	}
 	return slices.Contains(g.AllowedProtocols, protocol)
+}
+
+// AllowsImageGeneration reports whether the group's saved protocol selection
+// admits an image-capable client protocol.
+func (g *Group) AllowsImageGeneration() bool {
+	return g.AllowsClientProtocol(protocol.ProtocolImagesGenerations) ||
+		g.AllowsClientProtocol(protocol.ProtocolImagesEdits) ||
+		g.AllowsClientProtocol(protocol.ProtocolGeminiGenerateContent)
 }
 
 // NormalizeGroupProtocolPolicy validates admission input and updates the
@@ -88,12 +96,9 @@ func NormalizeGroupProtocolPolicy(group *Group, legacy *LegacyGroupProtocolPatch
 		return infraerrors.BadRequest("GROUP_RESPONSES_IMAGE_POLICY_INVALID", err.Error())
 	}
 	group.ResponsesImagePolicy = policy
-	// Rebuild execution-facing compatibility fields from the accepted selection so
-	// authentication snapshots and existing media consumers see the same client
-	// admission decisions.
-	group.AllowMessagesDispatch = slices.Contains(group.AllowedProtocols, protocol.ProtocolAnthropicMessages)
-	group.AllowImageGeneration = slices.Contains(group.AllowedProtocols, protocol.ProtocolImagesGenerations) || slices.Contains(group.AllowedProtocols, protocol.ProtocolImagesEdits) || slices.Contains(group.AllowedProtocols, protocol.ProtocolGeminiGenerateContent)
-	group.AllowLive = slices.Contains(group.AllowedProtocols, protocol.ProtocolLive)
+	// Rebuild the remaining execution-facing media compatibility mirror from the
+	// accepted selection until Wave 2 migrates media callers to AllowedProtocols.
+	group.AllowImageGeneration = group.AllowsImageGeneration()
 	return nil
 }
 
@@ -101,8 +106,8 @@ func NormalizeGroupProtocolPolicy(group *Group, legacy *LegacyGroupProtocolPatch
 // group's validated selection. Pass a non-nil group whose original protocol set
 // has already passed validation; a nil patch leaves it unchanged.
 //
-// Messages and Live each adjust their own entry, while Image controls
-// generation and editing. Protocols unrelated to these switches remain selected.
+// Messages adjusts its own entry, while Image controls generation and editing.
+// Protocols unrelated to these switches remain selected.
 func ApplyLegacyGroupProtocolPatch(group *Group, patch *LegacyGroupProtocolPatch) {
 	if patch == nil {
 		return
@@ -116,5 +121,4 @@ func ApplyLegacyGroupProtocolPatch(group *Group, patch *LegacyGroupProtocolPatch
 	set(protocol.ProtocolAnthropicMessages, patch.Messages)
 	set(protocol.ProtocolImagesGenerations, patch.Image)
 	set(protocol.ProtocolImagesEdits, patch.Image)
-	set(protocol.ProtocolLive, patch.Live)
 }

@@ -11,12 +11,12 @@ import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
-import Select, { type SelectOption } from '@/components/common/Select.vue'
-import { adminAPI } from '@/api'
+import Select from '@/components/common/Select.vue'
+import type { SelectOption } from '@/types/ui'
+import { adminAPI } from '@/api/admin'
 import { opsAPI } from '@/api/admin/ops'
-import type { AlertRule, MetricType, Operator } from '../types'
-import type { OpsSeverity } from '@/api/admin/ops'
-import { formatDateTime } from '../utils/opsFormatters'
+import type { AlertRule, MetricType, Operator, OpsSeverity } from '@/api/admin/ops.types'
+import { formatDateTime } from '@/components/ops/opsErrorFormatting'
 
 // OpsAlertRulesCard.vue edits persisted Ops alert rules through a local draft
 // and validation messages. Metric definitions supply translated descriptions and
@@ -524,7 +524,7 @@ function cancelDelete() {
 
 <template>
   <div class="rounded-surface bg-surface p-6 shadow-sm ring-1 ring-gray-900/5 dark:ring-dark-700">
-    <div class="mb-4 flex flex-wrap items-end justify-between gap-3 sm:gap-4">
+    <div class="mb-4 flex flex-wrap items-center justify-between gap-3 sm:gap-4">
       <div>
         <h3 class="text-sm font-bold text-gray-900 dark:text-white">
           {{ t('admin.ops.alertRules.title') }}
@@ -634,7 +634,7 @@ function cancelDelete() {
             </div>
           </div>
         </div>
-        <table v-else class="min-w-full divide-y divide-gray-200 dark:divide-dark-700">
+        <table v-else class="min-w-full divide-y divide-black/6 dark:divide-dark-700">
           <thead class="sticky top-0 z-10 bg-surface">
             <tr>
               <th
@@ -669,7 +669,7 @@ function cancelDelete() {
             :columns="5"
             cell-class="px-4 py-3"
           />
-          <tbody v-else class="divide-y divide-gray-200 bg-surface dark:divide-dark-700">
+          <tbody v-else class="divide-y divide-black/6 bg-surface dark:divide-dark-700">
             <tr v-for="row in sortedRules" :key="row.id" class="hover:bg-surface-hover">
               <td class="px-4 py-3">
                 <div class="text-xs font-bold text-gray-900 dark:text-white">{{ row.name }}</div>

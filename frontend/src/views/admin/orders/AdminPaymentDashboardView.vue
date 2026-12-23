@@ -26,18 +26,7 @@
         aria-busy="true"
         data-loading-skeleton
       >
-        <div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-5 gap-4" aria-hidden="true">
-          <div v-for="card in 5" :key="card" class="card p-4">
-            <div class="flex items-start gap-3">
-              <Skeleton :width="36" :height="36" class="shrink-0 rounded-control" />
-              <div class="min-w-0 flex-1 space-y-1.5">
-                <Skeleton :width="92" :height="12" class="max-w-full" />
-                <Skeleton :width="76" :height="24" class="max-w-full" />
-                <Skeleton v-if="card <= 2" :width="54" :height="12" />
-              </div>
-            </div>
-          </div>
-        </div>
+        <OrderStatsCards :stats="null" />
         <DailyRevenueChart :data="[]" :loading="true" />
         <PurchaseDistributionChart :items="[]" loading />
         <div class="grid gap-4 lg:grid-cols-2">
@@ -75,17 +64,10 @@
               <div
                 v-for="method in stats.payment_methods"
                 :key="method.type"
-                class="flex items-center justify-between"
+                class="flex items-center justify-between gap-2"
               >
-                <div class="flex items-center gap-2">
-                  <span
-                    :class="['inline-block h-3 w-3 rounded-full', methodColor(method.type)]"
-                  ></span>
-                  <span class="text-sm text-gray-700 dark:text-gray-300">{{
-                    t('payment.methods.' + method.type, method.type)
-                  }}</span>
-                </div>
-                <div class="space-y-1 text-right">
+                <PaymentMethodBadge :method="method.type" class="min-w-0" />
+                <div class="shrink-0 space-y-1 text-right">
                   <span
                     v-for="[currency, amount] in sortedAmounts(method.amount)"
                     :key="currency"
@@ -148,7 +130,6 @@
 </template>
 
 <script setup lang="ts">
-import Skeleton from '@/components/common/Skeleton.vue'
 import ContentSkeleton from '@/components/common/ContentSkeleton.vue'
 import { ref, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -166,6 +147,7 @@ import LoadErrorState from '@/components/common/LoadErrorState.vue'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import DateRangePicker from '@/components/common/DateRangePicker.vue'
 import Icon from '@/components/icons/Icon.vue'
+import PaymentMethodBadge from '@/components/payment/PaymentMethodBadge.vue'
 import OrderStatsCards from '@/components/admin/payment/OrderStatsCards.vue'
 import DailyRevenueChart from '@/components/admin/payment/DailyRevenueChart.vue'
 import PurchaseDistributionChart from '@/components/admin/payment/PurchaseDistributionChart.vue'
@@ -218,22 +200,6 @@ const defaultRange = getLast30DaysRange()
 const startDate = ref(defaultRange.start)
 const endDate = ref(defaultRange.end)
 const activeRollingPreset = ref<RollingRangePreset | null>(null)
-
-// methodColor returns the dashboard color class for a payment method code. Known provider
-// aliases have dedicated colors, while unrecognized methods use a neutral class to remain
-// displayable.
-function methodColor(type: string): string {
-  const c: Record<string, string> = {
-    alipay: 'bg-blue-500',
-    wxpay: 'bg-green-500',
-    alipay_direct: 'bg-blue-400',
-    wxpay_direct: 'bg-green-400',
-    stripe: 'bg-purple-500',
-  }
-  // Unknown or newly configured payment methods lack dedicated palette entries; use the
-  // neutral color so their dashboard rows remain visually identifiable.
-  return c[type] || 'bg-gray-400'
-}
 
 // rankClass selects the badge classes for a zero-based payer ranking position. The first
 // three positions receive distinct medal colors, while subsequent positions use the shared

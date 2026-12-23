@@ -1,4 +1,4 @@
-config_version: 3
+config_version: 4
 # config.example.yaml documents startup configuration. Copy it to the
 # selected CONFIG_FILE or data directory and supply the referenced password.
 # File values override code defaults; environment variables have no implicit
@@ -471,9 +471,6 @@ gateway:
       fallback_error_threshold: 2
       fallback_window_seconds: 60
       fallback_ttl_seconds: 600
-    # Hard duration limit for each ChatGPT Frameless Live session (seconds).
-    live:
-      max_session_duration_seconds: 3600
   images:
     # Per decoded image (264 MiB) and shared JSON/SSE response budget (356 MiB).
     # The latter must accommodate one Base64 file plus 4 MiB of metadata.
@@ -561,6 +558,8 @@ gateway:
   failover:
     # Allow failover on selected 400 errors (default: off)
     messages_on_400: false
+    # Maximum provider switches for a request, shared by all text protocols.
+    max_provider_switches: 10
   # Max request body size in bytes (default: 256MB)
   max_request_body_bytes: 268435456
   # SSE max line size in bytes (default: 40MB)
@@ -571,10 +570,6 @@ scheduling:
     response_id_ttl_seconds: 3600
     # Provider session record lifetime (seconds).
     ttl_seconds: 3600
-    # Read the older Redis session-hash format while legacy entries remain live.
-    read_legacy_hash: true
-    # Write both Redis session-hash formats during the data-compatibility window.
-    dual_write_legacy_hash: true
   sticky_provider_wait:
     # Sticky session wait timeout (duration)
     timeout_seconds: 120
@@ -860,8 +855,6 @@ usage:
     backfill_enabled: false
     # Backfill max range (days)
     backfill_max_days: 31
-    # Recompute recent N days on startup
-    recompute_days: 2
   # =============================================================================
   # Dashboard Cache Configuration
   # =============================================================================
@@ -948,19 +941,6 @@ ops:
     hourly_metrics_retention_days: 30
     # Maximum records deleted in one cleanup batch.
     batch_size: 1000
-  websocket:
-    # Trust forwarded host and client-IP headers only from the trusted direct peers below.
-    trust_proxy: true
-    # Trusted direct-peer IP addresses or CIDR ranges for Ops WebSocket handshakes.
-    trusted_proxies:
-      - 127.0.0.0/8
-      - ::1/128
-    # Missing-Origin policy: strict rejects, permissive accepts. Present origins must match.
-    origin_policy: permissive
-    # Maximum concurrent Ops WebSocket connections; must be positive and fit int32.
-    max_conns: 100
-    # Maximum concurrent connections per client address; zero disables this limit.
-    max_conns_per_ip: 20
 # =============================================================================
 # Idempotency for HTTP write operations.
 # Idempotency Configuration
@@ -1035,7 +1015,7 @@ team:
 # Plugins run as trusted code in this single backend instance.
 plugins:
   enabled: true
-  # Empty derives DATA_DIR/plugins, otherwise pricing.data_dir/plugins.
+  # Empty derives DATA_DIR/plugins, otherwise storage.dir/plugins (or ./data/plugins).
   dir: ""
   official_index_url: "https://raw.githubusercontent.com/TokenFlux/tokenrouter-plugins/dist/v1/index.json"
   download_proxy: ""

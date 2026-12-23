@@ -7,17 +7,18 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	protocolforward "github.com/TokenFlux/TokenRouter/internal/gateway/forward"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/conversation"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/failover"
 	gatewayprovider "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
+	gatewaymessages "github.com/TokenFlux/TokenRouter/internal/gateway/provider/messages"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/provider/modelidentity"
-	forward "github.com/TokenFlux/TokenRouter/internal/gateway/provider/openaiforward"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/searchtools"
 	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry/logging"
 	"github.com/TokenFlux/TokenRouter/internal/ops"
 	"github.com/TokenFlux/TokenRouter/internal/pkg/logredact"
 	"github.com/TokenFlux/TokenRouter/internal/protocol"
 	protocolanthropic "github.com/TokenFlux/TokenRouter/internal/protocol/anthropic"
-	"github.com/TokenFlux/TokenRouter/internal/protocol/convert"
+	"github.com/TokenFlux/TokenRouter/internal/protocol/ir"
 	"github.com/TokenFlux/TokenRouter/internal/routing"
 	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 	"github.com/TokenFlux/TokenRouter/internal/upstream"
@@ -36,8 +37,8 @@ import (
 // Interface assertions guarantee openAINativeAnthropicAdapter satisfies both
 // NativeAnthropicPorts and ConvertedAnthropicPorts contracts.
 var (
-	_ forward.NativeAnthropicPorts    = (*openAINativeAnthropicAdapter)(nil)
-	_ forward.ConvertedAnthropicPorts = (*openAINativeAnthropicAdapter)(nil)
+	_ gatewaymessages.NativeAnthropicPorts    = (*openAINativeAnthropicAdapter)(nil)
+	_ gatewaymessages.ConvertedAnthropicPorts = (*openAINativeAnthropicAdapter)(nil)
 )
 
 // openAINativeAnthropicAdapter binds compatible Anthropic exchange to shared
@@ -48,7 +49,7 @@ type openAINativeAnthropicAdapter struct {
 	*openAIMessagesExecutionAdapter
 	// kind selects the client error format. The native entry constructor supplies
 	// Messages, Chat, or Responses for the current call.
-	kind forward.NativeAnthropicKind
+	kind gatewaymessages.NativeAnthropicKind
 }
 
 // errorWriter selects the client rejection writer from the native execution
@@ -57,9 +58,9 @@ type openAINativeAnthropicAdapter struct {
 // live context.
 func (p *openAINativeAnthropicAdapter) errorWriter() func(*gin.Context, int, string, string) {
 	switch p.kind {
-	case forward.NativeResponses:
+	case gatewaymessages.NativeResponses:
 		return writeTextResponsesError
-	case forward.NativeChat:
+	case gatewaymessages.NativeChat:
 		return WriteForwardChatError
 	default:
 		return WriteForwardAnthropicError
@@ -67,8 +68,8 @@ func (p *openAINativeAnthropicAdapter) errorWriter() func(*gin.Context, int, str
 }
 
 // Profile describes the selected provider for the native Anthropic runner.
-func (p *openAINativeAnthropicAdapter) Profile() forward.MessagesProfile {
-	return forward.MessagesProfile{Profile: openAIForwardProfile(p.provider), ID: p.provider.Record.ID}
+func (p *openAINativeAnthropicAdapter) Profile() gatewayprovider.MessagesProfile {
+	return gatewayprovider.MessagesProfile{Profile: openAIForwardProfile(p.provider), ID: p.provider.Record.ID}
 }
 
 // Error writes the rejection through the current native client protocol.
@@ -134,7 +135,7 @@ func (p *openAINativeAnthropicAdapter) FilterSearch(body []byte, model string) [
 func (p *openAINativeAnthropicAdapter) CachePolicy(ctx context.Context, body []byte, model string) []byte {
 	origin := gatewayprovider.AnthropicCacheOriginNative
 	enforceLimit := false
-	if p.kind != forward.NativeMessages {
+	if p.kind != gatewaymessages.NativeMessages {
 		origin = gatewayprovider.AnthropicCacheOriginConverted
 		enforceLimit = true
 	}
@@ -199,25 +200,25 @@ func (p *openAINativeAnthropicAdapter) TransportErrorNative(ctx context.Context,
 
 // DirectOptions binds native Messages output to this request and selected
 // provider.
-func (p *openAINativeAnthropicAdapter) DirectOptions() forward.NativeAnthropicOptions {
+func (p *openAINativeAnthropicAdapter) DirectOptions() anthropic.NativeAnthropicOptions {
 	return p.s.Output.AnthropicDirectOptions(p.c, p.provider)
 }
 
 // ResponsesEffort extracts and normalizes recorded effort from a
 // Responses-shaped body.
 func (p *openAINativeAnthropicAdapter) ResponsesEffort(body []byte, models ...string) *string {
-	return protocolforward.ExtractEffort(body, false, capability.NormalizeRecordedOpenAIEffortForModel, models...)
+	return conversation.ExtractEffort(body, false, capability.NormalizeRecordedOpenAIEffortForModel, models...)
 }
 
 // ChatEffort extracts and normalizes recorded effort from a Chat-shaped body.
 func (p *openAINativeAnthropicAdapter) ChatEffort(body []byte, models ...string) *string {
-	return protocolforward.ExtractEffort(body, true, capability.NormalizeRecordedOpenAIEffortForModel, models...)
+	return conversation.ExtractEffort(body, true, capability.NormalizeRecordedOpenAIEffortForModel, models...)
 }
 
 // MapStatus delegates upstream-to-client status mapping for native protocol
 // conversion output.
 func (p *openAINativeAnthropicAdapter) MapStatus(status int) int {
-	return protocolforward.MapStatus(status)
+	return failover.MapStatus(status)
 }
 
 // PrepareNativeMessagesReplay unpacks matching trc1 continuity envelopes or
@@ -250,7 +251,7 @@ func (p *openAINativeAnthropicAdapter) PrepareNativeMessagesReplay(ctx context.C
 // from raw client bytes and builds the target Anthropic Messages convert.Dialect
 // alongside passback mode. Nil contexts fall back to p.c.Request.Context() or
 // context.Background(), and successful lookups publish p.provider.Capabilities.
-func (p *openAINativeAnthropicAdapter) ResolveAnthropicDialect(ctx context.Context, model string, body []byte) (convert.Dialect, bool, error) {
+func (p *openAINativeAnthropicAdapter) ResolveAnthropicDialect(ctx context.Context, model string, body []byte) (ir.Dialect, bool, error) {
 	if ctx == nil {
 		ctx = context.Background()
 		if p.c != nil && p.c.Request != nil {
@@ -259,15 +260,15 @@ func (p *openAINativeAnthropicAdapter) ResolveAnthropicDialect(ctx context.Conte
 	}
 	res, err := p.modelResolutionFromBytes(ctx, model, body, "anthropic_messages")
 	if err != nil {
-		return convert.Dialect{}, false, err
+		return ir.Dialect{}, false, err
 	}
 	return gatewayprovider.ConversionDialect(ctx, p.provider, res, protocol.ProtocolAnthropicMessages), res.Rules.SignatureMode == "passback", nil
 }
 
 // ConversionRuntime returns the default wall-clock and crypto/rand ID runtime
 // used by convert.NewExchange.
-func (*openAINativeAnthropicAdapter) ConversionRuntime() convert.Runtime {
-	return convert.DefaultRuntime()
+func (*openAINativeAnthropicAdapter) ConversionRuntime() ir.Runtime {
+	return ir.DefaultRuntime()
 }
 
 // SourceError writes a client-protocol rejection on p.c, promoting to an
@@ -374,7 +375,7 @@ func (p *openAINativeAnthropicAdapter) ConvertedOutputOptions(
 	source protocol.ProtocolID,
 	original, billing, model string,
 	requestBodyLen int,
-) forward.ConvertedAnthropicOutputOptions {
+) anthropic.ConvertedOutputOptions {
 	return p.s.Output.ConvertedAnthropicOptions(p.c, p.provider, resp, source, original, billing, model, requestBodyLen)
 }
 

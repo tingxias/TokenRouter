@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/TokenFlux/TokenRouter/internal/identity/authconfig"
 )
 
 // upgrade_v2.go translates the complete version 1 configuration into version 2.
@@ -164,7 +166,6 @@ var (
 		{Old: "gateway.openai_ws", New: "gateway.openai.responses_ws"},
 		{Old: "pricing.data_dir", New: "storage.dir"},
 		{Old: "update.proxy_url", New: "outbound_proxy.url"},
-		{Old: "gateway.live", New: "gateway.openai.live"},
 		{Old: "jwt.secret", New: "auth.jwt.secret"},
 		{Old: "log.env", New: "environment"},
 		{Old: "dashboard_aggregation", New: "usage.aggregation"},
@@ -279,6 +280,9 @@ var (
 		"gateway.openai_ws.metadata_bridge_enabled":              "no consumer",
 		"gateway.antigravity_extra_retries":                      "no decoded field",
 		"gateway.models_list_cache_ttl_seconds":                  "no longer controls caching",
+		"gateway.live":                                           "retired; OpenAI Live support was removed",
+		"ops.websocket":                                          "retired; Ops QPS WebSocket endpoint was removed",
+		"dashboard_aggregation.recompute_days":                   "retired; startup recomputation was removed",
 		"batch_image":                                            "retired; batch image support was removed",
 		"creative.default_response_mime_type":                    "no consumer",
 		"security.proxy_probe.insecure_skip_verify":              "true prevents proxy probes",
@@ -716,7 +720,7 @@ func transformV1WeChat(root *yaml.Node, lookup func(string) (string, bool)) erro
 	// The legacy normalizer replaced explicit blank callback destinations. Keep
 	// that behavior in migration while current files use registered defaults for omission.
 	if node := configPath(root, "wechat_connect.frontend_redirect_url"); node != nil && node.Kind == yaml.ScalarNode && strings.TrimSpace(node.Value) == "" {
-		node.Value = defaultWeChatConnectFrontendRedirect
+		node.Value = authconfig.DefaultWeChatConnectFrontendRedirect
 		node.Tag = "!!str"
 	}
 

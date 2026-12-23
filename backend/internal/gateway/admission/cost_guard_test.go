@@ -14,6 +14,8 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/billing"
 	"github.com/TokenFlux/TokenRouter/internal/billing/pricing"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/requeststate"
+	"github.com/TokenFlux/TokenRouter/internal/identity"
+	"github.com/TokenFlux/TokenRouter/internal/protocol/openai"
 	"github.com/TokenFlux/TokenRouter/internal/routing"
 )
 
@@ -153,7 +155,7 @@ func TestEstimateBodyTokensSkipsBase64AndExtractsSmallOutputCap(t *testing.T) {
 	body := []byte(`{"model":"claude-opus-5-5","max_tokens":64000,"messages":[{"role":"user","content":[{"type":"text","text":"hello world"},{"type":"image_url","image_url":{"url":"` + imgPayload + `"}}]}]}`)
 	inTokens, maxOut := EstimateBodyTokens(body)
 	require.Less(t, inTokens, 2000)
-	require.GreaterOrEqual(t, inTokens, estimatedTokensPerMediaBlob)
+	require.GreaterOrEqual(t, inTokens, openai.InlineMediaTokens)
 	require.Equal(t, 64000, maxOut)
 
 	smallBody := []byte(`{"model":"gpt-6.2-sol","max_output_tokens":256,"input":"你好世界你好世界"}`)
@@ -513,11 +515,11 @@ func TestChatCostGuardClientDenials(t *testing.T) {
 			settings := billing.NewCostGuardSettingsRuntime(nil, nil)
 			settings.Publish(billing.ChatCostGuardSettings{Enabled: true, EstimateMultiplier: 2, MaxRequestCost: tc.cap, BalanceUnitName: "Credits"})
 			guard := NewChatCostGuard(billing.NewCostHoldManager(store, elig, 0, nil), settings)
-			key := &apikey.APIKey{UserID: 7, User: &apikey.User{ID: 7}, GroupID: new(int64(5)), Group: &routing.Group{ID: 5, RateMultiplier: 2.5}, BillingMode: tc.mode}
+			key := &apikey.APIKey{UserID: 7, User: &identity.User{ID: 7}, GroupID: new(int64(5)), Group: &routing.Group{ID: 5, RateMultiplier: 2.5}, BillingMode: tc.mode}
 			if tc.teamMember {
 				key.TeamID = new(int64(42))
 				key.UserID = 8
-				key.ActorUser = &apikey.User{ID: 8}
+				key.ActorUser = &identity.User{ID: 8}
 			}
 			input := ChatCostGuardInput{RequestID: "test", Key: key, BillingModel: "fixed-price", ResolvedPricing: &pricing.ResolvedPricing{
 				Mode: pricing.BillingModePerRequest, DefaultPerRequestPrice: tc.price, DefaultPerRequestPricePresent: true,
@@ -542,5 +544,47 @@ func TestChatCostGuardClientDenials(t *testing.T) {
 			require.Equal(t, tc.code, denial.Code)
 			require.Equal(t, tc.message+" No charges were incurred.", denial.Message)
 		})
+	}
+}
+
+// TestEstimateChatRequestCostUsesCardIANATimezone checks that time-of-day
+// pricing evaluates the instant in the pricing card's IANA timezone rather than
+// the location attached to now, and ignores disallowed/invalid zone names.
+func TestEstimateChatRequestCostUsesCardIANATimezone(t *testing.T) {
+	// 2026-01-05 14:00:00 UTC is 09:00:00 in America/New_York (inside 08:00-10:00)
+	// and 22:00:00 in Asia/Shanghai (outside 08:00-10:00).
+	utc := time.Date(2026, 1, 5, 14, 0, 0, 0, time.UTC)
+	shanghai, err := time.LoadLocation("Asia/Shanghai")
+	require.NoError(t, err)
+	body := []byte(`{"max_tokens":10,"messages":[{"role":"user","content":"hi"}]}`)
+
+	baseModel := &pricing.ModelPricing{
+		InputPricePerToken:  0.001,
+		OutputPricePerToken: 0.001,
+	}
+	plainCard := pricing.ResolvePriceCards(nil, baseModel, pricing.PricingSourceCatalog, true)
+	baseCost := EstimateChatRequestCost(plainCard, "token-model", body, 1, "", "", utc)
+	require.Positive(t, baseCost)
+
+	card := pricing.ResolvePriceCards(&pricing.ModelPricingEntry{
+		TimePricing: &pricing.TimePricingConfig{
+			Timezone: "America/New_York",
+			Periods:  []pricing.TimePricingPeriod{{StartTime: "08:00", EndTime: "10:00", Multiplier: 2}},
+		},
+	}, baseModel, pricing.PricingSourceCatalog, true)
+	costUTC := EstimateChatRequestCost(card, "token-model", body, 1, "", "", utc)
+	costShanghai := EstimateChatRequestCost(card, "token-model", body, 1, "", "", utc.In(shanghai))
+	require.InDelta(t, baseCost*2, costUTC, 1e-12)
+	require.InDelta(t, baseCost*2, costShanghai, 1e-12)
+
+	// Disallowed "Local" and invalid zone names must not fall back to host location.
+	for _, badZone := range []string{"Local", "Invalid/Zone", ""} {
+		badCard := pricing.ResolvePriceCards(&pricing.ModelPricingEntry{
+			TimePricing: &pricing.TimePricingConfig{
+				Timezone: badZone,
+				Periods:  []pricing.TimePricingPeriod{{StartTime: "00:00", EndTime: "23:59", Multiplier: 3}},
+			},
+		}, baseModel, pricing.PricingSourceCatalog, true)
+		require.InDelta(t, baseCost, EstimateChatRequestCost(badCard, "token-model", body, 1, "", "", utc), 1e-12, "zone=%q", badZone)
 	}
 }

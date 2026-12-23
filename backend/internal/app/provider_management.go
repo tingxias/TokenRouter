@@ -39,13 +39,12 @@ import (
 	usagepostgres "github.com/TokenFlux/TokenRouter/internal/usage/postgres"
 )
 
-// provider_management.go assembles provider administration, supplier presets,
-// model queries, privacy operations, and runtime presentation. Provider
-// management combines current runtime status, stored configuration, model
-// catalogs, privacy, and coordinated refresh. Saved supplier keys and manual
-// API Key creation share the current operator URL policy. New provider snapshots enter
-// the import probe queue, while model and privacy query services register their
-// own waits before shared transport and storage are closed.
+// provider_management.go assembles provider administration, model queries,
+// privacy operations, and runtime presentation. Provider management combines
+// current runtime status, stored configuration, model catalogs, privacy, and
+// coordinated refresh. New provider snapshots enter the import probe queue,
+// while model and privacy query services register their own waits before shared
+// transport and storage are closed.
 
 // providerGroupReferences adapts routing group data for provider administration
 // rules.
@@ -68,16 +67,17 @@ func providePrivacyClientFactory() openai.PrivacyClientFactory {
 }
 
 // provideProviderAdmin binds provider writes, quota counters, privacy, groups,
-// and creation hooks. The supplier service resolves selected credentials before
-// validation, tasks owns background work, and the store supplies configuration
-// and duplicate reads.
-func provideProviderAdmin(store *providerpostgres.ProviderStore, usage *billingpostgres.ProviderUsageStore, blocker provider.RuntimeUnblocker, privacy *provider.PrivacyService, groups *routingpostgres.GroupStore, proxies *egresspostgres.ProxyStore, tasks *lifecycle.Tasks, upstream httpclient.UpstreamTransport, tls *egressadapter.TLSProfiles, suppliers *provider.SupplierPresetService, cfg *config.Config) *provider.Admin {
+// and creation hooks. Supplier credentials are resolved before validation, API
+// Key endpoints use the current operator URL policy, and recovery and duplicate
+// reads remain attached to the shared administration service.
+func provideProviderAdmin(store *providerpostgres.ProviderStore, usage *billingpostgres.ProviderUsageStore, blocker provider.RuntimeUnblocker, recovery *provider.RecoveryService, privacy *provider.PrivacyService, groups *routingpostgres.GroupStore, proxies *egresspostgres.ProxyStore, tasks *lifecycle.Tasks, upstream httpclient.UpstreamTransport, tls *egressadapter.TLSProfiles, suppliers *provider.SupplierPresetService, cfg *config.Config) *provider.Admin {
 	credentials := provideradapter.CreateCredentialHooks(upstream, tls)
 	credentials.ValidateBaseURLs = providerBaseURLValidator(providerOperatorURLPolicy(cfg).Validate)
 	return provider.NewAdmin(store, provider.AdminOptions{
 		Duplicates:     store,
 		Quotas:         usage,
 		RuntimeBlocker: blocker,
+		Recovery:       recovery,
 		Privacy:        privacy,
 		Groups:         providerGroupReferences{groups},
 		Proxies:        proxies,
@@ -89,9 +89,8 @@ func provideProviderAdmin(store *providerpostgres.ProviderStore, usage *billingp
 	})
 }
 
-// provideProviderSupplierPresets binds the supplier service to provider storage
-// and the operator endpoint policy. Enable recoverable credentials only when
-// the configured secret key can decrypt the same data after a restart.
+// provideProviderSupplierPresets binds supplier keys to persistent storage and the current operator URL policy.
+// It disables recoverable key storage when the configured secret cannot survive a process restart.
 func provideProviderSupplierPresets(store *providerpostgres.ProviderStore, cipher identity.SecretEncryptor, cfg *config.Config) *provider.SupplierPresetService {
 	if !cfg.Security.SecretEncryptionKeyConfigured {
 		cipher = nil
@@ -99,8 +98,7 @@ func provideProviderSupplierPresets(store *providerpostgres.ProviderStore, ciphe
 	return provider.NewSupplierPresetService(providerpostgres.NewSupplierPresetStore(store), providerOperatorURLPolicy(cfg).Validate, cipher)
 }
 
-// providerOperatorURLPolicy copies the active URL restrictions for provider
-// endpoint validation without retaining mutable configuration slices.
+// providerOperatorURLPolicy copies the active URL restrictions for provider endpoint validation.
 func providerOperatorURLPolicy(cfg *config.Config) egress.OperatorURLPolicy {
 	return egress.OperatorURLPolicy{
 		Enabled:           cfg.Security.URLAllowlist.Enabled,
@@ -110,8 +108,7 @@ func providerOperatorURLPolicy(cfg *config.Config) egress.OperatorURLPolicy {
 	}
 }
 
-// providerBaseURLValidator checks custom endpoints on API Key records using the
-// current operator policy, then writes normalized values back to the record.
+// providerBaseURLValidator validates and normalizes custom API Key endpoint URLs before persistence.
 func providerBaseURLValidator(validateURL provider.SupplierPresetURLValidator) func(*provider.Record) error {
 	return func(record *provider.Record) error {
 		if record == nil || record.Type != provider.ProviderTypeAPIKey || record.Credentials == nil {
@@ -225,8 +222,8 @@ func provideAdminModelCatalog(catalog *catalogprovider.Service) *routing.AdminCa
 // shared task coordinator handles agent identity preparation. The live catalog
 // supplies OpenCode protocol suggestions, which use bundled tables until a
 // catalog is published.
-func provideProviderModelSync(catalog *catalogprovider.Service, transport httpclient.UpstreamTransport, claude *provider.ClaudeTokenSource, gemini *provider.GeminiTokenSource, grok *provider.GrokTokenSource, antigravity *provider.AntigravityTokenSource, qoderCatalog *provider.QoderCatalogService, profiles *egressadapter.TLSProfiles, tasks *provideradapter.ProbeTasks, settings *gateway.RuntimeSettings, cfg *config.Config, manager *lifecycle.Manager) *provider.ModelSyncService {
-	policy := providerOperatorURLPolicy(cfg)
+func provideProviderModelSync(catalog *catalogprovider.Service, store *providerpostgres.ProviderStore, transport httpclient.UpstreamTransport, claude *provider.ClaudeTokenSource, gemini *provider.GeminiTokenSource, grok *provider.GrokTokenSource, antigravity *provider.AntigravityTokenSource, qoderCatalog *provider.QoderCatalogService, profiles *egressadapter.TLSProfiles, tasks *provideradapter.ProbeTasks, settings *gateway.RuntimeSettings, cfg *config.Config, manager *lifecycle.Manager) *provider.ModelSyncService {
+	policy := egress.OperatorURLPolicy{Enabled: cfg.Security.URLAllowlist.Enabled, AllowInsecureHTTP: cfg.Security.URLAllowlist.AllowInsecureHTTP, AllowPrivateHosts: cfg.Security.URLAllowlist.AllowPrivateHosts, UpstreamHosts: slices.Clone(cfg.Security.URLAllowlist.UpstreamHosts)}
 	limit := resolveModelsListReadLimit(cfg)
 	queries := &provideradapter.ModelCatalogue{
 		Transport: transport, Profiles: profiles, ClaudeTokens: claude, GeminiTokens: gemini, GrokTokens: grok, AntigravityTokens: antigravity, DefaultGrokBaseURL: gatewayprovider.GrokDefaultBaseURLReader(settings), EnsureTask: tasks.Ensure,

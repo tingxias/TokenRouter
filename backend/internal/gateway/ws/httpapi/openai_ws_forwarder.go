@@ -11,7 +11,7 @@ import (
 	"github.com/tidwall/gjson"
 	"go.uber.org/zap"
 
-	forwardcore "github.com/TokenFlux/TokenRouter/internal/gateway/forward"
+	gatewayexecution "github.com/TokenFlux/TokenRouter/internal/gateway/execution"
 	gatewayhttp "github.com/TokenFlux/TokenRouter/internal/gateway/httpapi"
 	gatewayprovider "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/session"
@@ -22,7 +22,6 @@ import (
 	provideradapter "github.com/TokenFlux/TokenRouter/internal/provider/provider"
 	"github.com/TokenFlux/TokenRouter/internal/scheduler"
 	"github.com/TokenFlux/TokenRouter/internal/upstream/openai"
-	openaiws "github.com/TokenFlux/TokenRouter/internal/upstream/openai/ws"
 )
 
 // openai_ws_forwarder.go resolves WebSocket turn models, transport budgets,
@@ -39,17 +38,8 @@ import (
 // the response ID's first group so follow-up HTTP or WebSocket requests can
 // verify same-user ownership and group isolation.
 
-// Handshake state and diagnostic limits identify retained turn metadata and bound
-// payload summaries; idle and store mode values name session transport policies.
-const (
-	openAIWSTurnStateHeader               = "x-codex-turn-state" // opaque continuation state header
-	openAIWSPayloadKeySizeTopN            = 6                    // largest payload fields reported
-	openAIWSPassthroughIdleTimeoutDefault = time.Hour            // fallback relay idle duration
-
-	openAIWSStoreDisabledConnModeStrict   = "strict"   // require saved connection affinity
-	openAIWSStoreDisabledConnModeAdaptive = "adaptive" // adapt after selected transport failures
-	openAIWSStoreDisabledConnModeOff      = "off"      // disable forced connection replacement
-)
+// openAIWSPassthroughIdleTimeoutDefault configures relay lifecycle fallback.
+const openAIWSPassthroughIdleTimeoutDefault = time.Hour // fallback relay idle duration
 
 // openAIWSIngressPreflightPingIdle delays pooled health probes after a clean turn
 // so immediately following requests reuse the connection without another ping.
@@ -103,17 +93,6 @@ func resolveOpenAIWSTurnModels(provider *gatewayprovider.ExecutionProvider, hook
 		upstreamModel = routingModel
 	}
 	return routingModel, upstreamModel, nil
-}
-
-// SnapshotOpenAIWSPoolMetrics returns current counters from the shared
-// connection pool. An unavailable pool returns a zero snapshot; this accessor
-// asks Connections for the pool and may trigger its lazy creation.
-func (s *OpenAIWebSocketExecutor) SnapshotOpenAIWSPoolMetrics() openaiws.WSPoolMetricsSnapshot {
-	pool := s.Connections.Pool()
-	if pool == nil {
-		return openaiws.WSPoolMetricsSnapshot{}
-	}
-	return pool.SnapshotMetrics()
 }
 
 // OpenAIHTTPResponseStickyTTL returns response-ID affinity lifetime for the
@@ -286,7 +265,7 @@ func (s *OpenAIWebSocketExecutor) bindOpenAIWSResponseSessionOwner(ctx context.C
 			)
 		}
 	}
-	responseHash, _ := scheduler.DeriveSessionHashes(responseID)
+	responseHash := scheduler.DeriveSessionHash(responseID)
 	if responseHash == "" {
 		return
 	}
@@ -299,7 +278,7 @@ func (s *OpenAIWebSocketExecutor) bindOpenAIWSResponseSessionOwner(ctx context.C
 // incomplete events with nonempty bytes. Other events return nil. The body is
 // copied; standalone errors derive their HTTP status while failed and
 // incomplete observations use 502.
-func buildOpenAIWSUpstreamWarning(eventType string, message []byte) *forwardcore.UpstreamWarning {
+func buildOpenAIWSUpstreamWarning(eventType string, message []byte) *gatewayexecution.UpstreamWarning {
 	if !openAIWSEventMayCarryUpstreamWarning(eventType) || len(message) == 0 {
 		return nil
 	}
@@ -307,7 +286,7 @@ func buildOpenAIWSUpstreamWarning(eventType string, message []byte) *forwardcore
 	if strings.TrimSpace(eventType) == "error" {
 		statusCode = openai.WSErrorHTTPStatus(message)
 	}
-	return &forwardcore.UpstreamWarning{
+	return &gatewayexecution.UpstreamWarning{
 		StatusCode:   statusCode,
 		ResponseBody: append([]byte(nil), message...),
 		Message:      extractOpenAIWSUpstreamWarningMessage(message),

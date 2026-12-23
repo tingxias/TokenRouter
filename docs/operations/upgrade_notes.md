@@ -5,7 +5,7 @@
 ## 章节导航
 
 - [通用升级与回退规则](#通用升级与回退规则)：所有跨版本升级的共同步骤与停机边界。
-- [未发布与近期升级](#未发布与近期升级)：当前待发布变更及迁移 292 到 351 的详细步骤。
+- [未发布与近期升级](#未发布与近期升级)：当前待发布变更及迁移 292 到 356 的详细步骤。
 - [关键破坏性历史升级](#关键破坏性历史升级)：迁移 282 到 291 中涉及停机或结构大改的专题。
 - [更早历史迁移速查表](#更早历史迁移速查表)：迁移 234 到 281 的快速索引与已取代状态。
 
@@ -17,6 +17,54 @@
 4. 需要撤销数据库变更的回退必须停止新版本并恢复升级前备份（含对应的 Redis、配置与前端资源）；仅回退二进制或删除迁移记录不会撤销表结构变更。
 
 ## 未发布与近期升级
+
+### 迁移 356：提供商并发版本与认证缓存失效触发器
+
+1. `356_provider_version_and_auth_cache_triggers.sql` 为 `providers` 增加默认从 `1` 开始的单调版本号，用于并发更新检查。
+2. 迁移补齐 API Key、用户、分组及复合 Key 分组关联的 PostgreSQL 认证缓存失效触发器。触发器只将 API Key 摘要写入 outbox，不写入明文 Key，并跳过余额、使用计数和展示名称等不影响认证快照的字段。
+3. 新列和触发器为前向兼容的增量变更。升级后核对提供商更新冲突处理、普通及复合 Key 的分组策略变更生效情况和 outbox 消费状态。
+
+### 迁移 355：创作任务暂存资源清理
+
+`355_creative_run_transient_cleanup.sql` 为 `creative_runs` 增加输入图片数量和暂存资源清理完成时间，并建立终态任务的部分索引。清理任务据此逐条删除对应 Redis 输入键并越过已清理记录，避免使用全量 `KEYS` 扫描；升级前创建的记录以默认输入数量 `0` 兼容，残留 Redis 键依靠 TTL 过期。
+
+### 迁移 354：修复历史迁移遗漏的数据
+
+1. `354_repair_goose_down_migrations.sql` 前向、幂等地修复历史迁移 019、024、037 的遗留状态。原迁移文件不改写，避免变更既有校验和。
+2. 迁移按需重建 `ops_alert_silences` 表和查询索引；在 `users.wechat` 仍存在时补入用户属性并删除旧列；为缺少 `tier_id` 的 Gemini Code Assist OAuth 提供商回填 `LEGACY`，保留已有非空值。
+3. 升级后抽查用户微信属性、Gemini Code Assist 级别和运维告警静默记录。需要撤销数据修复时，应恢复升级前数据库备份。
+
+<a id="migration_353_remove_openai_live"></a>
+### 迁移 353：OpenAI Live 协议与子系统下线
+
+1. 按通用流程排空流量、停机并备份 PostgreSQL、Redis 与配置文件。OpenAI Live 网关入口移除并返回 404，分组 `allow_live` 返回 400，`GET /api/v1/admin/groups/live-capability` 移除后落入 `/groups/:id` 返回非法 ID 的 400，Grok 实时语音 `GET /v1/realtime` 保留。
+2. `353_remove_openai_live_support.sql` 从 `groups` 与 `providers` 剥离 `openai_live` 并写入调度 outbox，清理 MCP 令牌和授权中的 `groups.live_capability.list`，最后删除 `groups.allow_live` 列。历史用量和错误日志的 `request_type=5` 保留为只读展示值。
+3. 配置版本维持 4：v1 升级丢弃 `gateway.live`，v2/v3 升至 v4 丢弃 `gateway.openai.live`，v4 保留 `gateway.openai.live` 时启动阶段在内存忽略并告警，不改写磁盘；`GATEWAY_LIVE_MAX_SESSION_DURATION_SECONDS` 按已退役变量告警。
+4. 认证快照版本升至 `57`，旧 `live:call:*` 与 `concurrency:live:*` Redis 键自然过期。`tokenrouter-data` v2 导入会自动忽略 OpenAI OAuth 中的旧 `openai_live`。回退须同时恢复升级前数据库与配置备份。
+
+<a id="gateway_execution_cutover"></a>
+### 全协议网关执行层
+
+- 本次重构没有新增 SQL、配置迁移或 Redis 键格式。按通用流程排空旧实例的请求、轮次和完成队列，整体切换。存量视频任务在新进程按原用户、Key、分组和提供商绑定查询。进程内 WS、Live 连接需由客户端重连。
+- 恢复流量前核对协议目录、模型映射、首个业务输出、错误率与换号次数。检查旧任务查询与下载、结算去重、未释放并发和长连接数。异常时保留请求 ID 和诊断快照，暂停新流量并排空。
+- 仅回退该重构时可整体恢复原版本，保留数据库和 Redis 中的既有归属及幂等键。若同一次升级还包含其他迁移，应同时执行相应回退规则。架构取舍和签名恢复差异见[执行边界](../decisions/gateway_execution.md#decision_log)。
+
+<a id="config_version_4"></a>
+### 配置 v4 与分组回退退役（352）
+
+1. 停机并验证 PostgreSQL 与配置备份。迁移 352 删除分组的 `fallback_group_id_on_invalid_request`、对应外键及索引。管理接口和表单同时取消该字段。原先依赖 Antigravity Messages 提示词过长回退的调用方将直接收到请求错误。
+2. [配置升级](../interfaces/configuration.md#config_versioning)自动删除 `gateway.failover.max_provider_switches_gemini`、`gateway.openai.live`、`scheduling.session_affinity.read_legacy_hash` 与 `scheduling.session_affinity.dual_write_legacy_hash`。只读挂载须先离线迁移。
+3. 旧粘性键自然过期，不清空 Redis。Gemini 移除历史摘要匹配，未提供稳定会话身份的多轮请求可能重新选号。认证快照版本升级至 56。
+4. 核对客户端限制和分组不可用回退、换号次数、限流、首输出时间、签名连续性、会话命中率、槽位与结算次数。旧程序仍访问已删除列，回退必须同时恢复数据库和配置备份。
+
+### 分组推理强度
+
+已有的[推理档位映射、上限及超限控制](../domains/routing_and_billing.md#group_reasoning_effort)会覆盖组内所有提供商。升级前检查混合分组的全局规则和模型匹配范围，尤其是设置为拒绝的分组。按分组映射后的模型名核对组合映射、实际用量及费用。Persistent 仍仅适用于 OpenAI 平台，无需数据库迁移。
+
+### Codex 自动发现
+
+- 新旧分组均默认开启[原生模型清单](../interfaces/model_catalog_and_marketplace.md#codex_model_catalog)，无需迁移。支持 HTTPS 自动发现的 Codex 刷新后可能用网关目录替代内置型号，部分型号专属功能可能变化。
+- 升级后抽查普通与复合 Key 的模型选择器、默认推理档位和工具。可在分组「模型」页逐组关闭；手动设置过 `model_catalog_url` 的客户端须删除该行。清单存在客户端缓存，实际权限始终由网关核验。
 
 <a id="config_version_3"></a>
 ### 配置文件版本 3 与大图交付

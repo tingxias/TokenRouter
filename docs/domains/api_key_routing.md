@@ -36,7 +36,7 @@
 | SystemOne `/v1/systemone` | JSON 读顶层 `model`，multipart 读首个 `request` 分段 JSON 的 `model`（见 [Jev 与 SystemOne](../interfaces/jev_upstream.md#systemone_execution)） |
 | Gemini 原生 `/v1beta` | 从路径 `/v1beta/models/<前缀>/<模型>:<动作>` 提取并剥离前缀 |
 | 无模型查询（`/v1/usage`、已有视频任务） | 校验 Key、用户/团队、IP 与资源归属，不重新选组扣费 |
-| 长连接与无模型工具（不支持） | `/v1/live`、Codex Realtime、Responses WS、sideband 及 `/v1/tools/*`（含裸 `/tools/*`）在选组前直接拒绝，返回 `400 COMPOSITE_KEY_ENDPOINT_UNSUPPORTED` |
+| 长连接与无模型工具（不支持） | Responses WS 及 `/v1/tools/*`（含裸 `/tools/*`）在选组前直接拒绝，返回 `400 COMPOSITE_KEY_ENDPOINT_UNSUPPORTED` |
 
 - 请求侧前缀错误：缺失、未知或非法前缀按入口协议格式返回 `400`（`COMPOSITE_KEY_MODEL_PREFIX_REQUIRED`、`COMPOSITE_KEY_PREFIX_NOT_FOUND`、`COMPOSITE_KEY_PREFIX_INVALID`、`COMPOSITE_KEY_ENDPOINT_UNSUPPORTED`）。
 - 配置侧映射错误：非法映射列表返回 `400`（`COMPOSITE_KEY_GROUPS_REQUIRED`、`COMPOSITE_KEY_TOO_MANY_GROUPS`、`COMPOSITE_KEY_GROUP_DUPLICATE`、`COMPOSITE_KEY_PREFIX_DUPLICATE`）。
@@ -49,7 +49,7 @@
 - **单跳匹配优先级**：每次请求仅匹配一次，输出不再递归匹配后续规则：
   1. 精确规则优先；
   2. 多个末尾 `*` 同时命中时，字面前缀更长的规则优先；
-  3. 未命中时保持原模型名（覆盖 JSON、multipart、Gemini URL、Responses 工具模型、异步媒体、WS 每轮模型及 Live `session.model`）。
+  3. 未命中时保持原模型名（覆盖 JSON、multipart、Gemini URL、Responses 工具模型、异步媒体及 WS 每轮模型）。
 
 <a id="model_list_projection"></a>
 ## 模型列表投影
@@ -58,6 +58,7 @@
 
 - **精确别名追加**：若 `alias -> target` 的 `target` 当前可请求，列表同时保留 `target` 并追加 `alias`（`target` 不可请求时隐藏 `alias`；末尾 `*` 通配来源不展开枚举）。
 - **复合前缀聚合**：复合 Key 按 `composite_groups` 顺序聚合各绑定分组的可请求模型及有效精确别名，并统一加上对应 `<prefix>/`。
-- **Gemini 原生元数据继承**：`/v1beta/models` 先筛支持 Gemini 协议的模型（与分组自定义列表取交集），再追加继承目标能力元数据的精确别名；单模型查询同步定位请求名及精确别名目标后校验资格。
+- **单跳元数据继承**：标准、Codex 与 Gemini 列表都从当前组筛选后的原始目标索引读取能力。具体名称也要执行精确或最长通配匹配。配置 `a → b`、`b → c` 时，a 继承 b 的原始属性，b 继承 c 的原始属性，与遍历顺序无关。重定向目标不可见时隐藏来源。
+- **Gemini 资源**：列表和单查都仅展示可用作 URL 路径段的公开名称。单查沿用鉴权选定的分组和一跳目标，以原始名称校验可见性并返回资源，通配规则不生成目录中不存在的来源。JSON 模型名中的 `?` 是普通字符。
 
 相关文档：[路由与结算](routing_and_billing.md)、[网关策略控制](gateway_policy_controls.md)、[网关请求生命周期](../architecture/gateway_request_lifecycle.md)。

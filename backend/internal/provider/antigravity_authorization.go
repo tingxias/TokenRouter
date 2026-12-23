@@ -10,6 +10,7 @@ import (
 
 	"github.com/TokenFlux/TokenRouter/internal/pkg/apperror"
 	"github.com/TokenFlux/TokenRouter/internal/protocol/google"
+	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 )
 
 // antigravity_authorization.go exchanges and refreshes Antigravity credentials
@@ -473,7 +474,7 @@ func IsNonRetryableAntigravityOAuthError(err error) bool {
 // nonblank refresh token while preserving existing stored project_id on
 // transient discovery errors.
 func (s *AntigravityAuthorization) refreshProviderToken(ctx context.Context, provider *Record) (*AntigravityTokenInfo, error) {
-	if provider.Platform != PlatformAntigravity || provider.Type != ProviderTypeOAuth {
+	if provider.Platform != capability.PlatformAntigravity || provider.Type != capability.ProviderTypeOAuth {
 		return nil, fmt.Errorf("provider is not an Antigravity OAuth provider")
 	}
 
@@ -818,22 +819,6 @@ func (s *AntigravityAuthorization) ExchangeCode(ctx context.Context, input *Anti
 	}
 	defer done()
 	return s.exchangeCode(operation, input)
-}
-
-// RefreshToken registers credential renewal and releases its activity on return.
-func (s *AntigravityAuthorization) RefreshToken(ctx context.Context, refreshToken, proxyURL string) (*AntigravityTokenInfo, error) {
-	operation, done, err := s.activity.begin(ctx, fmt.Errorf("antigravity authorization is stopped"))
-	if err != nil {
-		return nil, err
-	}
-	defer done()
-	return s.refreshToken(operation, refreshToken, proxyURL)
-}
-
-// ValidateRefreshToken registers renewal plus account validation without an
-// explicit project hint, delegating to ValidateRefreshTokenWithProject.
-func (s *AntigravityAuthorization) ValidateRefreshToken(ctx context.Context, refreshToken string, proxyID *int64) (*AntigravityTokenInfo, error) {
-	return s.ValidateRefreshTokenWithProject(ctx, refreshToken, "", proxyID)
 }
 
 // ValidateRefreshTokenWithProject registers renewal plus account validation

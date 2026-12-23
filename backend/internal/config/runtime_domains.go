@@ -2,9 +2,6 @@ package config
 
 import (
 	"fmt"
-	"math"
-	"net/netip"
-	"os"
 	"path/filepath"
 	"strings"
 )
@@ -163,8 +160,7 @@ type OpsConfig struct {
 	//
 	// The database setting ops_monitoring_enabled controls runtime availability
 	// when this deployment-level switch is enabled.
-	Enabled   bool               `yaml:"enabled"`
-	WebSocket OpsWebSocketConfig `yaml:"websocket"` // ops websocket settings
+	Enabled bool `yaml:"enabled"`
 }
 
 // OpsCleanupConfig supplies the schedule, batch pacing, and retention of Ops
@@ -196,15 +192,6 @@ type OpsAggregationConfig struct {
 	Enabled bool `yaml:"enabled"` // Ops aggregation job availability switch
 }
 
-// OpsWebSocketConfig bounds administrator WebSocket admission and defines handshake proxy trust.
-type OpsWebSocketConfig struct {
-	MaxConns       int      `yaml:"max_conns"`        // Global websocket connection admission limit.
-	MaxConnsPerIP  int      `yaml:"max_conns_per_ip"` // Per-address admission limit; zero disables it.
-	OriginPolicy   string   `yaml:"origin_policy"`    // strict or permissive missing-Origin policy.
-	TrustProxy     bool     `yaml:"trust_proxy"`      // Trust forwarded addresses from configured peers.
-	TrustedProxies []string `yaml:"trusted_proxies"`  // Trusted peer addresses and CIDR ranges.
-}
-
 // UsageConfig groups request-record queues, dashboard caches, aggregation, retention, cleanup, and export tasks.
 type UsageConfig struct {
 	Aggregation    UsageAggregationConfig   `yaml:"aggregation"`     // usage aggregation settings
@@ -230,8 +217,6 @@ type UsageAggregationConfig struct {
 	// aggregate refresh interval seconds
 	IntervalSeconds int `yaml:"interval_seconds"`
 	LookbackSeconds int `yaml:"lookback_seconds"` // recent data lookback seconds
-	// RecomputeDays is the number of recent days recomputed at startup.
-	RecomputeDays int `yaml:"recompute_days"`
 }
 
 // UsageCleanupConfig supplies background cleanup range, batching, polling, and
@@ -360,45 +345,46 @@ type RequestLogConfig struct {
 	RetentionDays int `yaml:"retention_days"` // request summary retention days
 }
 
-// DSN formats nonnil PostgreSQL settings as an interpolated libpq keyword
-// string. Empty password omits that parameter, and remaining fields are
-// inserted without quoting, so callers supply values valid in this DSN
-// representation.
-func (d *DatabaseConfig) DSN() string {
-	// Empty keyword password text would run into the next interpolated DSN field.
-	// Omit the parameter so libpq can parse the remaining unquoted connection
-	// values as intended.
-	if d.Password == "" {
-		return fmt.Sprintf(
-			"host=%s port=%d user=%s dbname=%s sslmode=%s",
-			d.Host, d.Port, d.User, d.DBName, d.SSLMode,
-		)
+// EscapeLibpqValue formats value for a libpq keyword/value connection string.
+// Plain non-empty tokens without whitespace, single quotes, or backslashes are
+// returned unchanged; all other values are single-quoted with backslashes and
+// single quotes escaped per libpq rules.
+func EscapeLibpqValue(value string) string {
+	if value != "" && !strings.ContainsAny(value, " \t\n\r\f\v'\\") {
+		return value
 	}
-	return fmt.Sprintf(
-		"host=%s port=%d user=%s password=%s dbname=%s sslmode=%s",
-		d.Host, d.Port, d.User, d.Password, d.DBName, d.SSLMode,
-	)
+	escaped := strings.NewReplacer(`\`, `\\`, `'`, `\'`).Replace(value)
+	return "'" + escaped + "'"
 }
 
-// DSNWithTimezone formats the interpolated libpq settings with the supplied
+// DSNWithTimezone formats the libpq keyword settings with the supplied
 // timezone, using Asia/Shanghai for empty tz. Empty password is omitted, and
-// caller-supplied field text must be valid for unquoted keyword DSN input.
+// each field value is escaped via EscapeLibpqValue.
 func (d *DatabaseConfig) DSNWithTimezone(tz string) string {
 	if tz == "" {
 		tz = "Asia/Shanghai"
 	}
-	// Empty keyword password text would run into the next interpolated DSN field.
-	// Omit the parameter so libpq can parse the remaining unquoted connection
-	// values as intended.
+	// Omit empty password so libpq relies on its default authentication settings.
 	if d.Password == "" {
 		return fmt.Sprintf(
 			"host=%s port=%d user=%s dbname=%s sslmode=%s TimeZone=%s",
-			d.Host, d.Port, d.User, d.DBName, d.SSLMode, tz,
+			EscapeLibpqValue(d.Host),
+			d.Port,
+			EscapeLibpqValue(d.User),
+			EscapeLibpqValue(d.DBName),
+			EscapeLibpqValue(d.SSLMode),
+			EscapeLibpqValue(tz),
 		)
 	}
 	return fmt.Sprintf(
 		"host=%s port=%d user=%s password=%s dbname=%s sslmode=%s TimeZone=%s",
-		d.Host, d.Port, d.User, d.Password, d.DBName, d.SSLMode, tz,
+		EscapeLibpqValue(d.Host),
+		d.Port,
+		EscapeLibpqValue(d.User),
+		EscapeLibpqValue(d.Password),
+		EscapeLibpqValue(d.DBName),
+		EscapeLibpqValue(d.SSLMode),
+		EscapeLibpqValue(tz),
 	)
 }
 
@@ -415,14 +401,7 @@ func (r *RedisConfig) Address() string {
 func (e *UsageExportConfig) normalize(dataDir string) {
 	e.Dir = strings.TrimSpace(e.Dir)
 	if e.Dir == "" {
-		base := strings.TrimSpace(os.Getenv("DATA_DIR"))
-		if base == "" {
-			base = strings.TrimSpace(dataDir)
-		}
-		if base == "" {
-			base = "./data"
-		}
-		e.Dir = filepath.Join(base, "exports", "usage")
+		e.Dir = filepath.Join(ResolveDataDir(dataDir), "exports", "usage")
 	}
 }
 
@@ -474,29 +453,6 @@ func (e UsageExportConfig) validate() error {
 	}
 	if e.TaskTimeoutSeconds < 0 {
 		return fmt.Errorf("usage.export_tasks.task_timeout_seconds must be non-negative")
-	}
-	return nil
-}
-
-// validateOpsWebSocket checks Ops WebSocket origin policy, connection caps, and
-// trusted proxy address or CIDR entries.
-func (c *Config) validateOpsWebSocket() error {
-	if c.Ops.WebSocket.OriginPolicy != "strict" && c.Ops.WebSocket.OriginPolicy != "permissive" {
-		return fmt.Errorf("ops.websocket.origin_policy must be strict or permissive")
-	}
-	if c.Ops.WebSocket.MaxConns <= 0 || c.Ops.WebSocket.MaxConns > math.MaxInt32 {
-		return fmt.Errorf("ops.websocket.max_conns must be between 1 and 2147483647")
-	}
-	if c.Ops.WebSocket.MaxConnsPerIP < 0 || c.Ops.WebSocket.MaxConnsPerIP > math.MaxInt32 {
-		return fmt.Errorf("ops.websocket.max_conns_per_ip must be between 0 and 2147483647")
-	}
-	for _, raw := range c.Ops.WebSocket.TrustedProxies {
-		if _, err := netip.ParseAddr(raw); err == nil {
-			continue
-		}
-		if _, err := netip.ParsePrefix(raw); err != nil {
-			return fmt.Errorf("ops.websocket.trusted_proxies must contain IP addresses or CIDRs")
-		}
 	}
 	return nil
 }
@@ -684,9 +640,6 @@ func (c *Config) validateRuntimeDomains() error {
 		if c.Usage.Aggregation.DailyRetentionDays <= 0 {
 			return fmt.Errorf("usage.aggregation.daily_retention_days must be positive")
 		}
-		if c.Usage.Aggregation.RecomputeDays < 0 {
-			return fmt.Errorf("usage.aggregation.recompute_days must be non-negative")
-		}
 	} else {
 		if c.Usage.Aggregation.IntervalSeconds < 0 {
 			return fmt.Errorf("usage.aggregation.interval_seconds must be non-negative")
@@ -713,9 +666,6 @@ func (c *Config) validateRuntimeDomains() error {
 		}
 		if c.Usage.Aggregation.DailyRetentionDays < 0 {
 			return fmt.Errorf("usage.aggregation.daily_retention_days must be non-negative")
-		}
-		if c.Usage.Aggregation.RecomputeDays < 0 {
-			return fmt.Errorf("usage.aggregation.recompute_days must be non-negative")
 		}
 	}
 	if c.Usage.CleanupTasks.Enabled {

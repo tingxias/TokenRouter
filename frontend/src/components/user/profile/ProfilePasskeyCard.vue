@@ -1,8 +1,6 @@
 <template>
   <div class="card">
-    <div
-      class="flex items-end justify-between border-b border-gray-100 px-6 py-4 dark:border-dark-700"
-    >
+    <div class="card-header flex items-center justify-between">
       <div>
         <h2 class="text-lg font-medium text-gray-900 dark:text-white">
           {{ t('profile.passkey.title') }}
@@ -127,8 +125,8 @@ import Collapse from '@/components/common/Collapse.vue'
 
 import { ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { passkeyAPI, type PasskeyCredentialSummary } from '@/api'
-import { Icon } from '@/components/icons'
+import { passkeyAPI, type PasskeyCredentialSummary } from '@/api/passkey'
+import Icon from '@/components/icons/Icon.vue'
 import { useAppStore } from '@/stores/app'
 
 // ProfilePasskeyCard.vue manages the current account's stored passkeys and their display

@@ -11,7 +11,7 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/apikey"
 	"github.com/TokenFlux/TokenRouter/internal/egress"
 	gatewayprovider "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
-	forward "github.com/TokenFlux/TokenRouter/internal/gateway/provider/openaiforward"
+	gatewayresponses "github.com/TokenFlux/TokenRouter/internal/gateway/provider/responses"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/requeststate"
 	"github.com/TokenFlux/TokenRouter/internal/protocol"
 	provideradapter "github.com/TokenFlux/TokenRouter/internal/provider/provider"
@@ -32,9 +32,9 @@ import (
 // providers use a validated protocol base. Passthrough affects setup-token
 // eligibility, and every resolved target receives the validated inbound
 // Responses path suffix.
-func (s *OpenAIRequests) Target(c *gin.Context, a *gatewayprovider.ExecutionProvider, passthrough bool) forward.RequestTargetOptions {
+func (s *OpenAIRequests) Target(c *gin.Context, a *gatewayprovider.ExecutionProvider, passthrough bool) gatewayresponses.RequestTargetOptions {
 	oauth := a.Record.Type == capability.ProviderTypeOAuth || a.Record.Type == capability.ProviderTypeSetupToken && (!passthrough || a.View().IsOpenAIOAuthLike())
-	return forward.RequestTargetOptions{
+	return gatewayresponses.RequestTargetOptions{
 		OAuthTarget: oauth, APIKey: a.Record.Type == capability.ProviderTypeAPIKey, DefaultURL: OpenaiPlatformAPIURL, CodexURL: ChatgptCodexURL,
 		BaseURL: func() string {
 			target := gatewayprovider.ExecutionProtocolTarget(a)
@@ -43,22 +43,13 @@ func (s *OpenAIRequests) Target(c *gin.Context, a *gatewayprovider.ExecutionProv
 			// Preserve its Responses slot selection while BaseURL owns
 			// platform-specific address resolution.
 			if target.UsesStatelessResponses() {
-				target.Protocol = capability.ProtocolOpenAIResponses
+				target.Protocol = protocol.ProtocolOpenAIResponses
 			}
 			return target.BaseURL()
-		}, Validate: s.ValidateBaseURL, FromBase: func(base string) string { return forward.ResponsesEndpoint(a.Record.Platform, base) }, AppendSuffix: func(base string) string {
+		}, Validate: s.ValidateBaseURL, FromBase: func(base string) string { return gatewayresponses.ResponsesEndpoint(a.Record.Platform, base) }, AppendSuffix: func(base string) string {
 			return openai.AppendResponsesPathSuffix(base, OpenAIResponsesRequestPathSuffix(c))
 		},
 	}
-}
-
-// ResponseOptions binds synchronous header-building callbacks to this HTTP
-// attempt. Callers keep c, provider, and request services available until the
-// builder finishes. Identity and fingerprint callbacks read the staged attempt
-// state; provider overrides, OpenCode sessions, beta capabilities, and routing
-// diagnostics use their final inputs.
-func (s *OpenAIRequests) ResponseOptions(ctx context.Context, c *gin.Context, provider *gatewayprovider.ExecutionProvider, token, targetURL string, isCodexCLI bool, routerMatch ...egress.TLSFingerprintRouterMatchResult) openai.ResponsesRequestOptions {
-	return s.responseOptions(ctx, c, provider, token, targetURL, "", isCodexCLI, "http", routerMatch...)
 }
 
 // responseOptions binds synchronous header-building callbacks for transport on
@@ -122,8 +113,8 @@ func (s *OpenAIRequests) Build(ctx context.Context, c *gin.Context, provider *ga
 		body = applyDeepSeekOutboundUserID(ctx, c, provider, body, protocol.ProtocolOpenAIResponses)
 	}
 	wireModel, _ := readOpenAIRoutingBodyFields(body)
-	return forward.BuildResponsesRequest(ctx, body, promptCacheKey, s.Target(c, provider, false), func(path string) { SetActualOpenAIUpstreamEndpoint(c, path) }, func(b []byte) []byte {
-		return forward.NormalizeStatelessResponsesBody(provider != nil && gatewayprovider.ExecutionProtocolTarget(provider).UsesStatelessResponses(), b)
+	return gatewayresponses.BuildResponsesRequest(ctx, body, promptCacheKey, s.Target(c, provider, false), func(path string) { SetActualOpenAIUpstreamEndpoint(c, path) }, func(b []byte) []byte {
+		return gatewayresponses.NormalizeStatelessResponsesBody(provider != nil && gatewayprovider.ExecutionProtocolTarget(provider).UsesStatelessResponses(), b)
 	}, func(target string) openai.ResponsesRequestOptions {
 		return s.responseOptions(ctx, c, provider, token, target, wireModel, isCodexCLI, "http", routerMatch...)
 	})
@@ -153,8 +144,8 @@ func (s *OpenAIRequests) BuildPassthrough(
 		body = applyDeepSeekOutboundUserID(ctx, c, provider, body, protocol.ProtocolOpenAIResponses)
 	}
 	wireModel, _ := readOpenAIRoutingBodyFields(body)
-	return forward.BuildPassthroughRequest(ctx, body, s.Target(c, provider, true), func(b []byte) []byte {
-		return forward.NormalizeStatelessResponsesBody(provider != nil && gatewayprovider.ExecutionProtocolTarget(provider).UsesStatelessResponses(), b)
+	return gatewayresponses.BuildPassthroughRequest(ctx, body, s.Target(c, provider, true), func(b []byte) []byte {
+		return gatewayresponses.NormalizeStatelessResponsesBody(provider != nil && gatewayprovider.ExecutionProtocolTarget(provider).UsesStatelessResponses(), b)
 	}, func(target string) openai.PassthroughRequestOptions {
 		options := s.responseOptions(ctx, c, provider, token, target, wireModel, false, "http_passthrough", routerMatch...)
 		// Passthrough can be built without inbound headers; a nil

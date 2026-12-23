@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/TokenFlux/TokenRouter/internal/egress"
 	infraerrors "github.com/TokenFlux/TokenRouter/internal/pkg/apperror"
+	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 )
 
 // admin_edit.go validates and applies single-provider and bulk configuration
@@ -23,12 +23,23 @@ import (
 // latest locked record. Internal credential and Extra patches retain their raw
 // key sets for that merge.
 //
-// Configuration and group replacement are separate writes. A later error can leave earlier
-// changes committed. Bulk editing validates protocol changes for each target
-// before submitting shared scalar and JSON updates, then reports membership
-// failures per requested ID. Service-managed snapshots and quota counters
-// remain controlled by their dedicated writers during configuration
-// replacement.
+// When the store implements ConfigurationGroupWriter, UpdateProvider writes
+// configuration and replacement group memberships inside one transaction;
+// plain AdminStore adapters execute those two writes separately, so a later
+// error can leave earlier changes committed. Bulk editing validates protocol
+// changes for each target before submitting shared scalar and JSON updates,
+// then reports membership failures per requested ID. Service-managed snapshots
+// and quota counters remain controlled by their dedicated writers during
+// configuration replacement.
+
+// ConfigurationGroupWriter merges declared configuration fields and replaces a
+// provider's group memberships within a single transaction.
+type ConfigurationGroupWriter interface {
+	// UpdateConfigurationWithGroups applies change against the locked provider
+	// record and replaces its group memberships together with their scheduler
+	// outbox events in one transaction.
+	UpdateConfigurationWithGroups(context.Context, *Record, ConfigurationChange, []int64) error
+}
 
 // UpdateProvider validates an edit and saves its selected configuration fields.
 // Callers supply a nonnil input. In ordinary edits, empty credential maps skip
@@ -39,8 +50,10 @@ import (
 // Configuration-aware stores merge selected fields and omitted secrets against
 // their latest locked record. ExpectedCredentials and nonnil raw maintenance
 // patches require that writer capability. A plain Update adapter receives the
-// prospective configuration record. Group binding follows separately; a later error can leave prior writes applied, with
-// transaction completion controlled by the supplied store or its outer owner.
+// prospective configuration record. When GroupIDs is nonnil, stores
+// implementing ConfigurationGroupWriter persist configuration and group
+// replacement in one transaction; other stores run WriteConfiguration followed
+// by BindGroups, where a later error can leave prior writes applied.
 func (s *Admin) UpdateProvider(ctx context.Context, id int64, input *UpdateProviderInput) (*Record, error) {
 	provider, err := s.providerRepo.GetByID(ctx, id)
 	if err != nil {
@@ -77,6 +90,7 @@ func (s *Admin) UpdateProvider(ctx context.Context, id int64, input *UpdateProvi
 	// nil carries no raw patch.
 	if input.PatchExtra {
 		extraPatch = CloneValues(input.Extra)
+		DiscardManagedConfigurationExtra(extraPatch)
 		if err := NormalizeClaudeCodeClientRestrictionExtra(extraPatch); err != nil {
 			return nil, err
 		}
@@ -103,12 +117,16 @@ func (s *Admin) UpdateProvider(ctx context.Context, id int64, input *UpdateProvi
 		if err != nil {
 			return nil, err
 		}
-		if err := ValidateUpstreamRequestIDHeaderExtra(normalizedExtra); err != nil {
-			return nil, err
+		preparedExtra, prepErr := prepareProviderWrite(providerWriteInput{
+			mode:         providerWriteUpdate,
+			platform:     provider.Platform,
+			extra:        normalizedExtra,
+			loadLocation: s.options.Creation.LoadLocation,
+		})
+		if prepErr != nil {
+			return nil, prepErr
 		}
-		if err := NormalizeClaudeCodeClientRestrictionExtra(normalizedExtra); err != nil {
-			return nil, err
-		}
+		normalizedExtra = preparedExtra.extra
 	}
 	previousOllamaUsageIdentity := OllamaCloudUsageIdentity(provider)
 	wasOveragesEnabled := provider.IsOveragesEnabled()
@@ -140,20 +158,15 @@ func (s *Admin) UpdateProvider(ctx context.Context, id int64, input *UpdateProvi
 		// submitting the object. Fill those omitted fields from the current
 		// record.
 		provider.Credentials = MergePreservingSensitiveCreds(provider.Credentials, incomingCredentials)
-		// Normalize header spellings after omitted secrets are merged so the saved
-		// override object has one lowercase key for each validated upstream header.
-		if err := egress.NormalizeHeaderOverrideCredentials(provider.Credentials); err != nil {
-			return nil, err
+		preparedCreds, prepErr := prepareProviderWrite(providerWriteInput{
+			mode:        providerWriteUpdate,
+			platform:    provider.Platform,
+			credentials: provider.Credentials,
+		})
+		if prepErr != nil {
+			return nil, prepErr
 		}
-		// Validate and normalize effort-scoped model overrides after merging
-		// credentials so persisted rules always carry canonical effort keys.
-		if err := NormalizeEffortModelMappingCredentials(provider.Credentials); err != nil {
-			return nil, err
-		}
-		// Remove exchange-only login material after restoring omitted secrets
-		// so credentials saved through an edit contain the resulting tokens
-		// rather than passwords.
-		provider.Credentials = SanitizeStoredCredentials(provider.Platform, provider.Credentials)
+		provider.Credentials = preparedCreds.credentials
 		if err := ValidateGeminiThirdPartyBaseURL(provider); err != nil {
 			return nil, err
 		}
@@ -198,18 +211,19 @@ func (s *Admin) UpdateProvider(ctx context.Context, id int64, input *UpdateProvi
 				}
 			}
 		}
-		if provider.Platform == PlatformDeepseek && provider.Type == ProviderTypeAPIKey {
-			// Retain explicit DeepSeek user_id opt-outs across partial Extra
-			// replacements on both locked ConfigurationWriter and plain Update stores.
-			if _, provided := input.Extra[DeepSeekUserIDEnabledExtraKey]; !provided {
-				if value, ok := provider.Extra[DeepSeekUserIDEnabledExtraKey]; ok {
-					normalizedExtra[DeepSeekUserIDEnabledExtraKey] = value
-				}
+		// Preserve the prospective view as well as the value storage will read under lock.
+		for _, setting := range protocolSwitches {
+			if _, supplied := input.Extra[setting.key]; supplied || !setting.applies(provider) {
+				continue
 			}
+			if value, exists := provider.Extra[setting.key]; exists {
+				normalizedExtra[setting.key] = value
+			}
+			change.PreserveExtraKeys = append(change.PreserveExtraKeys, setting.key)
 		}
 		normalizedExtra = PrepareCodexFingerprintExtraForUpdate(provider, normalizedExtra, s.options.Creation.NewSeed)
 		provider.Extra = normalizedExtra
-		if provider.Platform == PlatformAntigravity && wasOveragesEnabled && !provider.IsOveragesEnabled() {
+		if provider.Platform == capability.PlatformAntigravity && wasOveragesEnabled && !provider.IsOveragesEnabled() {
 			delete(provider.Extra, "antigravity_credits_overages")
 			// Disabling overages drops the credit-specific cooldown while
 			// retaining ordinary model limits, whose constraints still apply to
@@ -221,7 +235,7 @@ func (s *Admin) UpdateProvider(ctx context.Context, id int64, input *UpdateProvi
 		// Enabling credit overages changes how existing model cooldowns apply.
 		// Clear the old model-limit view before validating and saving that
 		// configuration change.
-		if provider.Platform == PlatformAntigravity && !wasOveragesEnabled && provider.IsOveragesEnabled() {
+		if provider.Platform == capability.PlatformAntigravity && !wasOveragesEnabled && provider.IsOveragesEnabled() {
 			delete(provider.Extra, "model_rate_limits")
 			delete(provider.Extra, "antigravity_credits_overages")
 		}
@@ -384,23 +398,13 @@ func (s *Admin) UpdateProvider(ctx context.Context, id int64, input *UpdateProvi
 		if _, provided := input.Extra[ExtraKeyResponsesContinuationSupported]; !provided && IsOpenAIAPIKeyProvider(provider) {
 			change.PreserveExtraKeys = append(change.PreserveExtraKeys, ExtraKeyResponsesContinuationSupported)
 		}
-		if _, provided := input.Extra[DeepSeekUserIDEnabledExtraKey]; !provided && provider.Platform == PlatformDeepseek && provider.Type == ProviderTypeAPIKey {
-			change.PreserveExtraKeys = append(change.PreserveExtraKeys, DeepSeekUserIDEnabledExtraKey)
-		}
 	}
-	// Submit configuration before replacing memberships.
-	// A configured ConfigurationWriter merges against the latest row; storage's
-	// transaction owner determines whether the completed call has committed.
-	if err := WriteConfiguration(ctx, s.providerRepo, provider, change); err != nil {
-		return nil, err
-	}
-
-	// Replace memberships after configuration. A binding error stops this method without compensating earlier calls;
-	// storage's transaction owner still controls their commit or rollback.
 	if input.GroupIDs != nil {
-		if err := s.providerRepo.BindGroups(ctx, provider.ID, *input.GroupIDs); err != nil {
+		if err := writeConfigurationWithGroups(ctx, s.providerRepo, provider, change, *input.GroupIDs); err != nil {
 			return nil, err
 		}
+	} else if err := WriteConfiguration(ctx, s.providerRepo, provider, change); err != nil {
+		return nil, err
 	}
 
 	updated, err := s.providerRepo.GetByID(ctx, id)
@@ -412,17 +416,30 @@ func (s *Admin) UpdateProvider(ctx context.Context, id int64, input *UpdateProvi
 
 // UpdateProviderExtra validates and merges a configuration key patch through
 // storage. It filters managed snapshots and caller fingerprint seeds; an empty
-// effective patch succeeds without reading the provider, while OpenAI
-// protocol-related and DeepSeek user-ID patches validate their respective API
-// Key targets. Normalization leaves the caller's top-level map unchanged and
+// effective patch succeeds without reading the provider. Platform-specific
+// patches validate their targets before persisting the update.
+// Normalization leaves the caller's top-level map unchanged and
 // retains shared nested values.
 func (s *Admin) UpdateProviderExtra(ctx context.Context, id int64, updates map[string]any) error {
-	updates, err := normalizeProviderExtraPatch(updates)
+	updates, err := normalizeProviderExtraPatch(updates, providerWritePatchExtra, s.options.Creation.LoadLocation)
 	if err != nil {
 		return err
 	}
-	if HasOpenAIConfigurationPatch(nil, updates) {
-		provider, err := s.providerRepo.GetByID(ctx, id)
+	var current *Record
+	loadCurrent := func() (*Record, error) {
+		if current != nil {
+			return current, nil
+		}
+		loaded, loadErr := s.providerRepo.GetByID(ctx, id)
+		if loadErr != nil {
+			return nil, loadErr
+		}
+		current = loaded
+		return current, nil
+	}
+	hasOpenAIConfig := HasOpenAIConfigurationPatch(nil, updates)
+	if hasOpenAIConfig {
+		provider, err := loadCurrent()
 		if err != nil {
 			return err
 		}
@@ -436,35 +453,88 @@ func (s *Admin) UpdateProviderExtra(ctx context.Context, id int64, updates map[s
 			return err
 		}
 	}
-	if _, supplied := updates[DeepSeekUserIDEnabledExtraKey]; supplied {
-		provider, err := s.providerRepo.GetByID(ctx, id)
+	if hasProtocolSwitch(updates) {
+		provider, err := loadCurrent()
 		if err != nil {
 			return err
 		}
-		if provider == nil || provider.Platform != PlatformDeepseek || provider.Type != ProviderTypeAPIKey {
-			return infraerrors.BadRequest(
-				"DEEPSEEK_USER_ID_SETTING_INVALID",
-				"deepseek_user_id_enabled must be a boolean on a DeepSeek API key provider",
-			)
+		if err := validateProtocolSwitchTarget(provider, updates); err != nil {
+			return err
+		}
+	}
+	if _, hasGrokMedia := updates[GrokMediaEligibleExtraKey]; hasGrokMedia {
+		provider, err := loadCurrent()
+		if err != nil {
+			return err
+		}
+		updates, err = NormalizeGrokMediaEligibilityExtra(provider.Platform, updates)
+		if err != nil {
+			return err
 		}
 	}
 	if len(updates) == 0 {
 		return nil
 	}
-	if _, supplied := updates[UpstreamBalanceAlertExtraKey]; supplied {
-		current, err := s.providerRepo.GetByID(ctx, id)
+	hasLegacyWS := hasLegacyResponsesWSExtra(updates)
+	_, hasBalanceAlert := updates[UpstreamBalanceAlertExtraKey]
+	hasQuotaReset := hasQuotaResetConfigKeys(updates)
+	if hasOpenAIConfig || hasLegacyWS || hasBalanceAlert || hasQuotaReset {
+		provider, err := loadCurrent()
 		if err != nil {
 			return err
 		}
-		prospective := CloneRecord(current)
+		if hasLegacyWS && !provider.IsOpenAI() {
+			updates = discardLegacyResponsesWSExtra(updates)
+			if len(updates) == 0 {
+				return nil
+			}
+			hasLegacyWS = false
+		}
+		if !hasOpenAIConfig && !hasLegacyWS && !hasBalanceAlert && !hasQuotaReset {
+			return s.providerRepo.UpdateExtra(ctx, id, updates)
+		}
+		prospective := CloneRecord(provider)
 		if prospective.Extra == nil {
 			prospective.Extra = map[string]any{}
 		}
 		maps.Copy(prospective.Extra, updates)
-		if _, err := BalanceAlertConfiguration(prospective); err != nil {
-			return err
+		change := ConfigurationChange{Fields: ConfigExtra, ExtraPatch: updates}
+		if hasOpenAIConfig || hasLegacyWS {
+			ApplyLegacyProtocolPatch(prospective, nil, updates)
+			if err := NormalizeOpenAIAPIKeyConfiguration(prospective); err != nil {
+				return err
+			}
+			if err := NormalizeProviderProtocols(prospective); err != nil {
+				return err
+			}
+			if provider.IsOpenAI() {
+				change.Fields |= ConfigCredentials
+				change.CredentialPatch = map[string]any{}
+			}
+			change.NormalizeProtocols = true
+			change.ProtocolExtra = updates
 		}
-		return WriteConfiguration(ctx, s.providerRepo, prospective, ConfigurationChange{Fields: ConfigExtra, ExtraPatch: updates})
+		if hasBalanceAlert {
+			if _, err := BalanceAlertConfiguration(prospective); err != nil {
+				return err
+			}
+		}
+		if hasQuotaReset {
+			if err := ValidateQuotaResetConfig(prospective.Extra, s.options.Creation.LoadLocation); err != nil {
+				return err
+			}
+			nowFn := s.options.Creation.Now
+			if nowFn == nil {
+				nowFn = time.Now
+			}
+			resetNow := nowFn()
+			windowNow := nowFn()
+			ComputeQuotaResetAt(prospective.Extra, resetNow, s.options.Creation.LoadLocation)
+			NormalizeFixedQuotaWindows(prospective.Extra, windowNow, s.options.Creation.LoadLocation)
+			change.ComputeResetAt = &resetNow
+			change.NormalizeWindowAt = &windowNow
+		}
+		return WriteConfiguration(ctx, s.providerRepo, prospective, change)
 	}
 	return s.providerRepo.UpdateExtra(ctx, id, updates)
 }
@@ -489,7 +559,7 @@ func (s *Admin) BulkUpdateProviders(ctx context.Context, input *BulkUpdateProvid
 	// Publish the returned map before checking errors so callers retain the
 	// sanitized patch and any normalization completed before validation failed.
 	var err error
-	input.Extra, err = normalizeProviderExtraPatch(input.Extra)
+	input.Extra, err = normalizeProviderExtraPatch(input.Extra, providerWriteBulkUpdate, s.options.Creation.LoadLocation)
 	if err != nil {
 		return nil, err
 	}
@@ -523,16 +593,20 @@ func (s *Admin) BulkUpdateProviders(ctx context.Context, input *BulkUpdateProvid
 
 	var cachedTargets []*Record
 	hasOpenAIConfigPatch := HasOpenAIConfigurationPatch(input.Credentials, input.Extra)
+	hasLegacyWSPatch := hasLegacyResponsesWSExtra(input.Extra)
+	hasQuotaResetPatch := hasQuotaResetConfigKeys(input.Extra)
+	_, hasGrokMediaPatch := input.Extra[GrokMediaEligibleExtraKey]
+	needsConcurrencyNorm := input.Concurrency != nil && *input.Concurrency <= 0
 	_, hasBalanceAlertPatch := input.Extra[UpstreamBalanceAlertExtraKey]
-	_, hasDeepSeekUserIDPatch := input.Extra[DeepSeekUserIDEnabledExtraKey]
-	if len(input.Credentials) > 0 || hasOpenAIConfigPatch || hasBalanceAlertPatch || hasDeepSeekUserIDPatch {
+	hasSwitchPatch := hasProtocolSwitch(input.Extra)
+	if len(input.Credentials) > 0 || hasOpenAIConfigPatch || hasLegacyWSPatch || hasBalanceAlertPatch || hasSwitchPatch || hasQuotaResetPatch || hasGrokMediaPatch || needsConcurrencyNorm {
 		loaded, err := s.providerRepo.GetByIDs(ctx, input.ProviderIDs)
 		if err != nil {
 			return nil, err
 		}
 		cachedTargets = loaded
 	}
-	if hasDeepSeekUserIDPatch {
+	if hasSwitchPatch {
 		targetsByID := make(map[int64]*Record, len(cachedTargets))
 		for _, provider := range cachedTargets {
 			if provider != nil {
@@ -540,12 +614,8 @@ func (s *Admin) BulkUpdateProviders(ctx context.Context, input *BulkUpdateProvid
 			}
 		}
 		for _, providerID := range input.ProviderIDs {
-			provider, ok := targetsByID[providerID]
-			if !ok || provider == nil || provider.Platform != PlatformDeepseek || provider.Type != ProviderTypeAPIKey {
-				return nil, infraerrors.BadRequest(
-					"DEEPSEEK_USER_ID_SETTING_INVALID",
-					"deepseek_user_id_enabled must be a boolean on a DeepSeek API key provider",
-				)
+			if err := validateProtocolSwitchTarget(targetsByID[providerID], input.Extra); err != nil {
+				return nil, err
 			}
 		}
 	}
@@ -596,34 +666,44 @@ func (s *Admin) BulkUpdateProviders(ctx context.Context, input *BulkUpdateProvid
 			return nil, err
 		}
 	}
+	if hasGrokMediaPatch {
+		for _, target := range cachedTargets {
+			if target == nil {
+				continue
+			}
+			if _, err := NormalizeGrokMediaEligibilityExtra(target.Platform, CloneValues(input.Extra)); err != nil {
+				return nil, err
+			}
+		}
+	}
 	if input.RateMultiplier != nil {
 		if *input.RateMultiplier < 0 {
 			return nil, errors.New("rate_multiplier must be >= 0")
 		}
 	}
 
-	// Bulk storage merges top-level credential keys. Validate and lowercase
-	// this submitted header object before it replaces the stored object at that
-	// JSON key.
-	if err := egress.NormalizeHeaderOverrideCredentials(input.Credentials); err != nil {
-		return nil, err
-	}
-	// Validate effort-scoped model overrides before bulk JSONB merge so invalid
-	// effort labels or wildcards reject the batch instead of corrupting targets.
-	if err := NormalizeEffortModelMappingCredentials(input.Credentials); err != nil {
-		return nil, err
-	}
-	// A batch can span platforms. Use cross-platform credential sanitization so
-	// exchange-only SSO, passwords, and cookies cannot survive in any target's
-	// stored patch.
+	// Run the shared credential preparation pipeline (header overrides, effort
+	// mappings, and cross-platform exchange-only key sanitization).
 	if input.Credentials != nil {
-		input.Credentials = SanitizeStoredCredentials("", input.Credentials)
+		preparedCreds, prepErr := prepareProviderWrite(providerWriteInput{
+			mode:        providerWriteBulkUpdate,
+			credentials: input.Credentials,
+		})
+		if prepErr != nil {
+			return nil, prepErr
+		}
+		input.Credentials = preparedCreds.credentials
 	}
 	// Normalize a prospective copy for every target before writing common keys.
-	// Store its protocol patch alongside the common update so legacy fields
-	// converge together.
+	// Store its protocol and derived Extra patches alongside the common update so
+	// legacy fields (including openai_ws_force_http) converge together.
 	protocolUpdates := map[int64]map[string]any{}
-	if len(input.Credentials) > 0 || hasOpenAIConfigPatch {
+	extraUpdates := map[int64]map[string]any{}
+	if len(input.Credentials) > 0 || hasOpenAIConfigPatch || hasLegacyWSPatch || hasQuotaResetPatch {
+		nowFn := s.options.Creation.Now
+		if nowFn == nil {
+			nowFn = time.Now
+		}
 		for _, provider := range cachedTargets {
 			if provider == nil {
 				continue
@@ -634,30 +714,65 @@ func (s *Admin) BulkUpdateProviders(ctx context.Context, input *BulkUpdateProvid
 				prospective.Credentials = make(map[string]any, len(input.Credentials))
 			}
 			maps.Copy(prospective.Credentials, input.Credentials)
-			if err := NormalizeTextEndpointCredentials(&prospective, false); err != nil {
-				return nil, err
-			}
 			prospective.Extra = maps.Clone(provider.Extra)
 			if prospective.Extra == nil {
 				prospective.Extra = map[string]any{}
 			}
 			maps.Copy(prospective.Extra, input.Extra)
-			ApplyLegacyProtocolPatch(&prospective, input.Credentials, input.Extra)
-			if err := NormalizeProviderProtocols(&prospective); err != nil {
-				return nil, err
+			if hasQuotaResetPatch {
+				if err := ValidateQuotaResetConfig(prospective.Extra, s.options.Creation.LoadLocation); err != nil {
+					return nil, err
+				}
+				ComputeQuotaResetAt(prospective.Extra, nowFn(), s.options.Creation.LoadLocation)
+				NormalizeFixedQuotaWindows(prospective.Extra, nowFn(), s.options.Creation.LoadLocation)
+				perTarget := extraUpdates[provider.ID]
+				if perTarget == nil {
+					perTarget = map[string]any{}
+					extraUpdates[provider.ID] = perTarget
+				}
+				for _, key := range []string{"quota_daily_reset_at", "quota_weekly_reset_at", "quota_monthly_reset_at"} {
+					if val, ok := prospective.Extra[key]; ok {
+						perTarget[key] = val
+					}
+				}
 			}
-			protocolUpdates[provider.ID] = map[string]any{UpstreamProtocolsKey: prospective.Credentials[UpstreamProtocolsKey]}
-			if urls, exists := prospective.Credentials["api_base_urls"]; exists {
-				protocolUpdates[provider.ID]["api_base_urls"] = urls
-			}
-			if err := ValidateGeminiThirdPartyBaseURL(&prospective); err != nil {
-				return nil, err
+			if len(input.Credentials) > 0 || hasOpenAIConfigPatch || hasLegacyWSPatch {
+				if err := NormalizeTextEndpointCredentials(&prospective, false); err != nil {
+					return nil, err
+				}
+				ApplyLegacyProtocolPatch(&prospective, input.Credentials, input.Extra)
+				if err := NormalizeProviderProtocols(&prospective); err != nil {
+					return nil, err
+				}
+				protocolUpdates[provider.ID] = map[string]any{UpstreamProtocolsKey: prospective.Credentials[UpstreamProtocolsKey]}
+				if urls, exists := prospective.Credentials["api_base_urls"]; exists {
+					protocolUpdates[provider.ID]["api_base_urls"] = urls
+				}
+				if hasLegacyWSPatch && provider.IsOpenAI() {
+					perTarget := extraUpdates[provider.ID]
+					if perTarget == nil {
+						perTarget = map[string]any{}
+						extraUpdates[provider.ID] = perTarget
+					}
+					if mode, ok := prospective.Extra[ResponsesWSConnectionModeKey]; ok {
+						perTarget[ResponsesWSConnectionModeKey] = mode
+					}
+				}
+				if err := ValidateGeminiThirdPartyBaseURL(&prospective); err != nil {
+					return nil, err
+				}
 			}
 		}
 	}
+	if hasLegacyWSPatch {
+		input.Extra = discardLegacyResponsesWSExtra(input.Extra)
+	}
+	normalizedConcurrency, concurrencyUpdates := normalizeBulkConcurrency(cachedTargets, input.Concurrency)
 
 	repoUpdates := ProviderBulkUpdate{
 		ProtocolUpdates:            protocolUpdates,
+		ExtraUpdates:               extraUpdates,
+		ConcurrencyUpdates:         concurrencyUpdates,
 		Credentials:                input.Credentials,
 		Extra:                      input.Extra,
 		EnsureCodexFingerprintSeed: ShouldEnsureCodexFingerprintSeedForExtraUpdates(input.Extra),
@@ -668,8 +783,8 @@ func (s *Admin) BulkUpdateProviders(ctx context.Context, input *BulkUpdateProvid
 	if input.ProxyID != nil {
 		repoUpdates.ProxyID = input.ProxyID
 	}
-	if input.Concurrency != nil {
-		repoUpdates.Concurrency = input.Concurrency
+	if normalizedConcurrency != nil {
+		repoUpdates.Concurrency = normalizedConcurrency
 	}
 	if input.Priority != nil {
 		repoUpdates.Priority = input.Priority
@@ -734,33 +849,13 @@ func (s *Admin) BulkUpdateProviders(ctx context.Context, input *BulkUpdateProvid
 // Unchanged nested values remain shared, while usage normalization replaces its
 // own object only after validation. Target-specific configuration and balance
 // alert checks belong to the calling administrative operation.
-func normalizeProviderExtraPatch(updates map[string]any) (map[string]any, error) {
-	if err := validateResponsesWSConnectionModePatch(updates); err != nil {
-		return updates, err
-	}
-	if err := validateDeepSeekExtraPatch(updates); err != nil {
-		return updates, err
-	}
-	updates = SanitizedCodexFingerprintExtraUpdates(updates)
-	// Image validation precedes compatibility cleanup; invalid image input retains
-	// retired keys in the returned patch observed by bulk callers after failure.
-	if err := NormalizeCodexImageResponsesModel(updates); err != nil {
-		return updates, err
-	}
-	DiscardDeprecatedProviderExtra(updates)
-	if err := NormalizeUpstreamUsageExtra(updates); err != nil {
-		return updates, err
-	}
-	if err := NormalizeClaudeCodeClientRestrictionExtra(updates); err != nil {
-		return updates, err
-	}
-	// Dedicated maintenance APIs own these observations. Discard submitted
-	// snapshot keys so a configuration patch cannot install usage or session
-	// state from a client.
-	for _, key := range discardedAdminPatchExtraKeys {
-		delete(updates, key)
-	}
-	return updates, nil
+func normalizeProviderExtraPatch(updates map[string]any, mode providerWriteMode, loadLocation func(string) (*time.Location, error)) (map[string]any, error) {
+	prepared, err := prepareProviderWrite(providerWriteInput{
+		mode:         mode,
+		extra:        updates,
+		loadLocation: loadLocation,
+	})
+	return prepared.extra, err
 }
 
 // resolveBulkUpdateTargetIDs reads matching provider IDs in pages for
@@ -814,6 +909,19 @@ func (s *Admin) resolveBulkUpdateTargetIDs(ctx context.Context, filters *BulkUpd
 		}
 		page++
 	}
+}
+
+// writeConfigurationWithGroups commits configuration and membership replacement
+// together when store implements ConfigurationGroupWriter, falling back to
+// sequential WriteConfiguration and BindGroups for compatibility stores.
+func writeConfigurationWithGroups(ctx context.Context, store AdminStore, value *Record, change ConfigurationChange, groupIDs []int64) error {
+	if writer, ok := store.(ConfigurationGroupWriter); ok {
+		return writer.UpdateConfigurationWithGroups(ctx, value, change, groupIDs)
+	}
+	if err := WriteConfiguration(ctx, store, value, change); err != nil {
+		return err
+	}
+	return store.BindGroups(ctx, value.ID, groupIDs)
 }
 
 // ValidateGroupIDs delegates a nonempty selection to the configured group

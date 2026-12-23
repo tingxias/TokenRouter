@@ -11,8 +11,10 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/TokenFlux/TokenRouter/internal/egress"
-	forwardcore "github.com/TokenFlux/TokenRouter/internal/gateway/forward"
-	gatewaymedia "github.com/TokenFlux/TokenRouter/internal/gateway/media"
+	gatewayexecution "github.com/TokenFlux/TokenRouter/internal/gateway/execution"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/failover"
+	gatewaygeneration "github.com/TokenFlux/TokenRouter/internal/gateway/generation"
+	gatewayimage "github.com/TokenFlux/TokenRouter/internal/gateway/image"
 	gatewayprovider "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
 	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry"
 	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry/logging"
@@ -70,7 +72,7 @@ func (s *OpenAIImagesExecutor) ForwardImages(
 	body []byte,
 	parsed *upstream.ImageRequest,
 	tlsRouterMatch ...egress.TLSFingerprintRouterMatchResult,
-) (*forwardcore.OpenAIResult, error) {
+) (*gatewayexecution.Observation, error) {
 	if parsed == nil {
 		return nil, fmt.Errorf("parsed images request is required")
 	}
@@ -113,7 +115,7 @@ func (s *OpenAIImagesExecutor) forwardOpenAIImagesAPIKey(
 	parsed *upstream.ImageRequest,
 	route routing.CandidatePlan,
 	tlsRouterMatch ...egress.TLSFingerprintRouterMatchResult,
-) (*forwardcore.OpenAIResult, error) {
+) (*gatewayexecution.Observation, error) {
 	startTime := time.Now()
 	requestModel, upstreamModel := route.Models.GroupMappedModel, route.Models.ProviderMappedModel
 	SetOpsUpstreamModel(c, upstreamModel)
@@ -186,7 +188,7 @@ func (s *OpenAIImagesExecutor) forwardOpenAIImagesAPIKey(
 	options.Backfill = func(doc *images.Document) []byte {
 		return download.Backfill(upstreamCtx, doc)
 	}
-	var legacyHTTPResult *forwardcore.OpenAIResult
+	var legacyHTTPResult *gatewayexecution.Observation
 	httpFailure := false
 	target := &upstreamopenai.ImagesTarget{
 		ProviderID: provider.Record.ID,
@@ -245,7 +247,7 @@ func (s *OpenAIImagesExecutor) forwardOpenAIImagesAPIKey(
 			// Apply policy only after HTTP failure qualifies for failover. Keep
 			// access-state errors typed so the outer media attempt can select recovery
 			// from the rejection rather than count it as image output.
-			_, err := gatewaymedia.ResolveImageFailure(gatewaymedia.ImageFailurePorts{
+			_, err := gatewaygeneration.ResolveImageFailure(gatewaygeneration.ImageFailurePorts{
 				Failover: func() bool {
 					return gatewayprovider.ShouldFailoverOpenAIResponse(resp.StatusCode, upstreamMsg, respBody)
 				},
@@ -280,7 +282,7 @@ func (s *OpenAIImagesExecutor) forwardOpenAIImagesAPIKey(
 					if gatewayprovider.IsOpenAIHTTPUpstreamAccessStateError(resp.StatusCode, upstreamMsg, respBody) {
 						return gatewayprovider.NewOpenAIUpstreamFailure(resp.StatusCode, resp.Header, respBody, upstreamMsg, retryableOnSameProvider)
 					}
-					return &forwardcore.UpstreamFailoverError{StatusCode: resp.StatusCode, ResponseBody: respBody, RetryableOnSameProvider: retryableOnSameProvider}
+					return &failover.UpstreamFailoverError{StatusCode: resp.StatusCode, ResponseBody: respBody, RetryableOnSameProvider: retryableOnSameProvider}
 				},
 				Handle: func() error {
 					var failure error
@@ -297,7 +299,7 @@ func (s *OpenAIImagesExecutor) forwardOpenAIImagesAPIKey(
 	}
 	// Requested-count substitution belongs to eligible successful transport paths.
 	// Failed attempts need positive streamed image evidence before retaining a result.
-	imageCount, retain := gatewaymedia.ImageOutcome(parsed.Stream, false, upstreamopenai.IsEventStreamResponse(result.UpstreamHeaders), parsed.Image.N, result.ObservedImages, err)
+	imageCount, retain := gatewayimage.ImageOutcome(parsed.Stream, false, upstreamopenai.IsEventStreamResponse(result.UpstreamHeaders), parsed.Image.N, result.ObservedImages, err)
 	if !retain {
 		return nil, err
 	}

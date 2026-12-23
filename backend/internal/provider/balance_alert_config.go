@@ -8,6 +8,8 @@ import (
 	"strings"
 
 	"github.com/TokenFlux/TokenRouter/internal/pkg/apperror"
+	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
+	"github.com/TokenFlux/TokenRouter/internal/upstream/usageview"
 )
 
 // balance_alert_config.go validates administrator choices for periodic wallet
@@ -50,6 +52,14 @@ func BalanceAlertConfiguration(p *Record) (BalanceAlertConfig, error) {
 	if err := json.Unmarshal(payload, &fields); err != nil || fields == nil {
 		return c, ErrBalanceAlertConfigInvalid
 	}
+	if enabled, ok := fields["enabled"]; ok && string(bytes.TrimSpace(enabled)) == "true" {
+		if _, ok := fields["threshold"]; !ok {
+			return c, ErrBalanceAlertConfigInvalid
+		}
+		if _, ok := fields["interval_minutes"]; !ok {
+			return c, ErrBalanceAlertConfigInvalid
+		}
+	}
 	for _, value := range fields {
 		if bytes.Equal(bytes.TrimSpace(value), []byte("null")) {
 			return c, ErrBalanceAlertConfigInvalid
@@ -82,7 +92,7 @@ func BalanceAlertConfiguration(p *Record) (BalanceAlertConfig, error) {
 // Query enablement and provider status are checked separately by the worker so
 // temporarily disabling a provider can retain its validated reminder configuration.
 func BalanceAlertSupported(p *Record) bool {
-	if p == nil || p.Type != ProviderTypeAPIKey || p.IsCodingPlan() {
+	if p == nil || p.Type != capability.ProviderTypeAPIKey || p.IsCodingPlan() {
 		return false
 	}
 	c, err := EffectiveUpstreamUsageConfig(p)
@@ -90,8 +100,8 @@ func BalanceAlertSupported(p *Record) bool {
 		return false
 	}
 	switch c.Adapter {
-	case UpstreamUsageAdapterSub2API, UpstreamUsageAdapterNewAPI, UpstreamUsageAdapterZivv,
-		UpstreamUsageAdapterDerouter, UpstreamUsageAdapterGeToken, UpstreamUsageAdapterKimiBalance, UpstreamUsageAdapterDeepseekBalance:
+	case usageview.UpstreamUsageAdapterSub2API, usageview.UpstreamUsageAdapterNewAPI, usageview.UpstreamUsageAdapterZivv,
+		usageview.UpstreamUsageAdapterDerouter, usageview.UpstreamUsageAdapterGeToken, usageview.UpstreamUsageAdapterKimiBalance, usageview.UpstreamUsageAdapterDeepseekBalance:
 		return true
 	default:
 		return false

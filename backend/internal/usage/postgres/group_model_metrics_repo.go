@@ -11,6 +11,7 @@ import (
 
 	"github.com/lib/pq"
 
+	infrapostgres "github.com/TokenFlux/TokenRouter/internal/infra/postgres"
 	"github.com/TokenFlux/TokenRouter/internal/usage"
 )
 
@@ -76,24 +77,23 @@ func (a *groupModelMetricAccumulator) add(other groupModelMetricAccumulator) {
 // Metrics without eligible samples remain nil so idle or non-streaming periods
 // stay distinct from measured zeros.
 func (a groupModelMetricAccumulator) toPoint(bucket string) usage.GroupModelMetricsPoint {
-	return usage.GroupModelMetricsPoint{
-		Bucket:          bucket,
-		AvgTTFTMs:       weightedAverageFloatPtr(float64(a.ttftSumMs), a.ttftSampleCount),
-		AvgTPS:          weightedAverageFloatPtr(a.tpsSum, a.tpsSampleCount),
-		AvgCacheHitRate: cacheHitRateFloatPtr(a.inputTokens, a.cacheCreationTokens, a.cacheReadTokens),
-		AvgDurationMs:   weightedAverageFloatPtr(float64(a.durationSumMs), a.durationSampleCount),
-	}
+	return usage.GroupModelMetricsPoint{Bucket: bucket, GroupModelMetricsSummary: a.toSummary()}
 }
 
-// toSummary derives period-wide weighted averages and internal sample count
-// from accumulated sums across all matching buckets.
+// toSummary derives averages and retains their exact weights after merging all
+// contributions, so sample thresholds can change independently of the cache.
 func (a groupModelMetricAccumulator) toSummary() usage.GroupModelMetricsSummary {
+	totalInput := a.inputTokens + a.cacheCreationTokens + a.cacheReadTokens
 	return usage.GroupModelMetricsSummary{
-		SampleCount:     a.sampleCount,
-		AvgTTFTMs:       weightedAverageFloatPtr(float64(a.ttftSumMs), a.ttftSampleCount),
-		AvgTPS:          weightedAverageFloatPtr(a.tpsSum, a.tpsSampleCount),
-		AvgCacheHitRate: cacheHitRateFloatPtr(a.inputTokens, a.cacheCreationTokens, a.cacheReadTokens),
-		AvgDurationMs:   weightedAverageFloatPtr(float64(a.durationSumMs), a.durationSampleCount),
+		SampleCount:         a.sampleCount,
+		TTFTSampleCount:     a.ttftSampleCount,
+		TPSSampleCount:      a.tpsSampleCount,
+		DurationSampleCount: a.durationSampleCount,
+		TotalInputTokens:    totalInput,
+		AvgTTFTMs:           weightedAverageFloatPtr(float64(a.ttftSumMs), a.ttftSampleCount),
+		AvgTPS:              weightedAverageFloatPtr(a.tpsSum, a.tpsSampleCount),
+		AvgCacheHitRate:     cacheHitRateFloatPtr(totalInput, a.cacheReadTokens),
+		AvgDurationMs:       weightedAverageFloatPtr(float64(a.durationSumMs), a.durationSampleCount),
 	}
 }
 
@@ -318,7 +318,7 @@ func (r *Store) resolveGroupModelMetricsWindow(ctx context.Context, start, end t
 	}
 	var watermark time.Time
 	var coverage sql.NullTime
-	if err := scanSingleRow(ctx, r.sql, `
+	if err := infrapostgres.ScanSingleRow(ctx, r.sql, `
 		SELECT live_watermark, model_metrics_coverage_start
 		FROM usage_analytics_aggregation_state
 		WHERE id = 1
@@ -523,8 +523,7 @@ func weightedAverageFloatPtr(sum float64, count int64) *float64 {
 
 // cacheHitRateFloatPtr computes token-weighted cache hit percentage rounded to
 // one decimal place, returning nil when input-side tokens sum to zero.
-func cacheHitRateFloatPtr(input, cacheCreation, cacheRead int64) *float64 {
-	denom := input + cacheCreation + cacheRead
+func cacheHitRateFloatPtr(denom, cacheRead int64) *float64 {
 	if denom <= 0 {
 		return nil
 	}

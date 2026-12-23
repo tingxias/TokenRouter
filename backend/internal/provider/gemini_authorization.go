@@ -15,6 +15,7 @@ import (
 
 	geminiwire "github.com/TokenFlux/TokenRouter/internal/protocol/gemini"
 	"github.com/TokenFlux/TokenRouter/internal/protocol/google"
+	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 )
 
 // gemini_authorization.go exchanges and refreshes Gemini OAuth credentials
@@ -702,7 +703,7 @@ func (s *GeminiAuthorization) RefreshProviderToken(ctx context.Context, provider
 	defer done()
 	ctx = operation
 
-	if provider.Platform != PlatformGemini || provider.Type != ProviderTypeOAuth {
+	if provider.Platform != capability.PlatformGemini || provider.Type != capability.ProviderTypeOAuth {
 		return nil, fmt.Errorf("provider is not a Gemini OAuth provider")
 	}
 
@@ -1051,17 +1052,6 @@ func (s *GeminiAuthorization) printf(format string, args ...any) {
 	if s.Options.Printf != nil {
 		s.Options.Printf(format, args...)
 	}
-}
-
-// RefreshToken registers renewal separately with authorization activity and
-// releases it after refreshToken returns.
-func (s *GeminiAuthorization) RefreshToken(ctx context.Context, kind, token, proxy string) (*GeminiTokenInfo, error) {
-	operation, done, err := s.activity.begin(ctx, errors.New("gemini authorization is stopped"))
-	if err != nil {
-		return nil, err
-	}
-	defer done()
-	return s.refreshToken(operation, kind, token, proxy)
 }
 
 // FetchProject registers project discovery for shutdown waiting using the

@@ -16,6 +16,15 @@ import (
 // value. Consumers therefore choose the policy or display fields appropriate to
 // their operation.
 
+// Group scheduler names select basic or advanced provider ordering after
+// admission checks complete.
+const (
+	// GroupSchedulerTypeBasic selects basic provider ordering.
+	GroupSchedulerTypeBasic GroupSchedulerType = "basic"
+	// GroupSchedulerTypeAdvanced selects the shared advanced scoring rules.
+	GroupSchedulerTypeAdvanced GroupSchedulerType = "advanced"
+)
+
 // GroupConfig contains persisted group policy and query-specific display
 // information. CloneGroupConfig detaches its declared collections and optional
 // scalar pointers for retained snapshots; nested feature values follow
@@ -40,7 +49,7 @@ type GroupConfig struct {
 	// scheduling. Unset pointer fields inherit gateway settings; validated
 	// supplied values, including false and permitted zeros, take precedence during
 	// parameter merging.
-	AdvancedSchedulerOverrides GroupAdvancedSchedulerOverrides
+	AdvancedSchedulerOverrides policy.GroupAdvancedSchedulerOverrides
 	DisplayBrand               string  // administrator-selected display brand
 	RateMultiplier             float64 // group user-price multiplier
 	IsExclusive                bool    // restricted group access flag
@@ -68,10 +77,7 @@ type GroupConfig struct {
 	ClaudeCodeOnly           bool                            // Claude Code client restriction
 	ClaudeCodeAllowedClients []protocol.ClaudeCodeClientType // permitted official Claude Code surfaces
 	FallbackGroupID          *int64                          // client-restriction fallback group
-	// FallbackGroupIDOnInvalidRequest supplies the configured target for invalid
-	// Anthropic requests. Its entry consumer determines whether the specific
-	// failure permits this fallback.
-	FallbackGroupIDOnInvalidRequest *int64
+
 	// UnavailableFallbackGroupID supplies the administrator's preferred target
 	// when this group is unavailable. API-key admission also checks the key's
 	// permission to use that fallback.
@@ -101,11 +107,6 @@ type GroupConfig struct {
 	ProtocolFallbacks    map[protocol.ProtocolID][]protocol.ProtocolID
 	ResponsesImagePolicy string // Responses image-tool policy selection
 	DefaultImageModel    string // Empty inherits the default image model.
-	// AllowMessagesDispatch is retained for persisted compatibility. Group
-	// administration derives it from AllowedProtocols so complete protocol
-	// selections govern Messages admission.
-	AllowMessagesDispatch bool
-	AllowLive             bool // retained legacy Live permission
 	// ForceOpenAIFast represents the legacy priority request. Group administration
 	// derives it from OpenAIFastPolicy when saving the mutually exclusive
 	// acceleration policy.
@@ -170,10 +171,6 @@ type GroupConfig struct {
 	ActiveProviderCount      int64     // active associated provider count
 	RateLimitedProviderCount int64     // rate-limited associated provider count
 }
-
-// GroupAdvancedSchedulerOverrides aliases the scheduler policy's optional group
-// parameter overrides.
-type GroupAdvancedSchedulerOverrides = policy.GroupAdvancedSchedulerOverrides
 
 // GroupAvailabilityProbeConfig records the model, schedule, and attempt budget
 // for probes.

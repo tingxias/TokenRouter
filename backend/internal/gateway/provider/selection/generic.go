@@ -6,14 +6,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/TokenFlux/TokenRouter/internal/apikey"
 	"github.com/TokenFlux/TokenRouter/internal/billing"
-	forwardcore "github.com/TokenFlux/TokenRouter/internal/gateway/forward"
+	gatewayexecution "github.com/TokenFlux/TokenRouter/internal/gateway/execution"
 	gatewayprovider "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/requeststate"
 	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry/logging"
 	"github.com/TokenFlux/TokenRouter/internal/routing"
-	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 	schedulercore "github.com/TokenFlux/TokenRouter/internal/scheduler"
 	"github.com/TokenFlux/TokenRouter/internal/scheduler/policy"
 )
@@ -80,7 +78,8 @@ func (s *Generic) SelectProviderForModelWithExclusions(ctx context.Context, grou
 	ctx = withSelectionRequest(ctx, groupID, requestedModel)
 	ctx, capabilities := withCapabilitySelection(ctx)
 	core, scope := s.genericSelector()
-	selected, err := core.SelectOnly(ctx, schedulercore.SelectionInput{GroupID: groupID, SessionHash: sessionHash, RequestedModel: requestedModel, ExcludedIDs: excludedIDs})
+	plan, _ := requeststate.RoutePlanFromContext(ctx)
+	selected, err := core.SelectOnly(ctx, schedulercore.SelectionInput{RoutePlan: plan, GroupID: groupID, SessionHash: sessionHash, RequestedModel: requestedModel, ExcludedIDs: excludedIDs})
 	if err != nil {
 		if local := capabilities.failure(); local != nil {
 			err = local
@@ -112,7 +111,7 @@ func (s *Generic) SelectProviderWithLoadAwareness(ctx context.Context, groupID *
 // latency for an advanced result with a positive provider ID. Captured alpha
 // settings take precedence so feedback follows the policy used during that
 // request's selection.
-func (s *Generic) ReportAdvancedProviderScheduleResult(selection *gatewayprovider.SelectionResult, providerID int64, success bool, result *forwardcore.MessagesResult) {
+func (s *Generic) ReportAdvancedProviderScheduleResult(selection *gatewayprovider.SelectionResult, providerID int64, success bool, result *gatewayexecution.NativeResult) {
 	if s == nil || selection == nil || !selection.AdvancedScheduler || providerID <= 0 {
 		return
 	}
@@ -158,17 +157,6 @@ func (s *Generic) ReportAdvancedProviderScheduleResult(selection *gatewayprovide
 	}
 }
 
-// RecordAdvancedProviderSwitch increments switch feedback for an advanced
-// selection result. Nil selectors, missing results, and basic selections are
-// ignored so basic requests do not contribute to advanced scheduling
-// observations.
-func (s *Generic) RecordAdvancedProviderSwitch(selection *gatewayprovider.SelectionResult) {
-	if s == nil || selection == nil || !selection.AdvancedScheduler {
-		return
-	}
-	s.advancedSchedulerStats().ReportSwitch()
-}
-
 // advancedSchedulerStats returns the bound feedback store, creating a local
 // store when absent. A nil selector returns nil; callers using this lazy path
 // arrange initialization before concurrent access because publication here is
@@ -177,10 +165,7 @@ func (s *Generic) advancedSchedulerStats() *schedulercore.RuntimeStats {
 	if s == nil {
 		return nil
 	}
-	if s.advancedProviderStats == nil {
-		s.advancedProviderStats = schedulercore.NewRuntimeStats(time.Now)
-	}
-	return s.advancedProviderStats
+	return ensureRuntimeStats(&s.advancedProviderStats)
 }
 
 // advancedSchedulerEffectiveSettingsForRequest resolves final-group overrides
@@ -277,51 +262,12 @@ func (s *Generic) resolveGatewayGroup(ctx context.Context, groupID *int64) (*rou
 	return group, groupID, nil
 }
 
-// checkClaudeCodeRestriction delegates client validation for the admitted group
-// and returns its unchanged ID. Nil group input passes through, while
-// restriction or identity errors prevent selection from reading the group's
-// pool.
-func (s *Generic) checkClaudeCodeRestriction(ctx context.Context, groupID *int64) (*routing.Group, *int64, error) {
-	if groupID == nil {
-		return nil, groupID, nil
-	}
-
-	group, resolvedID, err := s.resolveGatewayGroup(ctx, groupID)
-	if err != nil {
-		return nil, nil, err
-	}
-
-	return group, resolvedID, nil
-}
-
-// resolvePlatform returns a nonempty forced platform from authenticated request
-// context when available. Otherwise it returns no platform filter; group and
-// groupID are compatibility inputs and do not introduce another platform
-// preference.
-func (s *Generic) resolvePlatform(ctx context.Context, groupID *int64, group *routing.Group) (string, bool, error) {
-	if platform, forced := apikey.ForcePlatformFromContext(ctx); forced && platform != "" {
-		return platform, true, nil
-	}
-	return "", false, nil
-}
-
 // listSchedulableProviders reads candidates for a positive group through
 // snapshots or the configured repository. Empty platform selects the known
 // platform set, then threshold and Grok quota gates filter results; the mixed
 // flag returned here is false.
 func (s *Generic) listSchedulableProviders(ctx context.Context, groupID *int64, platform string, hasForcePlatform bool) ([]gatewayprovider.ExecutionProvider, bool, error) {
-	if groupID == nil || *groupID <= 0 {
-		return nil, false, nil
-	}
-	var providers []gatewayprovider.ExecutionProvider
-	var err error
-	if s.schedulerSnapshot != nil {
-		providers, _, err = readSnapshotProviders(ctx, s.schedulerSnapshot, groupID, platform, hasForcePlatform)
-	} else if platform == "" {
-		providers, err = s.providerRepo.ListSchedulableByGroupIDAndPlatforms(ctx, *groupID, capability.ProviderPlatforms())
-	} else {
-		providers, err = s.providerRepo.ListSchedulableByGroupIDAndPlatform(ctx, *groupID, platform)
-	}
+	providers, err := readSchedulableProviderPool(ctx, s.schedulerSnapshot, s.providerRepo, groupID, platform, hasForcePlatform)
 	if err != nil {
 		return nil, false, err
 	}
@@ -330,24 +276,9 @@ func (s *Generic) listSchedulableProviders(ctx context.Context, groupID *int64, 
 	return providers, false, nil
 }
 
-// IsSingleAntigravityProviderGroup reports whether the filtered Antigravity
-// list contains one candidate. Read failures return false; handlers use a true
-// result to enable single-provider retry before capacity-error cooldown
-// handling.
-func (s *Generic) IsSingleAntigravityProviderGroup(ctx context.Context, groupID *int64) bool {
-	providers, _, err := s.listSchedulableProviders(ctx, groupID, capability.PlatformAntigravity, true)
-	// An unavailable list cannot establish single-provider retry eligibility. Let
-	// the handler use ordinary capacity-error handling when this query fails.
-	if err != nil {
-		return false
-	}
-	return len(providers) == 1
-}
-
 // isProviderAllowedForPlatform reports a nonnil target matching the optional
-// forced platform. An empty platform admits every platform, and useMixed is
-// retained as a compatibility input without changing this check.
-func (s *Generic) isProviderAllowedForPlatform(provider *gatewayprovider.ExecutionProvider, platform string, useMixed bool) bool {
+// forced platform. An empty platform admits every platform.
+func isProviderAllowedForPlatform(provider *gatewayprovider.ExecutionProvider, platform string) bool {
 	return provider != nil && (platform == "" || provider.Record.Platform == platform)
 }
 
@@ -393,7 +324,7 @@ func (s *Generic) isProviderStaticallyEligibleForModelSupport(ctx context.Contex
 	if provider == nil {
 		return false
 	}
-	if !provider.View().IsConfiguredSchedulable() || !s.isProviderAllowedForPlatform(provider, platform, useMixed) {
+	if !provider.View().IsConfiguredSchedulable() || !isProviderAllowedForPlatform(provider, platform) {
 		return false
 	}
 	if !gatewayprovider.ExecutionModelPolicy(provider).AllowsProtocol(ctx, "") {
@@ -550,22 +481,6 @@ func (s *Generic) checkAndRegisterSession(ctx context.Context, provider *gateway
 	return schedulercore.RegisterSession(ctx, s.sessionLimitCache, schedulerSessionBinding(provider, session))
 }
 
-// ReleaseProviderSession delegates unregistering a failed attempt's applicable
-// Anthropic session before its idle expiry. A nil selector is ignored, and the
-// cache removal tolerates repeated calls while failures are logged by
-// scheduler.FinishSession.
-func (s *Generic) ReleaseProviderSession(ctx context.Context, provider *gatewayprovider.ExecutionProvider, session string) {
-	if s == nil {
-		return
-	}
-	schedulercore.FinishSession(ctx, s.sessionLimitCache, schedulerSessionBinding(provider, session), schedulercore.AttemptOutcome{}, schedulercore.Diagnostics{
-		Logf: logging.LegacyPrintf,
-
-		Event: logging.Event,
-	},
-	)
-}
-
 // schedulerSessionBinding translates a provider's Anthropic session
 // configuration for scheduler registration and cleanup. Nil targets return
 // empty bindings; idle timeout minutes become a duration and the supplied
@@ -648,34 +563,9 @@ func (s *Generic) isProviderBlockedBySchedulingThreshold(ctx context.Context, pr
 // reconfigured since candidate ranking cannot become an execution target merely
 // because the lightweight record passed.
 func (s *Generic) hydrateSelectedProvider(ctx context.Context, provider *gatewayprovider.ExecutionProvider) (*gatewayprovider.ExecutionProvider, error) {
-	if provider == nil || s.schedulerSnapshot == nil {
-		return provider, nil
-	}
-	var hydrated *gatewayprovider.ExecutionProvider
-	var err error
-	if s.providerRepo != nil {
-		hydrated, err = s.providerRepo.GetByID(ctx, provider.Record.ID)
-	} else {
-		hydrated, err = readSnapshotProvider(ctx, s.schedulerSnapshot, provider.Record.ID)
-	}
-	if err != nil {
-		return nil, err
-	}
-	if hydrated == nil {
-		return nil, schedulercore.ErrNoAvailableProviders
-	}
-	if input, ok := ctx.Value(selectionRequestKey{}).(selectionRequest); ok {
-		groupID := input.groupID
-		if group, ok := requeststate.GroupFromContext(ctx); ok && group != nil {
-			groupID = &group.ID
-		}
-		model := s.groupMappedModelForGroup(ctx, groupID, input.model)
-		policy := gatewayprovider.ExecutionModelPolicy(hydrated)
-		if !openAIStickyProviderMatchesGroup(hydrated, groupID) || !policy.Schedulable(ctx, model) || !policy.Supports(ctx, model) {
-			return nil, schedulercore.ErrNoAvailableProviders
-		}
-	}
-	return hydrated, nil
+	return hydrateValidatedProvider(ctx, s.schedulerSnapshot, s.providerRepo, provider, func(groupID *int64, model string) string {
+		return s.groupMappedModelForGroup(ctx, groupID, model)
+	})
 }
 
 // newSelectionResult prepares a hydrated gateway result and registers the
@@ -985,8 +875,5 @@ func costWindowInput(a *gatewayprovider.ExecutionProvider) billing.CostWindowInp
 // repository for advanced scheduling. An unavailable reader returns nil without
 // error so callers resolving optional overrides can use their global settings.
 func (s *Generic) readSchedulingGroup(ctx context.Context, id int64) (*routing.Group, error) {
-	if s.groupRepo == nil {
-		return nil, nil
-	}
-	return s.groupRepo.GetByID(ctx, id)
+	return readSchedulingGroupByID(ctx, s.groupRepo, id)
 }

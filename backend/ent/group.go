@@ -58,8 +58,6 @@ type Group struct {
 	ClaudeCodeAllowedClients []protocol.ClaudeCodeClientType `json:"claude_code_allowed_clients,omitempty"`
 	// Fallback group ID for non-Claude Code requests
 	FallbackGroupID *int64 `json:"fallback_group_id,omitempty"`
-	// Fallback group ID for invalid requests
-	FallbackGroupIDOnInvalidRequest *int64 `json:"fallback_group_id_on_invalid_request,omitempty"`
 	// Preferred fallback group ID when this group is unavailable
 	UnavailableFallbackGroupID *int64 `json:"unavailable_fallback_group_id,omitempty"`
 	// Model patterns mapped to preferred provider ID lists
@@ -82,8 +80,6 @@ type Group struct {
 	ResponsesImagePolicy string `json:"responses_image_policy,omitempty"`
 	// DefaultImageModel holds the value of the "default_image_model" field.
 	DefaultImageModel string `json:"default_image_model,omitempty"`
-	// Allows Live access through this OpenAI group
-	AllowLive bool `json:"allow_live,omitempty"`
 	// Group acceleration policy: follow_request/force_priority/force_ultrafast/force_off
 	OpenaiFastPolicy string `json:"openai_fast_policy,omitempty"`
 	// Allowed OpenAI accelerated tiers: priority, ultrafast
@@ -243,11 +239,11 @@ func (*Group) scanValues(columns []string) ([]any, error) {
 		switch columns[i] {
 		case group.FieldLocalization, group.FieldAdvancedSchedulerOverrides, group.FieldRoutingPolicy, group.FieldClaudeCodeAllowedClients, group.FieldModelRouting, group.FieldSupportedModelScopes, group.FieldAllowedProtocols, group.FieldProtocolFallbacks, group.FieldOpenaiFastAllowedTiers, group.FieldModelsListConfig, group.FieldAvailabilityProbeConfig, group.FieldReasoningEffortMappings:
 			values[i] = new([]byte)
-		case group.FieldIsExclusive, group.FieldAllowImageGeneration, group.FieldClaudeCodeOnly, group.FieldModelRoutingEnabled, group.FieldMcpXMLInject, group.FieldAllowMessagesDispatch, group.FieldAllowLive, group.FieldForceOpenaiFast, group.FieldRequireOauthOnly, group.FieldRequirePrivacySet, group.FieldOpenaiPersistentEnabled, group.FieldSessionIsolationEnabled:
+		case group.FieldIsExclusive, group.FieldAllowImageGeneration, group.FieldClaudeCodeOnly, group.FieldModelRoutingEnabled, group.FieldMcpXMLInject, group.FieldAllowMessagesDispatch, group.FieldForceOpenaiFast, group.FieldRequireOauthOnly, group.FieldRequirePrivacySet, group.FieldOpenaiPersistentEnabled, group.FieldSessionIsolationEnabled:
 			values[i] = new(sql.NullBool)
 		case group.FieldRateMultiplier:
 			values[i] = new(sql.NullFloat64)
-		case group.FieldID, group.FieldFallbackGroupID, group.FieldFallbackGroupIDOnInvalidRequest, group.FieldUnavailableFallbackGroupID, group.FieldSortOrder, group.FieldRpmLimit:
+		case group.FieldID, group.FieldFallbackGroupID, group.FieldUnavailableFallbackGroupID, group.FieldSortOrder, group.FieldRpmLimit:
 			values[i] = new(sql.NullInt64)
 		case group.FieldName, group.FieldDescription, group.FieldStatus, group.FieldDuplicateOperationID, group.FieldSchedulerType, group.FieldDisplayBrand, group.FieldResponsesImagePolicy, group.FieldDefaultImageModel, group.FieldOpenaiFastPolicy, group.FieldOpenaiFastDisallowedAction, group.FieldAnthropicFastPolicy, group.FieldAnthropicContext1mPolicy, group.FieldAnthropicCacheBreakpointPolicy, group.FieldAnthropicCacheBreakpointMode, group.FieldAnthropicCacheTTLPolicy, group.FieldDefaultMappedModel, group.FieldMaxReasoningEffort, group.FieldMaxReasoningEffortOverLimit:
 			values[i] = new(sql.NullString)
@@ -394,13 +390,6 @@ func (_m *Group) assignValues(columns []string, values []any) error {
 				_m.FallbackGroupID = new(int64)
 				*_m.FallbackGroupID = value.Int64
 			}
-		case group.FieldFallbackGroupIDOnInvalidRequest:
-			if value, ok := values[i].(*sql.NullInt64); !ok {
-				return fmt.Errorf("unexpected type %T for field fallback_group_id_on_invalid_request", values[i])
-			} else if value.Valid {
-				_m.FallbackGroupIDOnInvalidRequest = new(int64)
-				*_m.FallbackGroupIDOnInvalidRequest = value.Int64
-			}
 		case group.FieldUnavailableFallbackGroupID:
 			if value, ok := values[i].(*sql.NullInt64); !ok {
 				return fmt.Errorf("unexpected type %T for field unavailable_fallback_group_id", values[i])
@@ -475,12 +464,6 @@ func (_m *Group) assignValues(columns []string, values []any) error {
 				return fmt.Errorf("unexpected type %T for field default_image_model", values[i])
 			} else if value.Valid {
 				_m.DefaultImageModel = value.String
-			}
-		case group.FieldAllowLive:
-			if value, ok := values[i].(*sql.NullBool); !ok {
-				return fmt.Errorf("unexpected type %T for field allow_live", values[i])
-			} else if value.Valid {
-				_m.AllowLive = value.Bool
 			}
 		case group.FieldOpenaiFastPolicy:
 			if value, ok := values[i].(*sql.NullString); !ok {
@@ -753,11 +736,6 @@ func (_m *Group) String() string {
 		builder.WriteString(fmt.Sprintf("%v", *v))
 	}
 	builder.WriteString(", ")
-	if v := _m.FallbackGroupIDOnInvalidRequest; v != nil {
-		builder.WriteString("fallback_group_id_on_invalid_request=")
-		builder.WriteString(fmt.Sprintf("%v", *v))
-	}
-	builder.WriteString(", ")
 	if v := _m.UnavailableFallbackGroupID; v != nil {
 		builder.WriteString("unavailable_fallback_group_id=")
 		builder.WriteString(fmt.Sprintf("%v", *v))
@@ -792,9 +770,6 @@ func (_m *Group) String() string {
 	builder.WriteString(", ")
 	builder.WriteString("default_image_model=")
 	builder.WriteString(_m.DefaultImageModel)
-	builder.WriteString(", ")
-	builder.WriteString("allow_live=")
-	builder.WriteString(fmt.Sprintf("%v", _m.AllowLive))
 	builder.WriteString(", ")
 	builder.WriteString("openai_fast_policy=")
 	builder.WriteString(_m.OpenaiFastPolicy)

@@ -1,4 +1,9 @@
 import { apiClient } from './client'
+import {
+  executeIdempotent,
+  fingerprintIdempotencyPayload,
+  IDEMPOTENCY_KEY_HEADER,
+} from './idempotency'
 import type {
   ApiKey,
   ApiKeyBillingSubscriptionOption,
@@ -60,8 +65,19 @@ export async function getBillingOptions(
  * returns the created key.
  */
 export async function createWithPayload(payload: CreateApiKeyRequest): Promise<ApiKey> {
-  const { data } = await apiClient.post<ApiKey>('/keys', payload)
-  return data
+  return executeIdempotent(
+    {
+      scope: 'user:api-key-create',
+      keyPrefix: 'api-key-create',
+      operationKey: fingerprintIdempotencyPayload(payload),
+    },
+    async (idempotencyKey) => {
+      const { data } = await apiClient.post<ApiKey>('/keys', payload, {
+        headers: { [IDEMPOTENCY_KEY_HEADER]: idempotencyKey },
+      })
+      return data
+    },
+  )
 }
 
 /**
@@ -102,7 +118,7 @@ export async function toggleStatus(id: number, status: 'active' | 'inactive'): P
 
 /**
  * keysAPI groups personal and team API-key operations for callers using the
- * module's named or default API object.
+ * module's named API object.
  */
 export const keysAPI = {
   list,
@@ -113,5 +129,3 @@ export const keysAPI = {
   delete: deleteKey,
   toggleStatus,
 }
-
-export default keysAPI

@@ -12,7 +12,7 @@ import (
 
 	"github.com/TokenFlux/TokenRouter/internal/billing"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/failover"
-	"github.com/TokenFlux/TokenRouter/internal/gateway/media"
+	gatewayimage "github.com/TokenFlux/TokenRouter/internal/gateway/image"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/modeltrace"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/requeststate"
 	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry"
@@ -191,29 +191,18 @@ func RunEntry(ctx context.Context, p EntryPorts, in EntryInput, client ClientSoc
 		return
 	}
 
-	// Preview the admitted group's OpenAI reasoning effort policy before planning
-	// without mutating firstMessage so initial provider selection sees downgraded
-	// or mapped efforts while downstream normalization still preserves requested
-	// effort capture and over-limit close behavior.
-	effortPreview := firstMessage
-	if apiKey.Group != nil && (apiKey.Group.MaxReasoningEffort != "" || len(apiKey.Group.ReasoningEffortMappings) > 0) {
-		if updated, changed, policyErr := requeststate.ApplyOpenAIReasoningEffortPolicyForContext(
-			ctx,
-			firstMessage,
-			apiKey.Group.MaxReasoningEffort,
-			apiKey.Group.ReasoningEffortMappings,
-			apiKey.Group.MaxReasoningEffortOverLimit,
-			reqModel,
-		); policyErr == nil && changed {
-			effortPreview = updated
-		}
+	// Preview the same group-scoped policy used by frame normalization.
+	// Keep the original bytes for usage capture and provider retries.
+	var effortPolicy routing.ReasoningEffortPolicy
+	if apiKey.Group != nil {
+		effortPolicy = apiKey.Group.EffortPolicy
 	}
-	// Capture first-turn reasoning effort before planning so provider
-	// effort_model_mapping rules participate in initial selection and routing.
-	ctx = requeststate.WithRoutingReasoningEffort(ctx, requeststate.ExtractRoutingReasoningEffortForContext(ctx, effortPreview, protocol.ProtocolResponsesWebSocket))
-	// Save the group mapping before detecting image intent, so group-level model
-	// eligibility decides the permission check rather than a later provider alias.
-	ctx, groupMappingWS := p.Plan(ctx, reqModel)
+	ctx, groupMappingWS, policyErr := planWebSocketTurn(ctx, p, reqModel, firstMessage, effortPolicy)
+	if policyErr != nil {
+		p.PolicyDenied()
+		p.Close(1008, policyErr.Error())
+		return
+	}
 	mappedFirstMessage, routingModelWS, _ := p.ImageIntent(reqModel, firstMessage, groupMappingWS)
 	imageIntent := p.ExplicitImage(routingModelWS, mappedFirstMessage)
 	initialSchedulingCtx := ctx
@@ -345,7 +334,7 @@ func RunEntry(ctx context.Context, p EntryPorts, in EntryInput, client ClientSoc
 		}
 	}
 	if previousResponseID != "" {
-		previousResponseHash := entrySeedHash(previousResponseID)
+		previousResponseHash := scheduler.DeriveSessionHash(previousResponseID)
 		if err := p.Isolate(ctx, "openai_previous_response", previousResponseHash); err != nil {
 			p.IsolationError(ctx, err)
 			p.Close(1008, p.IsolationReason(err))
@@ -362,47 +351,33 @@ func RunEntry(ctx context.Context, p EntryPorts, in EntryInput, client ClientSoc
 		}
 	}
 	ctx = p.Guardian(ctx, firstMessage, reqModel)
-	maxProviderSwitches := in.MaxProviderSwitches
-	switchCount := 0
-	failedProviderIDs := make(map[int64]struct{})
-	var lastFailoverErr *EntryFailure
-	var oauth429FailoverState failover.OAuth429State
+	failoverState := failover.NewFailoverState[*EntryFailure](max(in.MaxProviderSwitches, 0))
 	wsAttemptMessage := append([]byte(nil), firstMessage...)
+	selectionModel := reqModel
 	// Provider replacement releases its slot before another selection but
-	// preserves the logical request's Key reservation; cancellation and the switch
-	// budget decide whether selection continues.
+	// preserves the logical request's Key reservation; shared FailoverState
+	// enforces cancellation, Retry-After windows, and the switch budget.
 	handleWSFailover := func(selection *EntrySelection, provider *EntryProvider, failoverErr *EntryFailure) bool {
 		if ctx.Err() != nil {
 			return false
 		}
 		if failoverErr.ReportScheduleFailure {
-			selection.Target.Report(selection.Target.MappedModel(groupMappingWS.MappedModel), false, nil)
+			selection.Target.Report(selection.Target.MappedModel(initialSchedulingCtx, groupMappingWS.MappedModel), false, nil)
 		}
 		releaseProviderSlot()
-		if !failoverErr.RetryNext {
-			p.CloseFailover(failoverErr)
-			return false
-		}
-		if ctx.Err() != nil {
+		decision := failoverState.Recover(ctx, nil, failover.Recovery{ProviderID: provider.ID}, failoverErr)
+		if decision.Action != failover.SwitchProvider {
+			if ctx.Err() == nil {
+				p.CloseFailover(failoverErr)
+			}
 			return false
 		}
 		selection.Target.Switched()
-		failedProviderIDs[provider.ID] = struct{}{}
-		lastFailoverErr = failoverErr
-		if switchCount >= maxProviderSwitches {
-			p.CloseFailover(failoverErr)
-			return false
-		}
-		switchCount++
-		if selection.Target.Stop429(failoverErr.StatusCode, switchCount, &oauth429FailoverState) {
-			p.CloseFailover(failoverErr)
-			return false
-		}
 		reqLog.Warn("openai.websocket_upstream_failover_switching",
 			EntryInt64("provider_id", provider.ID),
 			EntryInt("upstream_status", failoverErr.StatusCode),
-			EntryInt("switch_count", switchCount),
-			EntryInt("max_switches", maxProviderSwitches),
+			EntryInt("switch_count", failoverState.SwitchCount),
+			EntryInt("max_switches", failoverState.MaxSwitches),
 		)
 		if ctx.Err() != nil {
 			return false
@@ -419,33 +394,33 @@ func RunEntry(ctx context.Context, p EntryPorts, in EntryInput, client ClientSoc
 		if ctx.Err() != nil {
 			return
 		}
-		reqLog.Debug("openai.websocket_provider_selecting", EntryInt("excluded_provider_count", len(failedProviderIDs)))
+		reqLog.Debug("openai.websocket_provider_selecting", EntryInt("excluded_provider_count", len(failoverState.FailedProviderIDs)))
 		// Selection and forwarding belong to the same logical turn. Reuse its
 		// attribute session before inspecting candidates, including after provider failover.
 		attemptRecords := requestRecords.attempt()
 		selectionCtx := attemptRecords.context(initialSchedulingCtx, 1)
-		selectionCtx = media.WithResponsesImageSelection(selectionCtx, wsAttemptMessage, in.Codex)
-		selection, scheduleDecision, err := p.Select(selectionCtx, previousResponseID, sessionHash, reqModel, failedProviderIDs, requiredCapability, previousResponseCanMove, requestPlatform)
+		selectionCtx = gatewayimage.WithResponsesImageSelection(selectionCtx, wsAttemptMessage, in.Codex)
+		selection, scheduleDecision, err := p.Select(selectionCtx, previousResponseID, sessionHash, selectionModel, failoverState.FailedProviderIDs, requiredCapability, previousResponseCanMove, requestPlatform)
 		if err != nil {
 			reqLog.Warn("openai.websocket_provider_select_failed",
 				EntryError(p.SelectionLogError(err, requestPlatform)),
-				EntryInt("excluded_provider_count", len(failedProviderIDs)),
+				EntryInt("excluded_provider_count", len(failoverState.FailedProviderIDs)),
 			)
 			if local := EntryModelAttributeClose(err); local.Present {
 				p.PolicyDenied()
 				p.Close(local.Status, local.Reason)
 				return
 			}
-			if lastFailoverErr != nil {
-				p.CloseFailover(lastFailoverErr)
+			if failoverState.LastFailoverErr != nil {
+				p.CloseFailover(failoverState.LastFailoverErr)
 			} else {
 				p.Close(1013, "no available provider")
 			}
 			return
 		}
 		if selection == nil || selection.Provider == nil {
-			if lastFailoverErr != nil {
-				p.CloseFailover(lastFailoverErr)
+			if failoverState.LastFailoverErr != nil {
+				p.CloseFailover(failoverState.LastFailoverErr)
 			} else {
 				p.Close(1013, "no available provider")
 			}
@@ -524,29 +499,27 @@ func RunEntry(ctx context.Context, p EntryPorts, in EntryInput, client ClientSoc
 		// provider attempt.
 		var currentFastModePolicy atomic.Value
 		currentFastModePolicy.Store(apiKey.FastModePolicy)
-		maxReasoningEffort := ""
-		maxReasoningEffortOverLimit := ""
-		var reasoningEffortMappings []routing.ReasoningEffortMapping
-		if apiKey.Group != nil {
-			maxReasoningEffort = apiKey.Group.MaxReasoningEffort
-			maxReasoningEffortOverLimit = apiKey.Group.MaxReasoningEffortOverLimit
-			reasoningEffortMappings = apiKey.Group.ReasoningEffortMappings
-		}
 		// Bind diagnostic selection to this provider while retaining the current
 		// execution cancellation context used by the existing turn callbacks.
 		contextForAttempt := func() context.Context {
 			return telemetry.WithRequestProvider(ctx, provider.ID, provider.RequestIDHeader)
 		}
 		hooks := &EntryHooks{
-			Chain:                       chain,
-			ContextForTurn:              func(turn int) context.Context { return attemptRecords.context(contextForAttempt(), turn) },
-			TurnStarted:                 func(turn int, _ time.Time) { _ = attemptRecords.context(contextForAttempt(), turn) },
-			ClientLifecycleContext:      clientLifecycleCtx,
-			InitialRequestModel:         reqModel,
-			InitialTurnStartedAt:        firstTurnStartedAt,
-			MaxReasoningEffort:          maxReasoningEffort,
-			MaxReasoningEffortOverLimit: maxReasoningEffortOverLimit,
-			ReasoningEffortMappings:     reasoningEffortMappings,
+			Chain:                  chain,
+			ContextForTurn:         func(turn int) context.Context { return attemptRecords.context(contextForAttempt(), turn) },
+			TurnStarted:            func(turn int, _ time.Time) { _ = attemptRecords.context(contextForAttempt(), turn) },
+			ClientLifecycleContext: clientLifecycleCtx,
+			InitialRequestModel:    clientReqModel,
+			InitialTurnStartedAt:   firstTurnStartedAt,
+			EffortPolicy:           effortPolicy,
+			EffortModel: func(model string) string {
+				if model == "" || model == clientReqModel {
+					return groupMappingWS.MappedModel
+				}
+				turnCtx, redirected := p.Redirect(ctx, model)
+				_, mapping := p.Plan(turnCtx, redirected)
+				return mapping.MappedModel
+			},
 			ResolveFastModePolicy: func(_ int) string {
 				fallback, _ := currentFastModePolicy.Load().(string)
 				if !apiKey.RefreshFastPolicy {
@@ -580,7 +553,7 @@ func RunEntry(ctx context.Context, p EntryPorts, in EntryInput, client ClientSoc
 				turnCtx, turnMapping := p.Plan(turnCtx, redirectedModel)
 				mappedPayload, turnRoutingModel, _ := p.ImageIntent(redirectedModel, payload, turnMapping)
 				turnImageIntent := p.ExplicitImage(turnRoutingModel, mappedPayload)
-				turnCtx = media.WithResponsesImageSelection(turnCtx, mappedPayload, in.Codex)
+				turnCtx = gatewayimage.WithResponsesImageSelection(turnCtx, mappedPayload, in.Codex)
 
 				if turnImageIntent && !p.ImagesAllowed() {
 					p.FeatureDenied()
@@ -645,7 +618,7 @@ func RunEntry(ctx context.Context, p EntryPorts, in EntryInput, client ClientSoc
 					if p.ClassifyPrevious(payloadPreviousResponseID) == "message_id" {
 						return payload, p.CloseError(1008, "previous_response_id must be a response.id (resp_*), not a message id", nil)
 					}
-					previousResponseHash := entrySeedHash(payloadPreviousResponseID)
+					previousResponseHash := scheduler.DeriveSessionHash(payloadPreviousResponseID)
 					if err := p.Isolate(ctx, "openai_previous_response", previousResponseHash); err != nil {
 						p.IsolationError(ctx, err)
 						return payload, p.CloseError(1008, p.IsolationReason(err), err)
@@ -749,7 +722,8 @@ func RunEntry(ctx context.Context, p EntryPorts, in EntryInput, client ClientSoc
 				// Record retry classification before releasing the Key reservation: a
 				// failed attempt that can select another provider retains the same logical
 				// turn identity and allowance.
-				_, requestRetry := p.Failover(turnErr)
+				turnFailover, requestRetry := p.Failover(turnErr)
+				requestRetry = requestRetry && turnFailover != nil && turnFailover.RetryNext
 				requestCtx := attemptRecords.finish(contextForAttempt(), capture, provider.ID, provider.Platform, turnErr != nil && requestRetry)
 				if turnErr == nil || !requestRetry {
 					releaseKey()
@@ -816,7 +790,7 @@ func RunEntry(ctx context.Context, p EntryPorts, in EntryInput, client ClientSoc
 				// Use provider mapping when the result omits its upstream model, keeping
 				// health feedback attached to the selected turn's scheduling identity.
 				if scheduleModel == "" {
-					scheduleModel = selection.Target.MappedModel(turnGroupMapping.MappedModel)
+					scheduleModel = selection.Target.MappedModel(turnCtx, turnGroupMapping.MappedModel)
 				}
 				selection.Target.Report(scheduleModel, entrySucceeded(result), result.Timings.TTFTMs())
 
@@ -832,7 +806,7 @@ func RunEntry(ctx context.Context, p EntryPorts, in EntryInput, client ClientSoc
 				completionInput := selection.Target.PrepareCompletion(turnCtx, result, capture, turnModel, turnGroupMapping, turnRequestBody, cyberPolicyHandled)
 				recorder, report := p.CompletionRecorder(), p.CompletionObserver()
 				p.SubmitCompletion(timing.WithPerformance(turnCtx, result.Timings), result, func(taskCtx context.Context) {
-					if err := recorder.Record(taskCtx, completionInput, true); err != nil {
+					if err := recorder.Record(taskCtx, completionInput); err != nil {
 						report(completionInput.Provider.ID, completionInput.Result.RequestID, err)
 					}
 				})
@@ -882,7 +856,21 @@ func RunEntry(ctx context.Context, p EntryPorts, in EntryInput, client ClientSoc
 						p.Close(1008, inspectErr.Error())
 						return
 					}
-					initialSchedulingCtx = requeststate.WithResponsesFeatures(initialSchedulingCtx, retryFeatures)
+					// The replacement starts at the first-frame boundary.
+					// Restore additional Key model redirects from the client envelope.
+					wsAttemptMessage, err = modeltrace.RewriteAPIKeyAdditionalModels(wsAttemptMessage, apiKey.ModelMapping)
+					if err != nil {
+						p.Close(1008, "invalid websocket tool model")
+						return
+					}
+					retryCtx := requeststate.WithResponsesFeatures(initialSchedulingCtx, retryFeatures)
+					retryCtx, selectionModel = p.Redirect(retryCtx, payloadString(wsAttemptMessage, "model"))
+					initialSchedulingCtx, groupMappingWS, policyErr = planWebSocketTurn(retryCtx, p, selectionModel, wsAttemptMessage, effortPolicy)
+					if policyErr != nil {
+						p.PolicyDenied()
+						p.Close(1008, policyErr.Error())
+						return
+					}
 					previousResponseID = ""
 					reqLog.Warn("openai.websocket_current_turn_failover_retry",
 						EntryInt64("provider_id", provider.ID),
@@ -936,7 +924,7 @@ func RunEntry(ctx context.Context, p EntryPorts, in EntryInput, client ClientSoc
 			}
 
 			if p.ReportFailure(err) {
-				selection.Target.Report(selection.Target.MappedModel(groupMappingWS.MappedModel), false, nil)
+				selection.Target.Report(selection.Target.MappedModel(initialSchedulingCtx, groupMappingWS.MappedModel), false, nil)
 			}
 			selection.Target.LogFailure(err)
 			if hasClientCloseErr {
@@ -949,4 +937,21 @@ func RunEntry(ctx context.Context, p EntryPorts, in EntryInput, client ClientSoc
 		reqLog.Info("openai.websocket_ingress_closed", EntryInt64("provider_id", provider.ID))
 		return
 	}
+}
+
+// planWebSocketTurn previews the active client choice for provider selection.
+// Replaying a later turn may change both the model and the effort. The original
+// frame remains available for normalization and requested-effort attribution.
+func planWebSocketTurn(ctx context.Context, p EntryPorts, model string, body []byte, policy routing.ReasoningEffortPolicy) (context.Context, routing.GroupMappingResult, error) {
+	ctx, mapping := p.Plan(ctx, model)
+	preview, _, err := requeststate.ApplyReasoningEffortPolicy(ctx, body, protocol.ProtocolResponsesWebSocket, mapping.MappedModel, policy)
+	if err != nil {
+		return ctx, mapping, err
+	}
+	effort := requeststate.ExtractRoutingReasoningEffortForContext(ctx, preview, protocol.ProtocolResponsesWebSocket)
+	ctx = requeststate.WithRoutingReasoningEffort(ctx, effort)
+	if plan, ok := requeststate.RoutePlanFromContext(ctx); ok {
+		ctx = requeststate.WithRoutePlan(ctx, plan.WithReasoningEffort(effort))
+	}
+	return ctx, mapping, nil
 }

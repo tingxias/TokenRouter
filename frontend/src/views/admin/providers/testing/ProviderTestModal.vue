@@ -261,9 +261,7 @@
       </section>
     </div>
 
-    <footer
-      class="flex shrink-0 items-center justify-end gap-3 rounded-b-surface border-t border-gray-200 bg-surface-subtle px-4 py-3 dark:border-dark-600 sm:rounded-b-dialog sm:px-6"
-    >
+    <footer class="flex shrink-0 items-center justify-end gap-3 px-4 py-3 sm:px-6">
       <button type="button" class="btn btn-secondary" @click="handleClose">
         {{ t('common.close') }}
       </button>
@@ -339,7 +337,8 @@ import PlatformIcon from '@/components/common/PlatformIcon.vue'
 import Select from '@/components/common/Select.vue'
 import TextArea from '@/components/common/TextArea.vue'
 import SettingsSegmented from '@/components/common/settings/SettingsSegmented.vue'
-import { Icon } from '@/components/icons'
+import Icon from '@/components/icons/Icon.vue'
+import { isCnProviderPlatform } from '@/components/provider/form/providerEndpoints'
 import { adminAPI } from '@/api/admin'
 import { platformIconClass } from '@/utils/platformColors'
 import { resolveProviderBrand } from '@/utils/providerBrand'
@@ -507,9 +506,7 @@ function updateDecisionForm(payload: SystemOneTestPayload | null, preview: Syste
  * saved provider credential configuration.
  */
 const isOpenAIProvider = computed(() => props.provider?.platform === 'openai')
-const isCNProvider = computed(() =>
-  ['kimi', 'zhipu', 'deepseek', 'minimax'].includes(props.provider?.platform ?? ''),
-)
+const isCNProvider = computed(() => isCnProviderPlatform(props.provider?.platform))
 
 /**
  * UploadedToolFile retains an optional administrator file decoded as base64 for standalone

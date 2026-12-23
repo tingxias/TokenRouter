@@ -127,7 +127,7 @@ describe('surface theme', () => {
     expect(cssRules(parsedStyle, '.sidebar-link-active').flatMap(applyTokens)).toEqual(
       expect.arrayContaining([
         'bg-primary-100',
-        'hover:bg-primary-200',
+        'hover:bg-primary-100',
         'dark:bg-primary-500/8',
         'dark:hover:bg-primary-500/8',
       ]),
@@ -214,19 +214,6 @@ describe('surface theme', () => {
     expect(cssRules(parsedStyle, '.input').flatMap(applyTokens)).toEqual(
       expect.arrayContaining(['disabled:bg-surface-subtle', 'disabled:opacity-60']),
     )
-    expect(cssRules(parsedStyle, '.tabs').flatMap(applyTokens)).toContain('bg-surface-subtle')
-    expect(cssRules(parsedStyle, '.tab-active').flatMap(applyTokens)).toEqual(
-      expect.arrayContaining([
-        'bg-surface',
-        'dark:bg-surface-strong',
-        'text-ink-ui',
-        'dark:text-white',
-        'ring-1',
-        'ring-black/10',
-        'dark:ring-dark-600',
-      ]),
-    )
-    expect(cssRules(parsedStyle, '.dark .tab-active')).toHaveLength(0)
     expect(cssRules(parsedStyle, '.segmented').flatMap(applyTokens)).toContain('bg-surface-subtle')
     expect(cssRules(parsedStyle, '.segmented-item').flatMap(applyTokens)).toEqual(
       expect.arrayContaining(['text-ink-secondary', 'hover:text-ink-ui', 'dark:hover:text-white']),
@@ -360,7 +347,6 @@ describe('surface theme', () => {
       '.btn-secondary',
       '.btn-ghost',
       '.input-label',
-      '.tab-active',
       '.segmented-item-active',
     ]) {
       expect(cssRules(parsedStyle, selector).flatMap(applyTokens)).toContain('text-ink-ui')
@@ -371,7 +357,6 @@ describe('surface theme', () => {
       '.stat-label',
       '.sidebar-section-title',
       '.table th',
-      '.tab',
       '.segmented-item',
     ]) {
       expect(cssRules(parsedStyle, selector).flatMap(applyTokens)).toContain('text-ink-secondary')
@@ -418,19 +403,44 @@ describe('surface theme', () => {
       '.btn-secondary',
       '.control-surface',
       '.table-container',
-      '.table th',
       '.dropdown',
       '.modal-content',
-      '.modal-header',
-      '.modal-footer',
       '.kbd',
       '.segmented',
       '.canvas-island',
     ]) {
       expect(cssRules(parsedStyle, selector).flatMap(applyTokens)).toContain('border-black/8')
     }
-    for (const selector of ['.sidebar', '.table td', '.menu-section + .menu-section']) {
+    for (const selector of [
+      '.sidebar',
+      '.table th',
+      '.table td',
+      '.menu-section + .menu-section',
+      '.card-header',
+    ]) {
       expect(cssRules(parsedStyle, selector).flatMap(applyTokens)).toContain('border-black/6')
+    }
+    expect(cssRules(parsedStyle, '.card-header').flatMap(applyTokens)).toEqual(
+      expect.arrayContaining(['mx-6', 'border-b', 'border-black/6', 'dark:border-dark-700']),
+    )
+    // Dialog and scrolling panel dividers rest transparent and adopt the separator
+    // tone only while the scroll region hides content beyond them.
+    for (const selector of [
+      '.modal-header',
+      '.modal-footer',
+      '.scroll-divider-b',
+      '.scroll-divider-t',
+    ]) {
+      expect(cssRules(parsedStyle, selector).flatMap(applyTokens)).toContain('border-transparent')
+    }
+    for (const selector of [
+      '.scroll-divider-b[data-clipped]',
+      '.modal-content[data-overflow-top] > .modal-header',
+      '.modal-content[data-overflow-bottom] > .modal-footer',
+    ]) {
+      expect(cssRules(parsedStyle, selector).flatMap(applyTokens)).toEqual(
+        expect.arrayContaining(['border-black/6', 'dark:border-dark-700']),
+      )
     }
   })
 

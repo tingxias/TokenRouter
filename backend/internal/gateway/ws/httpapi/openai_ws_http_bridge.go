@@ -20,9 +20,10 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/TokenFlux/TokenRouter/internal/egress"
-	"github.com/TokenFlux/TokenRouter/internal/gateway/forward"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/clientmeta"
+	gatewayexecution "github.com/TokenFlux/TokenRouter/internal/gateway/execution"
 	gatewayhttp "github.com/TokenFlux/TokenRouter/internal/gateway/httpapi"
-	"github.com/TokenFlux/TokenRouter/internal/gateway/media"
+	gatewayimage "github.com/TokenFlux/TokenRouter/internal/gateway/image"
 	gatewayprovider "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/requeststate"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/ws"
@@ -135,7 +136,7 @@ func openAIWSHTTPBridgeToolUpstreamName(provider *gatewayprovider.ExecutionProvi
 // budget from positive configured seconds. A nil configuration or nonpositive
 // value selects thirty seconds; callers pass the duration to the first-frame
 // read controller.
-func ResolveOpenAIWSClientFirstMessageTimeout(cfg *OpenAIWSOptions) time.Duration {
+func ResolveOpenAIWSClientFirstMessageTimeout(cfg *ws.Parameters) time.Duration {
 	seconds := 30
 	if cfg != nil && cfg.ClientFirstMessageTimeoutSeconds > 0 {
 		seconds = cfg.ClientFirstMessageTimeoutSeconds
@@ -147,7 +148,7 @@ func ResolveOpenAIWSClientFirstMessageTimeout(cfg *OpenAIWSOptions) time.Duratio
 // ResolveOpenAIWSClientReadLimitBytes returns the configured positive client
 // frame byte limit. Nil configuration or a nonpositive value selects 64 MiB,
 // providing the entry adapter's bounded read default before upgrade.
-func ResolveOpenAIWSClientReadLimitBytes(cfg *OpenAIWSOptions) int64 {
+func ResolveOpenAIWSClientReadLimitBytes(cfg *ws.Parameters) int64 {
 	if cfg == nil || cfg.ClientReadLimitBytes <= 0 {
 		return openAIWSClientReadLimitBytesDefault
 	}
@@ -588,7 +589,7 @@ func (s *OpenAIWebSocketExecutor) proxyOpenAIWSHTTPBridgeTurn(
 	ctx context.Context,
 	c *gin.Context,
 	in wsHTTPBridgeTurnInput,
-) (*forward.OpenAIResult, error) {
+) (*gatewayexecution.Observation, error) {
 	if s == nil {
 		return nil, errors.New("service is nil")
 	}
@@ -602,7 +603,7 @@ func (s *OpenAIWebSocketExecutor) proxyOpenAIWSHTTPBridgeTurn(
 	// request or an explicit CLI override establishes client identity here.
 	codex := s.Requests != nil && s.Requests.Options.ForceCLI
 	if c != nil && c.Request != nil {
-		codex = codex || upstreamopenai.IsCodexOfficialClientByHeaders(c.GetHeader("User-Agent"), c.GetHeader("originator"))
+		codex = codex || clientmeta.IsCodexOfficialClientByHeaders(c.GetHeader("User-Agent"), c.GetHeader("originator"))
 	}
 	responseModelObserver := gatewayhttp.BeginUpstreamResponseModelObservation(c)
 	provider := in.Provider
@@ -628,7 +629,7 @@ func (s *OpenAIWebSocketExecutor) proxyOpenAIWSHTTPBridgeTurn(
 	var (
 		clientToolMap           *convert.ToolMap
 		sessionToolMap          *convert.ToolMap
-		bridgeToolDialect       convert.Dialect
+		bridgeToolDialect       ir.Dialect
 		bridgeToolLosses        []ir.Loss
 		commitSessionToolMap    bool
 		sessionToolMapCommitted bool
@@ -798,7 +799,7 @@ func (s *OpenAIWebSocketExecutor) proxyOpenAIWSHTTPBridgeTurn(
 			return nil, buildErr
 		}
 		if provider.Record.Platform != capability.PlatformGrok && responsesLite {
-			upstreamReq.Header.Set(media.ResponsesLiteHeader, "true")
+			upstreamReq.Header.Set(gatewayimage.ResponsesLiteHeader, "true")
 		}
 		return upstreamReq, nil
 	}
@@ -922,6 +923,7 @@ func (s *OpenAIWebSocketExecutor) proxyOpenAIWSHTTPBridgeTurn(
 
 	responseID := ""
 	usage := openai.ForwardUsage{}
+	var usageState protocolcore.UsageState
 	imageCounter := openai.NewOpenAIImageOutputCounter()
 
 	reqStream := openai.WSPayloadBoolFromRaw(body, "stream", true)
@@ -943,36 +945,29 @@ func (s *OpenAIWebSocketExecutor) proxyOpenAIWSHTTPBridgeTurn(
 	var bareErrorPayload []byte
 	bareErrorMessage := ""
 	failureProviderSideEffectsApplied := false
-	resultWithUsage := func() *forward.OpenAIResult {
+	resultWithUsage := func() *gatewayexecution.Observation {
 		// Commit this turn's session ToolMap once non-failover settlement begins so
 		// disconnected drains and completed turns publish declarations atomically.
 		publishSessionToolMap()
 		performance.FinishAt(time.Now())
 		imageCount := imageCounter.Count()
-		result := &forward.OpenAIResult{
-			RequestAttempt:              dispatch,
-			RequestID:                   responseID,
-			ResponseID:                  responseID,
-			Usage:                       usage,
-			Model:                       originalModel,
-			BillingModel:                billingModel,
-			UpstreamModel:               mappedModel,
-			UpstreamResponseServiceTier: responseModelObserver.ServiceTier(),
-			UpstreamResponseModel:       responseModelObserver.Model(),
-			ServiceTier:                 gatewayhttp.ResolvedOpenAIUpstreamServiceTierFromObserver(responseModelObserver, requeststate.ExtractOpenAIServiceTierFromBody(body)),
-			ReasoningEffort: gatewayprovider.ApplyThinkingEnabledFallbackWithResolution(
+		result := &gatewayexecution.Observation{
+			RequestAttempt: dispatch,
+			RequestID:      responseID,
+			ResponseID:     responseID,
+			Usage:          usage,
+			UsageState:     usageState,
+			ModelIdentity:  gatewayexecution.ModelIdentity{Model: originalModel, BillingModel: billingModel, UpstreamModel: mappedModel, UpstreamResponseModel: responseModelObserver.Model()},
+			ConversationResult: gatewayexecution.ConversationResult{UpstreamResponseServiceTier: responseModelObserver.ServiceTier(), ServiceTier: gatewayhttp.ResolvedOpenAIUpstreamServiceTierFromObserver(responseModelObserver, requeststate.ExtractOpenAIServiceTierFromBody(body)), ReasoningEffort: gatewayprovider.ApplyThinkingEnabledFallbackWithResolution(
 				requeststate.ResponsesEffort(body, codex),
 				body,
 				gatewayprovider.ExecutionModelResolution(ctx, provider, mappedModel, nil),
 				mappedModel,
-			),
-			RequestedReasoningEffort: requeststate.RequestedResponsesEffort(body, codex),
-			Stream:                   reqStream,
-			OpenAIWSMode:             true,
-			UpstreamTerminalEvent:    upstreamTerminalEvent,
-			ResponseHeaders:          upstream.CloneHeader(resp.Header),
-			Duration:                 time.Since(turnStart),
-			Timings:                  performance.Clone(),
+			), RequestedReasoningEffort: requeststate.RequestedResponsesEffort(body, codex), OpenAIWSMode: true, UpstreamTerminalEvent: upstreamTerminalEvent},
+			Stream:          reqStream,
+			ResponseHeaders: upstream.CloneHeader(resp.Header),
+			Duration:        time.Since(turnStart),
+			Timings:         performance.Clone(),
 		}
 		if replayInput := replayCollector.Items(); len(replayInput) > 0 {
 			result.SetWSReplayInput(replayInput, true)
@@ -1098,7 +1093,7 @@ func (s *OpenAIWebSocketExecutor) proxyOpenAIWSHTTPBridgeTurn(
 			tokenEventCount++
 		}
 		if openai.WSMessageShouldParseUsage(eventType, upstreamMessage) {
-			openai.ParseWSResponseUsageFromCompletedEvent(upstreamMessage, &usage)
+			usageState = max(usageState, openai.ObserveWSUsage(upstreamMessage, &usage))
 		}
 		if eventType == "error" || eventType == "response.failed" {
 			gatewayhttp.MarkOpenAICyberPolicyEvent(c, upstreamMessage, resp.StatusCode, &usage)
@@ -1459,7 +1454,7 @@ func resolveGrokWSModels(provider *gatewayprovider.ExecutionProvider, body []byt
 // result has zero usage, streaming WS metadata and response.completed
 // identity; no HTTP request is sent by this helper and the caller has already
 // retained warmup tool declarations.
-func completeHTTPBridgeWarmup(model string, write func([]byte) error) (*forward.OpenAIResult, error) {
+func completeHTTPBridgeWarmup(model string, write func([]byte) error) (*gatewayexecution.Observation, error) {
 	started := time.Now()
 	responseID := "resp_ws_warmup_" + uuid.NewString()
 	// Protocol warmup event timestamps use seconds since the Unix epoch.
@@ -1472,9 +1467,13 @@ func completeHTTPBridgeWarmup(model string, write func([]byte) error) (*forward.
 			return nil, err
 		}
 	}
-	return &forward.OpenAIResult{
-		LocalWarmup: true, RequestID: responseID, ResponseID: responseID, Model: model,
-		Stream: true, OpenAIWSMode: true, UpstreamTerminalEvent: "response.completed", Duration: time.Since(started),
+	return &gatewayexecution.Observation{
+		ConversationResult: gatewayexecution.ConversationResult{LocalWarmup: true, OpenAIWSMode: true, UpstreamTerminalEvent: "response.completed"},
+		RequestID:          responseID,
+		ResponseID:         responseID,
+		ModelIdentity:      gatewayexecution.ModelIdentity{Model: model},
+		Stream:             true,
+		Duration:           time.Since(started),
 	}, nil
 }
 
@@ -1522,7 +1521,7 @@ func (s *OpenAIWebSocketExecutor) resolveWSHTTPBridgeDialect(
 	body []byte,
 	routingModel string,
 	originalModel string,
-) convert.Dialect {
+) ir.Dialect {
 	if ctx == nil {
 		ctx = context.Background()
 	}

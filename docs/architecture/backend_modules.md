@@ -27,8 +27,7 @@ backend/
 │   ├── provider/                                        上游提供商、凭据、授权、健康和维护
 │   │   ├── modelrules/                                  内置提供商的路由身份、型号属性、执行约束和分组合并解析
 │   │   ├── qodermodel/                                  Qoder 账号模型别名、快照索引和原生约束
-│   │   ├── transfer/                                    提供商导入、导出与 CRS 同步的传输值
-│   │   └── usageview/                                   提供商用量展示及 Grok 快照副本
+│   │   └── transfer/                                    提供商导入、导出与 CRS 同步的传输值
 │   ├── apikey/                                          网关 Key、认证快照、访问策略和失效传播
 │   ├── app/                                             应用装配、依赖绑定和运行资源登记
 │   │   ├── bootstrap/                                   数据库与 Redis 引导、迁移、密钥、时区及初始数据
@@ -49,41 +48,49 @@ backend/
 │   │   └── urlpolicy/                                   上游地址、允许列表和重定向校验策略
 │   ├── gateway/                                         请求准入、平台尝试、输出和完成编排
 │   │   ├── admission/                                   消费资格与分组准入
+│   │   ├── audio/                                       语音合成、识别和声音资源请求
 │   │   ├── clientmeta/                                  客户端识别、版本规则与审查亲缘线索解析
 │   │   ├── compact/                                     压缩请求恢复、流观察与回退规则
 │   │   ├── completion/                                  完成快照、结算、记录和有界任务池
+│   │   ├── conversation/                                对话与多模态推理的提供商循环、恢复和完成资格
+│   │   ├── counting/                                    无计费的 Messages 与 Responses 计数循环
+│   │   ├── document/                                    OCR 与转写文件的上传限制、诊断边界
+│   │   ├── embedding/                                   向量请求资源获取与用量交接
 │   │   ├── errorpolicy/                                 最终错误规则匹配、改写与配置快照
-│   │   ├── execution/                                   同步文本请求执行的输入、输出和接口定义
+│   │   ├── execution/                                   请求、执行契约、原生用量与结果观测
 │   │   ├── failover/                                    切号状态、重试预算与退避
-│   │   ├── forward/                                     转发结果、协议准备、输出观察和失败类型
+│   │   ├── generation/                                  图片与视频共用的候选循环、尝试释放和重试窗口
 │   │   ├── httpapi/                                     网关协议入口路由与响应写出
+│   │   │   ├── attemptsupport/                          文本、媒体和 WS 共用的 HTTP 调度与响应支持
 │   │   │   ├── mediaentry/                              图片、视频、音频、嵌入及搜索入口的请求适配
-│   │   │   ├── openaiattempt/                           OpenAI 兼容文本入口的逐次尝试绑定
-│   │   │   └── textattempt/                             Messages 与 Gemini 入口的逐次尝试绑定
-│   │   ├── live/                                        Live 创建、会话身份、模型状态和观察者编排
-│   │   ├── media/                                       媒体生成、视频归属、搜索与 Realtime 用例
+│   │   │   └── textattempt/                             统一 HTTP 文本选号、资源管理、单次转发与完成快照
+│   │   ├── image/                                       生图意图、权限与成图判断
 │   │   ├── modeldisplay/                                公开模型目录的展示数据和能力信息
 │   │   ├── modeltrace/                                  Key、分组、工具模型的变换追踪与响应恢复
 │   │   ├── moderationflow/                              网关审核主体、Cyber 标记与完成输入
 │   │   ├── promptpolicy/                                用户提示词替换及运行规则缓存
 │   │   ├── provider/                                    组合提供商、路由、传输与平台执行的具体适配
-│   │   │   ├── googleforward/                           Gemini 与 Antigravity 请求准备和协议执行适配
-│   │   │   ├── grokforward/                             Grok 请求组合及 Responses 转换适配
-│   │   │   ├── imageforward/                            网关与创作台共享的生图 IR 适配、上游执行、健康与诊断
-│   │   │   ├── messageforward/                          Anthropic Messages、计数和兼容协议执行适配
+│   │   │   ├── chat/                                    Chat 原生与转换请求执行
+│   │   │   ├── credentials/                             请求内令牌获取、失败恢复及共享身份封锁
+│   │   │   ├── generatecontent/                         Gemini 与 Antigravity 请求准备和协议执行适配
+│   │   │   ├── health/                                  请求健康证据与代理断流反馈
+│   │   │   ├── images/                                  网关与创作台共享的生图 IR 适配、上游执行、健康与诊断
+│   │   │   ├── messages/                                Anthropic Messages、计数和兼容协议执行适配
 │   │   │   ├── modelidentity/                           平台模型别名、推理身份和定价身份
-│   │   │   ├── openaiforward/                           OpenAI 兼容文本、透传及各协议单次执行适配
 │   │   │   ├── requestdebug/                            请求调试追踪和文件句柄管理
+│   │   │   ├── responses/                               Responses 原生、转换、透传与 Grok 专用执行适配
 │   │   │   ├── selection/                               通用、OpenAI/Grok、Gemini 选号和诊断数据
 │   │   │   └── transport/                               请求级出站策略与平台 HTTP 传输组合
+│   │   ├── realtime/                                    语音连接准入、租约与音频时长观测
 │   │   ├── requeststate/                                请求及尝试副本、路由提示、工具恢复与凭据预算
+│   │   ├── search/                                      独立搜索选择、错误分类与完成处理
 │   │   ├── searchtools/                                 工具识别、启用规则、搜索模拟与合成输出
 │   │   ├── session/                                     会话摘要、隔离、归属与续接状态
 │   │   ├── systemone/                                   SystemOne 决策请求的提供商尝试与完成判断
 │   │   ├── telemetry/                                   完成观测、诊断与缺失用量采样
-│   │   ├── text/                                        文本提供商循环、计数和输入 token 预检
 │   │   ├── tierpolicy/                                  Fast/Ultrafast 服务档位准入与分组/Key 策略解析
 │   │   ├── tokenestimate/                               本地 token 数估算
+│   │   ├── video/                                       任务归属、状态、下载与延迟结算
 │   │   └── ws/                                          Responses WS 会话、恢复与在线参数
 │   │       └── httpapi/                                 WS 升级、逐轮执行与 HTTP 转换
 │   ├── idempotency/                                     面板命令认领、重放、冲突与租约清理
@@ -188,6 +195,7 @@ backend/
 │   │   ├── grok/                                        Grok/xAI 认证、聊天、媒体、搜索和配额
 │   │   ├── internal/                                    仅供 upstream 子包复用的实现；分类目录
 │   │   │   ├── googleauth/                              Google Service Account 认证
+│   │   │   ├── responsebody/                            上游响应体有界读取与错误体脱敏截断
 │   │   │   └── usageclient/                             供应商用量查询的共享 HTTP 客户端
 │   │   ├── jev/                                         Jev SystemOne 单次上游请求
 │   │   ├── kimi/                                        Kimi 模型、用量及错误识别
@@ -195,11 +203,10 @@ backend/
 │   │   ├── ollama/                                      Ollama Cloud 会话用量与兼容请求
 │   │   ├── opencode/                                    OpenCode 认证、会话头和 Go 用量查询
 │   │   ├── openai/                                      OpenAI/Codex 认证、请求、媒体与连接资源
-│   │   │   ├── liveattestation/                         Darwin 本机认证，其他平台返回不支持
 │   │   │   └── ws/                                      Responses 握手、连接池与参数更新
 │   │   │       └── relay/                               WebSocket 双向帧转发与指标
 │   │   ├── qoder/                                       Qoder 站点、签名、模型、会话与 SSE
-│   │   │   └── localauth/                               Qoder 本机授权文件解析
+│   │   │   └── localauth/                               Qoder 本机授权文件解析（`qoder_localauth` 构建标签隔离）
 │   │   ├── usagecontract/                               供应商用量查询的请求格式
 │   │   ├── usageprovider/                               Sub2API、New API、Zivv 等用量适配
 │   │   ├── usageview/                                   用量、额度、订阅档位和归一化校验
@@ -242,7 +249,7 @@ backend/
 <a id="static_dependencies"></a>
 ## 静态依赖
 
-实线箭头表示生产代码的 Go import（从导入方指向被依赖方）。下图选取代表性包展示分层关系，完整依赖边界由 `tools/architecture/` 的 arch-go 架构测试按包角色、模块白名单与纯叶子约束强制执行，`make lint-go` 会先跑架构测试再执行 `golangci-lint`。
+实线箭头表示生产代码的 Go import（从导入方指向被依赖方）。下图选取代表性包展示分层关系，`tools/architecture/` 按来源角色、核心依赖方向和共享契约检查导入。具体登记与验证方式见[依赖规则](../operations/development_workflow.md#backend_dependency_rules)。
 
 ```mermaid
 flowchart TB
@@ -267,12 +274,14 @@ flowchart TB
     net --> util["pkg 工具"]
 ```
 
-- 角色决定方向：同一顶层目录下的核心包与适配包角色不同。例如 `provider` 核心调用 `billing` 资金接口，`routing` 核心单向依赖 `billing/pricing` 与 `scheduler/policy` 纯规则包，反向导入被门禁禁止。
+- `provider` 核心可依赖 `billing`，反向依赖须独立判断。`routing` 核心可以复用 `billing/pricing` 和 `scheduler/policy` 共享契约。`routing/httpapi` 可直接导入 `billing` 根包，这一权限不会传给 `routing` 核心。
 - 图片协议依赖：网关读取 GenerateContent 路由提示，网关与上游适配器直接使用 Images 报文及事件解码器。纯协议包从 `wirejson` 借用未转义片段，网络读取、下载、图片容器校验与凭据留在传输层。见[图像转换](protocol_conversion.md#image_conversion)。
 - 纯协议边界：`protocol` 只处理协议值与报文转换；提供商资格、配置读取和资金操作归对应业务模块，供应商共享的 Google 认证与用量客户端放在 `upstream/internal`。
 
 <a id="gateway_collaboration"></a>
 ## 网关协作
+
+[全协议执行边界](../decisions/gateway_execution.md)区分业务操作、客户端协议和实际目标。HTTP 文本由 `gateway/conversation` 编排。恢复策略位于 `gateway/failover`，提供商选择与准入、结果快照及协议输出由 `gateway/httpapi/textattempt` 绑定。模型列表可使用 Gemini 辅助选号，生成请求共用文本选号。媒体与 WS 自主管理生命周期。
 
 以下三张图使用虚线箭头表示运行时调用或能力委托。跨模块能力由 `app` 注入或通过适配器桥接，业务根包之间未必存在直接 Go import。
 

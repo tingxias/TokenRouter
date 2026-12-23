@@ -1,6 +1,3 @@
-# release.yml builds the TokenRouter frontend, release binaries, and images when
-# a version tag is created. The tag selects the source revision for the release,
-# and successful publication updates the version file on the default branch.
 name: Release
 
 on:
@@ -8,6 +5,7 @@ on:
     tags:
       - 'v*'
 
+# tag push 触发时读取 vars.SIMPLE_RELEASE。
 env:
   SIMPLE_RELEASE: ${{ vars.SIMPLE_RELEASE == 'true' }}
   DOCKERHUB_ENABLED: ${{ secrets.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != '' }}
@@ -167,6 +165,7 @@ jobs:
           mkdir -p ../prebuilt
           go build \
             -tags=embed \
+            -trimpath \
             -ldflags="-s -w -X main.Commit=${RELEASE_COMMIT} -X main.Date=${RELEASE_DATE} -X main.BuildType=release" \
             -o "../prebuilt/${OUTPUT_NAME}" \
             ./cmd/server
@@ -266,14 +265,19 @@ jobs:
           echo "Tag message preview:"
           echo "$TAG_MESSAGE" | head -10
 
-          # 使用 EOF 分隔符处理多行内容
-          echo "message<<EOF" >> $GITHUB_OUTPUT
-          echo "$TAG_MESSAGE" >> $GITHUB_OUTPUT
-          echo "EOF" >> $GITHUB_OUTPUT
+          # Use a random delimiter so tag bodies containing "EOF" cannot forge output keys
+          DELIMITER="EOF_$(openssl rand -hex 12)"
+          {
+            printf 'message<<%s\n' "$DELIMITER"
+            printf '%s\n' "$TAG_MESSAGE"
+            printf '%s\n' "$DELIMITER"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Set lowercase owner for GHCR
         id: lowercase
-        run: echo "owner=$(echo '${{ github.repository_owner }}' | tr '[:upper:]' '[:lower:]')" >> $GITHUB_OUTPUT
+        env:
+          REPOSITORY_OWNER: ${{ github.repository_owner }}
+        run: echo "owner=$(printf '%s' "$REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
 
       - name: Run GoReleaser
         uses: goreleaser/goreleaser-action@v7
@@ -308,6 +312,8 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          REPO: ${{ github.repository }}
+          RAW_TAG_MESSAGE: ${{ steps.tag_message.outputs.message }}
         continue-on-error: true
         run: |
           # 检查必要的环境变量
@@ -316,14 +322,12 @@ jobs:
             exit 0
           fi
 
-          TAG_NAME=$GITHUB_REF_NAME
-          VERSION=${TAG_NAME#v}
-          REPO="${{ github.repository }}"
+          TAG_NAME="$GITHUB_REF_NAME"
+          VERSION="${TAG_NAME#v}"
           GHCR_IMAGE="ghcr.io/${REPO,,}"  # ${,,} converts to lowercase
 
           # 获取 tag message 内容并转义 Markdown 特殊字符
-          TAG_MESSAGE='${{ steps.tag_message.outputs.message }}'
-          TAG_MESSAGE=$(echo "$TAG_MESSAGE" | sed 's/\([_*`\[]\)/\\\1/g')
+          TAG_MESSAGE=$(printf '%s\n' "$RAW_TAG_MESSAGE" | sed 's/\([_*`\[]\)/\\\1/g')
 
           # 限制消息长度（Telegram 消息限制 4096 字符，预留空间给头尾固定内容）
           if [ ${#TAG_MESSAGE} -gt 3500 ]; then
@@ -382,8 +386,10 @@ jobs:
           ref: ${{ github.event.repository.default_branch }}
 
       - name: Sync VERSION file to released tag
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
-          VERSION=${GITHUB_REF_NAME#v}
+          VERSION="${GITHUB_REF_NAME#v}"
 
           CURRENT_VERSION=$(tr -d '\r\n' < backend/cmd/server/VERSION || true)
           if [ "$CURRENT_VERSION" = "$VERSION" ]; then
@@ -397,7 +403,7 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add backend/cmd/server/VERSION
           git commit -m "chore: sync VERSION to ${VERSION} [skip ci]"
-          git push origin HEAD:${{ github.event.repository.default_branch }}
+          git push origin "HEAD:${DEFAULT_BRANCH}"
 
   # 发布产物和版本回写成功后，再通知 Discord。
   notify-discord:

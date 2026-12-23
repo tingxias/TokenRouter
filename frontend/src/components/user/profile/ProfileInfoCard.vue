@@ -81,7 +81,7 @@
     <div class="grid grid-cols-1 gap-4 xl:grid-cols-2 xl:items-start">
       <div data-testid="profile-main-column" class="min-w-0 space-y-4">
         <section data-testid="profile-basics-panel" class="card">
-          <div class="border-b border-gray-100 px-6 py-4 dark:border-dark-700">
+          <div class="card-header">
             <h2 class="text-lg font-medium text-gray-900 dark:text-white">
               {{ t('profile.basicsTitle') }}
             </h2>
@@ -92,11 +92,6 @@
             class="flex flex-col gap-6 px-6 py-6 md:flex-row md:items-center md:gap-8 xl:flex-col xl:items-stretch xl:gap-6"
           >
             <ProfileAvatarCard :user="user" embedded class="shrink-0" />
-
-            <!-- The separator follows the layout, becoming horizontal for stacked controls and vertical for adjacent controls. -->
-            <div
-              class="h-px w-full bg-surface-strong md:h-auto md:w-px md:self-stretch xl:h-px xl:w-full xl:self-auto"
-            />
 
             <ProfileEditForm
               :initial-username="user?.username || ''"
@@ -121,7 +116,7 @@
         />
 
         <section v-if="sourceHints.length" class="card">
-          <div class="border-b border-gray-100 px-6 py-4 dark:border-dark-700">
+          <div class="card-header">
             <h2 class="text-lg font-medium text-gray-900 dark:text-white">
               {{ t('profile.linkedProfileSources') }}
             </h2>

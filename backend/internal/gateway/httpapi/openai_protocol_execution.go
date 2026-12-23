@@ -8,21 +8,18 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/TokenFlux/TokenRouter/internal/egress"
-	forwardcore "github.com/TokenFlux/TokenRouter/internal/gateway/forward"
+	gatewayexecution "github.com/TokenFlux/TokenRouter/internal/gateway/execution"
 	gatewayprovider "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
-	openaiexecution "github.com/TokenFlux/TokenRouter/internal/gateway/provider/openaiforward"
+	gatewaycredentials "github.com/TokenFlux/TokenRouter/internal/gateway/provider/credentials"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/session"
 	"github.com/TokenFlux/TokenRouter/internal/protocol"
 	provideradapter "github.com/TokenFlux/TokenRouter/internal/provider/provider"
 )
 
-// openai_protocol_execution.go defines OpenAITextExecutor and dispatches Chat
-// Completions, Anthropic Messages, and Gemini GenerateContent execution through
-// the merged IR Responses runner and shared request services. Each entry
-// constructs a request-local attempt adapter around the selected provider,
-// delegates conversion and response recovery to RunConvertedResponses, and
-// captures observed upstream response models onto the Gin context before
-// returning results and errors.
+// openai_protocol_execution.go binds the compatible text entry to an
+// attempt-local adapter. RunCompatibleText applies source policy before the
+// selected Chat, Messages, Responses or Grok exchange. Caller observations
+// retain the upstream model even when a partial result accompanies an error.
 
 // OpenAITextExecutor binds app-owned protocol execution and shared session
 // services. Each entry creates request-local adapter state while these service
@@ -34,7 +31,7 @@ type OpenAITextExecutor struct {
 	Output   *OpenAIResponseOutput // shared response output bindings
 	Grok     *GrokExecutor         // shared Grok execution adapter
 	// text execution credential resolver
-	Credentials *gatewayprovider.RequestCredentials
+	Credentials *gatewaycredentials.Resolver
 	// current fast-tier policy reader
 	FastPolicy *gatewayprovider.ExecutionFastPolicy
 	// Continuation and PromptCache retain session state across attempts with
@@ -49,7 +46,7 @@ type OpenAITextExecutor struct {
 	// Codex quota-header observation service
 	CodexUsage *provideradapter.CodexUsageObserver
 	// ForcedTemplate supplies optional Codex instructions for Messages conversion;
-	// RunConvertedResponses skips template rendering when this configured text is empty.
+	// RunCompatibleText skips template rendering when this configured text is empty.
 	ForcedTemplate string
 	// ResponseTTL supplies PromptCache.Bind expiry. Configure this callback before
 	// Messages execution can publish a new digest-chain cache binding.
@@ -68,18 +65,18 @@ func (s *OpenAITextExecutor) Chat(
 	promptCacheKey string,
 	defaultMappedModel string,
 	tlsRouterMatch ...egress.TLSFingerprintRouterMatchResult,
-) (*forwardcore.OpenAIResult, error) {
+) (*gatewayexecution.Observation, error) {
 	return s.ChatWithCacheIsolation(ctx, c, provider, body, promptCacheKey, defaultMappedModel, false, tlsRouterMatch...)
 }
 
 // ChatWithCacheIsolation executes Chat using a new adapter for this call.
 // compatPromptCacheTenantIsolated records whether the supplied key already
-// carries API-key isolation, preventing RunConvertedResponses from isolating
+// carries API-key isolation, preventing RunCompatibleText from isolating
 // that seed again; returned partial observations can accompany an error.
-func (s *OpenAITextExecutor) ChatWithCacheIsolation(ctx context.Context, c *gin.Context, provider *gatewayprovider.ExecutionProvider, body []byte, promptCacheKey, defaultMappedModel string, compatPromptCacheTenantIsolated bool, tlsRouterMatch ...egress.TLSFingerprintRouterMatchResult) (*forwardcore.OpenAIResult, error) {
+func (s *OpenAITextExecutor) ChatWithCacheIsolation(ctx context.Context, c *gin.Context, provider *gatewayprovider.ExecutionProvider, body []byte, promptCacheKey, defaultMappedModel string, compatPromptCacheTenantIsolated bool, tlsRouterMatch ...egress.TLSFingerprintRouterMatchResult) (*gatewayexecution.Observation, error) {
 	p := s.newConvertedResponsesAdapter(c, provider, tlsRouterMatch)
-	result, err := openaiexecution.RunConvertedResponses(ctx, protocol.ProtocolOpenAIChatCompletions, body, promptCacheKey, defaultMappedModel, compatPromptCacheTenantIsolated, p)
-	out := openaiexecution.ToForwardResult(result)
+	result, err := gatewayprovider.RunCompatibleText(ctx, gatewayprovider.TextInput{Source: protocol.ProtocolOpenAIChatCompletions, Body: body, CacheKey: promptCacheKey, MappedModel: defaultMappedModel, CacheIsolated: compatPromptCacheTenantIsolated}, p)
+	out := result.DetachUsage()
 	captureResponseModel(c, out)
 	return out, err
 }
@@ -93,18 +90,18 @@ func (s *OpenAITextExecutor) chatError(
 	c *gin.Context,
 	provider *gatewayprovider.ExecutionProvider,
 	requestedModel ...string,
-) (*forwardcore.OpenAIResult, error) {
+) (*gatewayexecution.Observation, error) {
 	return s.Output.CompatError(resp, c, provider, WriteForwardChatError, WriteForwardChatErrorBody, requestedModel...)
 }
 
-// Messages executes one selected provider attempt through RunConvertedResponses
+// Messages executes one selected provider attempt through RunCompatibleText
 // for Anthropic Messages input. The HTTP context and bound services remain live
 // through synchronous output and model capture; callers inspect both returned
 // observation and error before deciding completion or another provider.
-func (s *OpenAITextExecutor) Messages(ctx context.Context, c *gin.Context, provider *gatewayprovider.ExecutionProvider, body []byte, promptCacheKey, defaultMappedModel string, tlsRouterMatch ...egress.TLSFingerprintRouterMatchResult) (*forwardcore.OpenAIResult, error) {
+func (s *OpenAITextExecutor) Messages(ctx context.Context, c *gin.Context, provider *gatewayprovider.ExecutionProvider, body []byte, promptCacheKey, defaultMappedModel string, tlsRouterMatch ...egress.TLSFingerprintRouterMatchResult) (*gatewayexecution.Observation, error) {
 	ports := s.newConvertedResponsesAdapter(c, provider, tlsRouterMatch)
-	result, err := openaiexecution.RunConvertedResponses(ctx, protocol.ProtocolAnthropicMessages, body, promptCacheKey, defaultMappedModel, false, ports)
-	out := openaiexecution.ToForwardResult(result)
+	result, err := gatewayprovider.RunCompatibleText(ctx, gatewayprovider.TextInput{Source: protocol.ProtocolAnthropicMessages, Body: body, CacheKey: promptCacheKey, MappedModel: defaultMappedModel}, ports)
+	out := result.DetachUsage()
 	captureResponseModel(c, out)
 	return out, err
 }
@@ -118,12 +115,12 @@ func (s *OpenAITextExecutor) messagesError(
 	c *gin.Context,
 	provider *gatewayprovider.ExecutionProvider,
 	requestedModel ...string,
-) (*forwardcore.OpenAIResult, error) {
+) (*gatewayexecution.Observation, error) {
 	return s.Output.CompatError(resp, c, provider, WriteForwardAnthropicError, WriteForwardAnthropicErrorBody, requestedModel...)
 }
 
 // GenerateContent executes one selected provider attempt through
-// RunConvertedResponses for Gemini GenerateContent input using out-of-band
+// RunCompatibleText for Gemini GenerateContent input using out-of-band
 // requeststate model and stream metadata. Callers keep c live until synchronous
 // output and model capture finish and inspect both result and error.
 func (s *OpenAITextExecutor) GenerateContent(
@@ -133,10 +130,10 @@ func (s *OpenAITextExecutor) GenerateContent(
 	body []byte,
 	promptCacheKey, defaultMappedModel string,
 	tlsRouterMatch ...egress.TLSFingerprintRouterMatchResult,
-) (*forwardcore.OpenAIResult, error) {
+) (*gatewayexecution.Observation, error) {
 	ports := s.newConvertedResponsesAdapterForSource(c, provider, protocol.ProtocolGeminiGenerateContent, tlsRouterMatch)
-	result, err := openaiexecution.RunConvertedResponses(ctx, protocol.ProtocolGeminiGenerateContent, body, promptCacheKey, defaultMappedModel, false, ports)
-	out := openaiexecution.ToForwardResult(result)
+	result, err := gatewayprovider.RunCompatibleText(ctx, gatewayprovider.TextInput{Source: protocol.ProtocolGeminiGenerateContent, Body: body, CacheKey: promptCacheKey, MappedModel: defaultMappedModel}, ports)
+	out := result.DetachUsage()
 	captureResponseModel(c, out)
 	return out, err
 }
@@ -150,6 +147,6 @@ func (s *OpenAITextExecutor) googleError(
 	c *gin.Context,
 	provider *gatewayprovider.ExecutionProvider,
 	requestedModel ...string,
-) (*forwardcore.OpenAIResult, error) {
+) (*gatewayexecution.Observation, error) {
 	return s.Output.CompatError(resp, c, provider, WriteForwardGoogleError, WriteForwardGoogleErrorBody, requestedModel...)
 }

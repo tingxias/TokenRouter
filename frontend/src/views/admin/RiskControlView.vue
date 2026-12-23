@@ -1,7 +1,7 @@
 <template>
   <AppLayout>
     <div class="space-y-4">
-      <div class="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
+      <div class="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
         <div>
           <h1 class="page-title">{{ t('admin.riskControl.title') }}</h1>
           <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">{{
@@ -52,8 +52,8 @@
           </div>
         </div>
         <div class="card overflow-hidden" aria-hidden="true">
-          <div class="space-y-4 border-b border-gray-100 px-6 py-4 dark:border-dark-700">
-            <div class="flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between">
+          <div class="space-y-4 border-b border-black/6 px-6 pb-5 pt-6 dark:border-dark-700">
+            <div class="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
               <div class="min-w-0 flex-1 space-y-2">
                 <Skeleton :width="144" :height="20" />
                 <Skeleton :width="320" :height="14" class="max-w-full" />
@@ -133,7 +133,7 @@
         >
           <div data-test="pre-block-sync-card" class="card">
             <div
-              class="flex flex-col gap-4 border-b border-gray-100 px-6 py-4 dark:border-dark-700 lg:flex-row lg:items-center lg:justify-between"
+              class="card-header flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between"
             >
               <div>
                 <h2 class="text-lg font-semibold text-gray-900 dark:text-white">{{
@@ -176,7 +176,7 @@
 
           <div data-test="pre-block-api-key-load-card" class="card">
             <div
-              class="flex flex-col gap-4 border-b border-gray-100 px-6 py-4 dark:border-dark-700 lg:flex-row lg:items-center lg:justify-between"
+              class="card-header flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between"
             >
               <div>
                 <h2 class="text-lg font-semibold text-gray-900 dark:text-white">{{
@@ -282,7 +282,7 @@
 
         <div v-if="showWorkerRuntimeCard" class="card">
           <div
-            class="flex flex-col gap-4 border-b border-gray-100 px-6 py-4 dark:border-dark-700 lg:flex-row lg:items-center lg:justify-between"
+            class="card-header flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between"
           >
             <div>
               <h2 class="text-lg font-semibold text-gray-900 dark:text-white">{{
@@ -409,8 +409,10 @@
         </div>
 
         <div class="card overflow-hidden">
-          <div class="flex flex-col gap-4 border-b border-gray-100 px-6 py-4 dark:border-dark-700">
-            <div class="flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between">
+          <div
+            class="flex flex-col gap-4 border-b border-black/6 px-6 pb-5 pt-6 dark:border-dark-700"
+          >
+            <div class="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
               <div>
                 <h2 class="text-lg font-semibold text-gray-900 dark:text-white">{{
                   t('admin.riskControl.records')
@@ -601,7 +603,7 @@
           </div>
 
           <div v-if="activeRecordTab === 'moderation'" class="overflow-x-auto">
-            <table class="min-w-full divide-y divide-gray-200 dark:divide-dark-700">
+            <table class="min-w-full divide-y divide-black/6 dark:divide-dark-700">
               <thead class="bg-surface">
                 <tr>
                   <th
@@ -651,7 +653,7 @@
                 :columns="10"
                 cell-class="px-5 py-3"
               />
-              <tbody v-else class="divide-y divide-gray-100 bg-surface dark:divide-dark-800">
+              <tbody v-else class="divide-y divide-black/6 bg-surface dark:divide-dark-700">
                 <tr v-if="logs.length === 0 && !recordsError">
                   <td colspan="10">
                     <EmptyState compact :title="t('admin.riskControl.emptyLogs')" />
@@ -790,7 +792,7 @@
           </div>
 
           <div v-else class="overflow-x-auto">
-            <table class="min-w-full divide-y divide-gray-200 dark:divide-dark-700">
+            <table class="min-w-full divide-y divide-black/6 dark:divide-dark-700">
               <thead class="bg-surface">
                 <tr>
                   <th
@@ -832,7 +834,7 @@
                 :columns="8"
                 cell-class="px-5 py-3"
               />
-              <tbody v-else class="divide-y divide-gray-100 bg-surface dark:divide-dark-800">
+              <tbody v-else class="divide-y divide-black/6 bg-surface dark:divide-dark-700">
                 <tr v-if="cyberWarnings.length === 0 && !recordsError">
                   <td colspan="8">
                     <EmptyState compact :title="t('admin.riskControl.emptyCyberWarnings')" />
@@ -1306,7 +1308,7 @@
                 <div
                   class="rounded-surface border border-gray-100 bg-surface-subtle p-3 dark:border-dark-700"
                 >
-                  <div class="mb-3 flex items-start justify-between gap-3">
+                  <div class="mb-3 flex items-center justify-between gap-3">
                     <div class="min-w-0">
                       <p class="text-sm font-semibold text-gray-900 dark:text-white">{{
                         t('admin.riskControl.apiKeyHealth')
@@ -1488,7 +1490,7 @@
                     v-if="moderationTestResult"
                     class="mt-4 rounded-surface border border-gray-100 bg-surface p-3 dark:border-dark-700"
                   >
-                    <div class="flex items-start justify-between gap-3">
+                    <div class="flex items-center justify-between gap-3">
                       <div>
                         <p class="text-sm font-semibold text-gray-900 dark:text-white">{{
                           t('admin.riskControl.auditTestResult')
@@ -1560,7 +1562,7 @@
           </div>
 
           <div v-else-if="activeSettingsTab === 'scope'" class="space-y-5">
-            <div class="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
+            <div class="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
               <div>
                 <h3 class="text-base font-semibold text-gray-900 dark:text-white">{{
                   t('admin.riskControl.groupScope')
@@ -2001,7 +2003,7 @@
           </div>
 
           <div v-else-if="activeSettingsTab === 'riskThresholds'" class="space-y-5">
-            <div class="flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between">
+            <div class="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
               <div>
                 <h3 class="text-base font-semibold text-gray-900 dark:text-white">{{
                   t('admin.riskControl.riskThresholds')
@@ -2026,7 +2028,7 @@
                 :key="row.category"
                 class="rounded-surface border border-gray-100 bg-surface-subtle p-4 dark:border-dark-700"
               >
-                <div class="flex items-start justify-between gap-3">
+                <div class="flex items-center justify-between gap-3">
                   <div class="min-w-0">
                     <label
                       class="block truncate text-sm font-semibold text-gray-900 dark:text-white"

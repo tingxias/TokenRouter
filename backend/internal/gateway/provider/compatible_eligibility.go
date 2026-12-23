@@ -137,12 +137,7 @@ func CheckNativeChatFunctionTools(ctx context.Context, target *ExecutionProvider
 	if err != nil {
 		return err
 	}
-	state := modelrules.RequestState{}
-	if effort := strings.ToLower(strings.TrimSpace(requeststate.RoutingReasoningEffortFromContext(ctx))); effort != "" {
-		state.Effort = &effort
-		thinking := effort != "none"
-		state.Thinking = &thinking
-	}
+	state := modelrules.StateForEffort(requeststate.RoutingReasoningEffortFromContext(ctx))
 	resolved = resolved.ForRequest(state)
 	if resolved.Attributes.ToolCall != nil && !*resolved.Attributes.ToolCall {
 		return apperror.BadRequest(NativeChatFunctionToolsUnsupported, "Function tools are not supported for this model on /v1/chat/completions. Use /v1/responses instead.")
@@ -165,7 +160,7 @@ func evaluateOpenAIQuotaPause(ctx context.Context, v *ExecutionProvider, now tim
 	if v == nil {
 		return false, providercore.QuotaAutoPauseDecision{}
 	}
-	return providercore.EvaluateQuotaAutoPause(v.Record.Platform, v.Record.Extra, QuotaAutoPauseSettings(ctx), now)
+	return providercore.EvaluateQuotaAutoPauseForRecord(&v.Record, QuotaAutoPauseSettings(ctx), now)
 }
 
 // WithQuotaAutoPauseSettings stores global five-hour and seven-day thresholds

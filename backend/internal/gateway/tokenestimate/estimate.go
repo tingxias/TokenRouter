@@ -192,9 +192,9 @@ func Anthropic(body []byte) (int, error) {
 		Route: convert.Route{
 			Client:   protocol.ProtocolAnthropicMessages,
 			Upstream: protocol.ProtocolOpenAIResponses,
-			Dialect: convert.Dialect{
+			Dialect: ir.Dialect{
 				Name:             "openai",
-				Tools:            convert.ToolSupportFunction | convert.ToolSupportHostedWebSearch,
+				Tools:            ir.ToolSupportFunction | ir.ToolSupportHostedWebSearch,
 				ToolNameMaxBytes: defaultCountingToolNameMaxBytes,
 				ReplayScheme:     ir.SchemeOpenAI,
 			},
@@ -358,9 +358,9 @@ func Gemini(body []byte, model string) (int, error) {
 		Route: convert.Route{
 			Client:   protocol.ProtocolGeminiGenerateContent,
 			Upstream: protocol.ProtocolOpenAIResponses,
-			Dialect: convert.Dialect{
+			Dialect: ir.Dialect{
 				Name:             "openai",
-				Tools:            convert.ToolSupportFunction | convert.ToolSupportHostedWebSearch,
+				Tools:            ir.ToolSupportFunction | ir.ToolSupportHostedWebSearch,
 				ToolNameMaxBytes: defaultCountingToolNameMaxBytes,
 				ReplayScheme:     ir.SchemeOpenAI,
 			},
@@ -389,17 +389,6 @@ func Gemini(body []byte, model string) (int, error) {
 		estimated = openAIInputTokensFallbackMinimum
 	}
 	return estimated, nil
-}
-
-// ResponsesBytes projects the Responses counting fields from a raw JSON
-// request body via jsontext and returns their local token estimate. Malformed
-// JSON, duplicate object keys, or tokenizer failures return an error.
-func ResponsesBytes(body []byte) (int, error) {
-	payload, err := ProjectCountingPayload(body)
-	if err != nil {
-		return 0, err
-	}
-	return EstimateCountingPayload(payload)
 }
 
 // EstimateCountingPayload sums estimated tokens for instructions, input, raw

@@ -13,6 +13,7 @@ import (
 	"github.com/lib/pq"
 	"github.com/stretchr/testify/require"
 
+	infrapostgres "github.com/TokenFlux/TokenRouter/internal/infra/postgres"
 	"github.com/TokenFlux/TokenRouter/internal/pkg/timezone"
 	"github.com/TokenFlux/TokenRouter/internal/settings/preaggregation"
 	"github.com/TokenFlux/TokenRouter/internal/usage"
@@ -28,7 +29,7 @@ import (
 // it to simulate lib/pq statement-cancellation errors after a child context
 // deadline expires without altering production store code.
 type groupModelMetricsInterceptExecutor struct {
-	base    sqlExecutor                                                                   // fallback SQL executor
+	base    infrapostgres.Executor                                                        // fallback SQL executor
 	onQuery func(ctx context.Context, query string, args ...any) (*sql.Rows, error, bool) // optional query hook
 }
 
@@ -60,7 +61,7 @@ func groupModelMetricsTestColumns() []string {
 
 // newEnabledGroupModelMetricsStore builds a Store with usage pre-aggregation
 // enabled for hybrid rollup-and-edge unit tests.
-func newEnabledGroupModelMetricsStore(exec sqlExecutor) *Store {
+func newEnabledGroupModelMetricsStore(exec infrapostgres.Executor) *Store {
 	return &Store{
 		sql: exec,
 		preAggregation: preaggregation.NewPreAggregationSettingsService(nil, &preaggregation.Options{
@@ -103,7 +104,10 @@ func TestBuildGroupModelMetricsResultComputesWeightedAverages(t *testing.T) {
 
 	result := buildGroupModelMetricsResult(buckets)
 	require.Equal(t, int64(10), result.Summary.SampleCount)
+	require.EqualValues(t, 1100, result.Summary.TotalInputTokens)
 	require.Len(t, result.Points, 2)
+	require.EqualValues(t, 100, result.Points[0].TotalInputTokens)
+	require.EqualValues(t, 9, result.Points[1].TTFTSampleCount)
 	require.Equal(t, "2026-12-07 10:00", result.Points[0].Bucket)
 	require.Equal(t, "2026-12-07 11:00", result.Points[1].Bucket)
 
@@ -396,4 +400,17 @@ func TestGetGroupModelMetricsPropagatesParentCancelAndDatabaseErrors(t *testing.
 		require.ErrorContains(t, err, "relation missing")
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
+}
+
+// TestGroupModelMetricsWeights preserves distinct counts and cache writes after merging.
+func TestGroupModelMetricsWeights(t *testing.T) {
+	acc := groupModelMetricAccumulator{sampleCount: 3, inputTokens: 833, cacheCreationTokens: 5534, ttftSampleCount: 2, durationSampleCount: 3}
+	acc.add(groupModelMetricAccumulator{sampleCount: 9, cacheReadTokens: 2122, ttftSampleCount: 4, tpsSampleCount: 3, durationSampleCount: 8})
+	point := acc.toPoint("2026-12-16")
+	require.EqualValues(t, 12, point.SampleCount)
+	require.EqualValues(t, 8489, point.TotalInputTokens)
+	require.EqualValues(t, 6, point.TTFTSampleCount)
+	require.EqualValues(t, 3, point.TPSSampleCount)
+	require.EqualValues(t, 11, point.DurationSampleCount)
+	require.InDelta(t, 25, *point.AvgCacheHitRate, 0.001)
 }

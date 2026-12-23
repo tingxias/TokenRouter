@@ -37,10 +37,10 @@ import (
 // decision; the probe cap separately bounds charged acquisition and
 // database-recheck attempts.
 const (
-	openAIProviderScheduleLayerPreviousResponse = "previous_response_id" // accepted previous-response hard affinity.
-	openAIProviderScheduleLayerGuardianParent   = "guardian_parent"      // accepted guardian-parent provider affinity.
-	openAIProviderScheduleLayerSessionSticky    = "session_hash"         // accepted hard session affinity.
-	openAIProviderScheduleLayerLoadBalance      = "load_balance"         // ranked pool acquisition or waiting.
+	OpenAIProviderScheduleLayerPreviousResponse = "previous_response_id" // accepted previous-response hard affinity.
+	OpenAIProviderScheduleLayerGuardianParent   = "guardian_parent"      // accepted guardian-parent provider affinity.
+	OpenAIProviderScheduleLayerSessionSticky    = "session_hash"         // accepted hard session affinity.
+	OpenAIProviderScheduleLayerLoadBalance      = "load_balance"         // ranked pool acquisition or waiting.
 	openAIProviderSelectionProbeLimit           = 64                     // maximum charged probes per acquisition or recheck counter.
 )
 
@@ -435,7 +435,7 @@ func (m *PlatformMetrics) RecordSelect(decision PlatformDecision) {
 	if decision.StickySessionHit {
 		m.stickySessionHitTotal.Add(1)
 	}
-	if decision.Layer == openAIProviderScheduleLayerLoadBalance {
+	if decision.Layer == OpenAIProviderScheduleLayerLoadBalance {
 		m.loadBalanceSelectTotal.Add(1)
 	}
 }
@@ -497,16 +497,6 @@ func (m *PlatformMetrics) Snapshot(providerCount int) PlatformMetricsSnapshot {
 // acquisition and recheck calls do not consume or record probe counts.
 func NewProbeBudget() *ProbeBudget {
 	return &ProbeBudget{attempted: make(map[int64]struct{})}
-}
-
-// enableLimit enables separate acquisition and database-recheck caps on a
-// nonnil budget. Prior unlimited probes remain uncounted; the caller
-// serializes subsequent budget mutation, and passing nil leaves limiting
-// unavailable.
-func (b *ProbeBudget) enableLimit() {
-	if b != nil {
-		b.limited = true
-	}
 }
 
 // recordAcquire admits a physical probe and records its provider ID when
@@ -666,7 +656,7 @@ func (s *PlatformSelector) Select(
 ) (selectionResult *FlowSelection, decision PlatformDecision, selectErr error) {
 	if s != nil && s.ports.Available {
 		effective := s.ports.Effective(ctx, req.GroupID)
-		req.AdvancedSchedulerFeedbackConfig = NormalizeFeedbackConfig(effective.Feedback)
+		req.AdvancedSchedulerFeedbackConfig = policy.NormalizeFeedback(effective.Feedback)
 		req.StickyEscapeConfig = policy.NormalizeStickyEscape(effective.StickyEscape)
 		req.PriorityMode = effective.PriorityMode
 		req.BaseWeightSum = effective.Weights.BaseWeightSum()
@@ -682,7 +672,7 @@ func (s *PlatformSelector) Select(
 				selectionResult.PreserveStickyBinding = true
 			}
 			if selectionResult.AdvancedSchedulerFeedback == nil && s != nil && s.ports.Available {
-				feedback := NormalizeFeedbackConfig(req.AdvancedSchedulerFeedbackConfig)
+				feedback := policy.NormalizeFeedback(req.AdvancedSchedulerFeedbackConfig)
 				selectionResult.AdvancedSchedulerFeedback = &feedback
 			}
 		}
@@ -729,7 +719,7 @@ func (s *PlatformSelector) Select(
 			}
 		}
 		if selection != nil && selection.Provider != nil {
-			decision.Layer = openAIProviderScheduleLayerPreviousResponse
+			decision.Layer = OpenAIProviderScheduleLayerPreviousResponse
 			decision.StickyPreviousHit = true
 			decision.SelectedProviderID = selection.Provider.ID
 			decision.SelectedProviderType = selection.Provider.Type
@@ -756,7 +746,7 @@ func (s *PlatformSelector) Select(
 		}
 		if selection != nil && selection.Provider != nil {
 			selection.PreserveStickyBinding = true
-			decision.Layer = openAIProviderScheduleLayerGuardianParent
+			decision.Layer = OpenAIProviderScheduleLayerGuardianParent
 			decision.StickySessionHit = true
 			decision.SelectedProviderID = selection.Provider.ID
 			decision.SelectedProviderType = selection.Provider.Type
@@ -773,7 +763,7 @@ func (s *PlatformSelector) Select(
 			return nil, decision, err
 		}
 		if selection != nil && selection.Provider != nil {
-			decision.Layer = openAIProviderScheduleLayerSessionSticky
+			decision.Layer = OpenAIProviderScheduleLayerSessionSticky
 			decision.StickySessionHit = true
 			decision.SelectedProviderID = selection.Provider.ID
 			decision.SelectedProviderType = selection.Provider.Type
@@ -790,7 +780,7 @@ func (s *PlatformSelector) Select(
 	}
 
 	selection, candidateCount, topK, loadSkew, err := s.SelectByLoadBalance(ctx, req)
-	decision.Layer = openAIProviderScheduleLayerLoadBalance
+	decision.Layer = OpenAIProviderScheduleLayerLoadBalance
 	decision.CandidateCount = candidateCount
 	decision.TopK = topK
 	decision.LoadSkew = loadSkew
@@ -956,7 +946,7 @@ func (s *PlatformSelector) selectBySessionHashWithReason(
 			ReleaseFunc:           result.ReleaseFunc,
 			PreserveStickyBinding: req.PreserveStickyBinding,
 			AdvancedSchedulerFeedback: func() *policy.FeedbackConfig {
-				feedback := NormalizeFeedbackConfig(req.AdvancedSchedulerFeedbackConfig)
+				feedback := policy.NormalizeFeedback(req.AdvancedSchedulerFeedbackConfig)
 				return &feedback
 			}(),
 		}, false, "", providerID, nil
@@ -987,7 +977,7 @@ func (s *PlatformSelector) selectBySessionHashWithReason(
 				MaxWaiting:     cfg.StickySessionMaxWaiting,
 			},
 			AdvancedSchedulerFeedback: func() *policy.FeedbackConfig {
-				feedback := NormalizeFeedbackConfig(req.AdvancedSchedulerFeedbackConfig)
+				feedback := policy.NormalizeFeedback(req.AdvancedSchedulerFeedbackConfig)
 				return &feedback
 			}(),
 		}, false, "", providerID, nil
@@ -1241,11 +1231,9 @@ func (s *PlatformSelector) SelectByLoadBalance(
 	loadReq := make([]ProviderWithConcurrency, 0, len(providers))
 	for i := range providers {
 		provider := &providers[i]
-		if req.ExcludedIDs != nil {
-			if _, excluded := req.ExcludedIDs[provider.ID]; excluded {
-				filterStats.Exclude("excluded")
-				continue
-			}
+		if isCandidateExcluded(provider.ID, 0, req.ExcludedIDs) {
+			filterStats.Exclude("excluded")
+			continue
 		}
 		if !s.ports.MatchesGroup(provider, req.GroupID) {
 			filterStats.Exclude("group_mismatch")
@@ -1285,15 +1273,7 @@ func (s *PlatformSelector) SelectByLoadBalance(
 		return nil, 0, 0, 0, s.ports.Unavailable(ctx, req.RequestedModel, req.routingModel(), false, filterStats.Summary(""), allProviders)
 	}
 
-	loadMap := map[int64]*ProviderLoadInfo{}
-	if s.concurrency != nil {
-		// Load observation failure leaves the empty map in place. Shared scoring
-		// treats unknown load neutrally and later physical acquisition decides
-		// capacity.
-		if batchLoad, loadErr := s.concurrency.GetProvidersLoadBatch(ctx, loadReq); loadErr == nil {
-			loadMap = batchLoad
-		}
-	}
+	loadMap := fetchProviderLoadMap(ctx, s.concurrency, loadReq)
 
 	if req.SubscriptionPriority {
 		subscriptionProviders, regularProviders := s.partitionSubscription(filtered)

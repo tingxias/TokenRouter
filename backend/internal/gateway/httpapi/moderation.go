@@ -93,10 +93,6 @@ type ModerationPort interface {
 	CyberSessionBlockGroupInScope(context.Context, *int64) (bool, error)
 }
 
-// ContentModerationIdentity carries separately resolved risk actor, billing
-// owner and team attribution.
-type ContentModerationIdentity = moderationflow.Identity
-
 // GatewayModerationEndpoints reads the request route and forced platform.
 type GatewayModerationEndpoints struct{}
 
@@ -387,7 +383,6 @@ func BuildContentModerationInput(endpoints ModerationEndpoints, c *gin.Context, 
 		BillingUserID: identity.BillingUserID,
 		TeamID:        identity.TeamID,
 		Endpoint:      endpoints.Inbound(c),
-		Provider:      ContentModerationProvider(apiKey),
 		Model:         strings.TrimSpace(model),
 		Protocol:      protocol,
 		Body:          body,
@@ -431,7 +426,7 @@ func BuildContentModerationInput(endpoints ModerationEndpoints, c *gin.Context, 
 // billing-owner resolution from Key and subject evidence. Missing keys retain
 // subject identity; the shared resolver owns precedence and copied team ID
 // storage for the returned value.
-func ResolveContentModerationIdentity(key *apikey.APIKey, subject authctx.AuthSubject) ContentModerationIdentity {
+func ResolveContentModerationIdentity(key *apikey.APIKey, subject authctx.AuthSubject) moderationflow.Identity {
 	return moderationflow.ResolveIdentity(key, subject.UserID)
 }
 
@@ -445,15 +440,6 @@ func CloneContentModerationID(value *int64) *int64 {
 	}
 	cloned := *value
 	return &cloned
-}
-
-// ContentModerationProvider returns an unspecified provider for ordinary API
-// Key metadata.
-func ContentModerationProvider(apiKey *apikey.APIKey) string {
-	if apiKey == nil || apiKey.Group == nil {
-		return ""
-	}
-	return ""
 }
 
 // ContentModerationRequestID returns the trimmed telemetry request correlation

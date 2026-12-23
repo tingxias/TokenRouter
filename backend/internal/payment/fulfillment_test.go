@@ -52,8 +52,8 @@ func (s *paymentLifecycleStoreFixture) TransitionOrder(_ context.Context, change
 }
 
 // HasAudit reports no prior success action for completion notification tests.
-func (s *paymentLifecycleStoreFixture) HasAudit(context.Context, int64, string) bool {
-	return false
+func (s *paymentLifecycleStoreFixture) HasAudit(context.Context, int64, string) (bool, error) {
+	return false, nil
 }
 
 // ForceExpire records the administrative pending-to-expired transition.
@@ -190,7 +190,7 @@ func TestPaymentProgressAndFailureNotifyAfterConditionalTransitions(t *testing.T
 			name:   "fulfillment failed",
 			status: OrderStatusRecharging,
 			transition: func(service *Fulfillment, order *Order) error {
-				service.MarkFailed(context.Background(), order, &FulfillmentLease{}, errors.New("grant failure"))
+				service.MarkFailed(context.Background(), order.ID, &FulfillmentLease{}, errors.New("grant failure"))
 				return nil
 			},
 			wantType:   PaymentLifecycleEventFulfillmentFailed,

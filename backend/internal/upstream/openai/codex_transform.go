@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
-	"slices"
 	"strings"
 
 	"github.com/TokenFlux/TokenRouter/internal/modelcatalog"
@@ -38,11 +37,9 @@ const (
 	// adaptation. OAuth callers resolve their driver from provider configuration.
 	ImagesResponsesMainModel = "gpt-5.4-mini"
 
-	// CodexCallIDMaxLength bounds normalized identifiers, and CodexCallIDPrefix
-	// names the function namespace; normalizers obtain actual prefixes from shared
-	// protocol rules.
+	// CodexCallIDMaxLength bounds normalized identifiers; normalizers obtain
+	// actual prefixes from shared protocol rules.
 	CodexCallIDMaxLength = 64
-	CodexCallIDPrefix    = "fc_"
 
 	// CodexImageGenerationFunctionToolName identifies the client function that
 	// prevents hosted-image injection from duplicating a declared image
@@ -907,37 +904,6 @@ func StripOpenAIImageGenerationToolsFromRawPayload(payload []byte, hasDeclaratio
 	return rebuilt, true, nil
 }
 
-// HasOpenAIInputImage probes decoded Responses input and Chat messages for
-// recognized image shapes.
-func HasOpenAIInputImage(reqBody map[string]any) bool {
-	if reqBody == nil {
-		return false
-	}
-	return HasOpenAIInputImageValue(reqBody["input"]) || HasOpenAIInputImageValue(reqBody["messages"])
-}
-
-// HasOpenAIInputImageValue searches []any sequences and map content for
-// input_image type or an image_url key. Key presence qualifies regardless of
-// its value. Other nested fields and unsupported Go container shapes are
-// outside this probe.
-func HasOpenAIInputImageValue(value any) bool {
-	switch v := value.(type) {
-	case []any:
-		if slices.ContainsFunc(v, HasOpenAIInputImageValue) {
-			return true
-		}
-	case map[string]any:
-		if strings.TrimSpace(FirstNonEmptyString(v["type"])) == "input_image" {
-			return true
-		}
-		if _, ok := v["image_url"]; ok {
-			return true
-		}
-		return HasOpenAIInputImageValue(v["content"])
-	}
-	return false
-}
-
 // NormalizeOpenAIResponsesImageGenerationTools migrates format/compression
 // aliases in hosted image tools to their canonical fields. Existing canonical
 // key presence wins, including null or blank values; aliases are deleted. The
@@ -1470,15 +1436,10 @@ func ExtractPromptLikeInstructionsFromInput(reqBody map[string]any) string {
 	return strings.Join(texts, "\n\n")
 }
 
-// DefaultCodexSynthInstructions selects trimmed embedded guidance for a model
-// and supplies a short coding prompt when that text is blank. Model dispatch
-// belongs to CodexBaseInstructionsForModel, which also defines the embedded
-// model-name compatibility rules.
+// DefaultCodexSynthInstructions trims the shared template for insertion into
+// an upstream request and subsequent matching on Compact retries.
 func DefaultCodexSynthInstructions(model string) string {
-	if instructions := strings.TrimSpace(CodexBaseInstructionsForModel(model)); instructions != "" {
-		return instructions
-	}
-	return "You are a helpful coding assistant."
+	return strings.TrimSpace(CodexBaseInstructionsForModel(model))
 }
 
 // EnsureCodexReasoningInclude requests encrypted reasoning when reasoning is a
@@ -1624,7 +1585,7 @@ func CodexItemReferenceIDMappings(input []any, preserveCallIDs bool) map[string]
 			continue
 		}
 		itemType := strings.TrimSpace(FirstNonEmptyString(item["type"]))
-		if !IsCodexToolCallItemType(itemType) {
+		if !protocolopenai.IsCodexToolCallItemType(itemType) {
 			continue
 		}
 		rawCallID := strings.TrimSpace(FirstNonEmptyString(item["call_id"]))
@@ -1674,7 +1635,7 @@ func CodexInputCallIDs(input []any) map[string]struct{} {
 	callIDs := make(map[string]struct{})
 	for _, rawItem := range input {
 		item, ok := rawItem.(map[string]any)
-		if !ok || !IsCodexToolCallItemType(strings.TrimSpace(FirstNonEmptyString(item["type"]))) {
+		if !ok || !protocolopenai.IsCodexToolCallItemType(strings.TrimSpace(FirstNonEmptyString(item["type"]))) {
 			continue
 		}
 		if callID := strings.TrimSpace(FirstNonEmptyString(item["call_id"])); callID != "" {
@@ -1785,7 +1746,7 @@ func FilterCodexInputWithOptions(input []any, opts CodexInputFilterOptions) []an
 			copied = true
 		}
 
-		if IsCodexToolCallItemType(typ) {
+		if protocolopenai.IsCodexToolCallItemType(typ) {
 			callID, ok := m["call_id"].(string)
 			if !ok || strings.TrimSpace(callID) == "" {
 				if id, ok := m["id"].(string); ok && strings.TrimSpace(id) != "" {
@@ -1804,7 +1765,7 @@ func FilterCodexInputWithOptions(input []any, opts CodexInputFilterOptions) []an
 			}
 		}
 
-		if !IsCodexToolCallItemType(typ) {
+		if !protocolopenai.IsCodexToolCallItemType(typ) {
 			ensureCopy()
 			delete(newItem, "call_id")
 		}
@@ -1849,10 +1810,6 @@ func FilterCodexInputWithOptions(input []any, opts CodexInputFilterOptions) []an
 	}
 	return filtered
 }
-
-// IsCodexToolCallItemType delegates recognition of call and output items to the
-// shared protocol rules.
-func IsCodexToolCallItemType(typ string) bool { return protocolopenai.IsCodexToolCallItemType(typ) }
 
 // IsCodexToolCallInputType recognizes exact tool call-input types with
 // constrained item identity prefixes. Output types are handled separately by

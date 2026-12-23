@@ -24,7 +24,6 @@
 | pnpm | `frontend/package.json` 的 `packageManager` | `12.9.1`；本地 pnpm 按该字段自动切换 |
 | golangci-lint | `.golangci-version` | 本地和 CI 使用同一完整版本，配置在 `backend/.golangci.yml` |
 | gofumpt | golangci-lint 内置 | 使用默认规则，不开启 extra，不单独维护版本 |
-| arch-go | `tools/architecture/go.mod` | `v2.1.2`；通过 Go API 在独立工具模块中运行 |
 | dst | `tools/declorder/go.mod` | `tools/declorder` 用它重排声明并保留注释 |
 | PostgreSQL、Redis | Compose 和集成测试 | 生产必需；测试由 Testcontainers 或 Compose 提供 |
 
@@ -60,28 +59,37 @@ docker compose -f deploy/docker-compose.dev.yml up --build
 
 ### 架构检查
 
-架构检查位于独立工具模块 `tools/architecture/`，与后端应用依赖隔离：
+独立模块 `tools/architecture/` 使用 Go AST 提取所有手写文件的导入路径、行号和测试构建约束，覆盖测试、平台文件、`embed` 和 `wireinject`。生成文件跳过。空扫描、导入解析失败或 Go 文件符号链接会使检查失败。
 
-- 规则组成：`catalog.go` 登记技术库、模块协作、纯叶子包、平台和文件许可；`policy.go` 按目录角色复用约束；arch-go 执行静态依赖检查。同一模块同时运行[后端文件布局检查](#backend_file_layout)。
-- 继承与登记：辅助子包继承父目录角色；未登记的顶层模块与平台仅允许极少基础标准库，新增业务或 I/O 依赖需先登记。任意嵌套命名（如 `postgres`）不会自动获得适配层权限。
-- 扫描范围：读取全部手写 Go 文件（含测试、构建标签、平台文件和 `wireinject`），跳过生成代码。静态检查不代替各构建组合的实际编译与运行验证。
-- 执行入口：`make lint-go` 第一步以 `-count=1` 运行架构检查（避免跨模块源码缓存命中），并验证正反例夹具、扫描覆盖和许可使用方测试。CI 的 `go-lint` 和推送前快检均运行此步骤；架构白名单不放进 golangci-lint。
+`make lint-go` 先在该模块执行 `GOWORK=off go test -count=1 ./...`，再运行 golangci-lint。推送前快检对后端 Go 文件、依赖或架构工具的改动都会禁用测试结果缓存，重扫全部后端。模块内还独立运行[文件布局检查](#backend_file_layout)和[协议场景归属检查](#protocol_conversion_testing)。
+
+`policy.go` 识别包角色并逐条判断导入，`check.go` 按源文件、行号、目标与原因报告违规。辅助子包继承所属角色。嵌套目录仅取名为 `postgres` 不会获得存储权限。未知顶层模块或平台只能使用少量基础标准库。修改许可时按下表选择范围。
+
+| 变更 | 登记方式 | 隔离要求 |
+| --- | --- | --- |
+| 业务核心新增协作 | 在 `business.go` 的 `coreDependencies` 登记来源到目标的方向，路径相对 `internal/` | 授权不包含反向依赖、目标子包和目标适配层。设置参与者可读取 `settings`，对应的组合写入依赖只属于 `settings/composite` |
+| 提供共享契约 | 提供方在 `sharedContracts` 声明准确路径，普通业务包可直接复用 | 目录名或纯计算属性不会自动公开契约。专用叶子和平台仍按各自规则判断 |
+| 适配层与技术库 | 共享能力按角色声明，特有依赖在 `packageImports` 按来源范围登记。技术库、专用叶子与平台见 `catalog.go` | `Production` 供生产和测试使用，`Tests` 仅给测试追加权限。一般路径精确匹配，尾部 `/` 仅匹配子包，`/...` 包含自身及子包 |
+| 测试专用资源 | 在 `exceptions.go` 的 `testImports` 或 `integrationImports` 按准确来源包和目标登记 | 仅 `_test.go` 可用。集成许可要求关闭 `integration` 时约束不可满足，开启时至少有一种有效组合，文件名不能代替构建标签 |
+| 必须限制到文件的特殊能力 | 在 `filePermissions` 记录精确源文件和目标，说明扩大到整个包的风险 | 仅限跨模块资金事务、特殊出站客户端、纯包特定 I/O 等需要隔离的能力。内部目标用仓库模块相对路径，外部目标用完整导入路径 |
 
 ### 通用规则与文件许可
 
-- 分层隔离：核心不依赖旧实现、框架或存储实现；HTTP 适配层经用例访问数据，不直连数据库。上游平台互不导入；技术包不反向读取完整 config 或业务 service；旧包路径和 `legacybridge` 全局禁止。
+- 业务核心通过接口接收具体实现，不能反向依赖框架、HTTP 入口或存储实现。HTTP 生产代码经用例访问数据，不能导入 `database/sql`、Ent、业务存储实现或 `infra/postgres`、`infra/redis` 及子包。
+- 上游平台互不导入。网关的目标协议适配器不能直接调用另一个目标协议适配器。技术包不反向读取完整配置或业务服务。旧包路径和 `legacybridge` 全局禁止。
 - 装配边界：`app` 负责装配，`bootstrap` 与 `lifecycle` 保持独立范围；`setup` 仅入口文件引用精简 bootstrap；业务模块不能反向依赖 `app`。综合设置新增字段时在静态参与者中声明唯一所有者以保持原子保存，提交后应用失败需显式标记已持久化。
-- 纯包白名单：`protocol` 等纯角色仅允许白名单标准库（解析、编码、`encoding/json/v2`、`jsontext`、同步、测试与流接口），文件或 HTTP 测试按单文件许可且不继承。`ipmatch` 与 `urlpolicy` 额外允许 `net` 类型；`golang.org/x` 之外的第三方库须显式许可。
+- 纯包白名单：`protocol` 等纯角色仅允许白名单标准库（解析、编码、`encoding/json/v2`、`jsontext`、同步、测试与流接口），特殊文件或 HTTP 访问须精确授权。`ipmatch` 与 `urlpolicy` 额外允许 `net` 类型。第三方库（含 `golang.org/x`）须按角色或特定用途登记。
 - 协议子包与测试夹具：`protocol` 下子包须在 `leafDependencies` 登记内部依赖，且 `Production` 包含包自身路径供外部测试包导入。`protocol/testkit` 及其子目录先匹配 `fixture` 角色以使用 `os`、`embed` 和 `net/http`，纯包测试经它读取内嵌夹具。
-- 文件级许可：历史依赖按精确源文件和 import 登记，同目录新文件与子包不继承。规则变更须同时验证无标签和 `integration` 两个集合；删除或迁出文件后须同步移除过时许可（使用方测试会拒绝多余条目），并核对删后重建同名文件、旧文件增禁导、同目录新文件及非法子包四种场景。
+- 普通生产代码不得导入 `testkit`、`internal/testutil` 或跨模块集成夹具。已登记的夹具目录可以包含不带 `_test.go` 后缀的辅助代码。新增同包、同类的迁移集成测试可复用存储依赖。
+- 同包拆分或改名时沿用普通包级规则。文件例外迁移或删除时要同步清理陈旧授权，保留真实使用者及相邻文件、同名文件改用其他依赖、子包越界的回归测试。修改规则须验证无标签与 `integration` 两个集合。
 - 人工审查范围：静态检查无法发现 `io`/`net` 副作用、通过接口绕过业务用例或借已有 import 扩大耦合，需在代码审查时把关。
 
-同类基础能力收敛为单一默认实现，模块范围与例外许可由 `tools/architecture/policy.go` 锁定：
+以下基础能力在各模块中采用统一的默认实现。
 
 | 能力 | 默认实现 | 受限例外与门禁 |
 | --- | --- | --- |
-| JSON 解析与改写 | `encoding/json`（纯包同时允许 `encoding/json/v2` 与 `jsontext`），安全敏感与计费用量载荷先经 `protocol/wirejson` 校验重复键与大小写冲突 | `tidwall/gjson` 与 `sjson` 仅限 `gateway`、`protocol`、`upstream` 报文层及已登记的单文件许可 |
-| 出站 HTTP 客户端 | `infra/httpclient` 共享标准库连接池 | `imroc/req/v3` 仅限共享浏览器指纹池与已登记的 Cloudflare 站点客户端，详见[上游出站传输安全](upstream_transport_security.md) |
+| JSON 解析与改写 | `encoding/json`（纯包同时允许 `encoding/json/v2` 与 `jsontext`），安全敏感与计费用量载荷先经 `protocol/wirejson` 校验重复键与大小写冲突 | `tidwall/gjson` 与 `sjson` 仅限 `gateway`、`protocol`、`upstream` 报文层及已登记的观测、审核、探针和测试例外 |
+| 出站 HTTP 客户端 | `infra/httpclient` 共享标准库连接池 | `forbidigo` 禁止直接构造 `http.Client`/`Transport` 或使用 `http.Default*`；`imroc/req/v3` 仅限共享浏览器指纹池与已登记的 Cloudflare 站点客户端，详见[上游出站传输安全](upstream_transport_security.md) |
 | WebSocket 与配置解码 | `coder/websocket`、`gopkg.in/yaml.v3` | 架构门禁拒绝引入同类替代库 |
 | 后端生产日志 | `infra/telemetry/logging`（Zap）与 `log/slog` | `internal/` 非测试文件禁止直接导入标准库 `log`（`telemetry/logging/logger.go` 桥接除外） |
 | 进程内缓存与非加密哈希 | 固定小集合用 `pkg/querycache.TTLMap`，高基数限容缓存用 `dgraph-io/ristretto` | 大载荷消息摘要用 `cespare/xxhash/v2`，确定性短键种子与 PostgreSQL 咨询锁保留标准库 `hash/fnv` |
@@ -91,15 +99,15 @@ docker compose -f deploy/docker-compose.dev.yml up --build
 | 模块 | 核心边界与专项约束 |
 | --- | --- |
 | `plugin` | 核心可引用独立 SDK 的 manifest、索引与生成 proto 类型；go-plugin、gRPC、进程、包文件与测试宿主归适配或测试层；禁止核心引用 SDK 运行时与文件实现 |
-| `creative` | 核心、HTTP、PostgreSQL、Redis 与平台适配层分角色门禁；创作台生图执行经 `app` 装配复用 `gateway/media` 与 `gateway/provider/imageforward`；任务资金存储参与者不自启也不提交事务 |
+| `creative` | 核心、HTTP、PostgreSQL、Redis 与平台适配层分角色门禁；创作台生图执行经 `app` 装配复用 `gateway/generation` 与 `gateway/provider/images`；任务资金存储参与者不自启也不提交事务 |
 | `billing` | PostgreSQL 与 Redis 适配层不互继承存储客户端权限；同连接资金参与和跨存储读取限定至具体文件与目标包；公告与用户读取直接使用 `identity` 数据 |
 | `identity`、`team`、`apikey` | 仅测试使用的私有转接放进匹配标签的 `_test.go`，生产代码不保留算法副本 |
-| `usage`、`audit`、`ops` | 用户、Key、团队用量 SQL 参与函数复用调用方连接（禁逐条查或分页后排序）；核心不依赖旧实体、Gin 或具体存储；`querycache` 与 `logevent` 按纯包约束；历史许可精确到文件与 import |
+| `usage`、`audit`、`ops` | 用户、Key、团队用量 SQL 参与函数复用调用方连接（禁逐条查或分页后排序）；核心不依赖旧实体、Gin 或具体存储；`querycache` 与 `logevent` 按纯包约束；跨模块存储参与限定到文件与目标包 |
 | `upstream` | 具体平台互不导入，不接收旧 Provider、Gin 或完整 config；共享 Google 认证在 `upstream/internal/googleauth`，纯报文转换在 `protocol`，授权会话与凭据持久化在 `provider`，重试时机由 `gateway` 决策 |
 | `notification`、`site`、`moderation`、`search` | 邮件凭据归 `identity`，阈值归 `billing`，审核跨身份事务复用 SQL 连接，文件读取归 `site/filesystem`，搜索 HTTP 与 Redis 分离；适配层不复制核心状态或算法 |
 | `gateway` | `gateway/execution` 叶子包定义请求值与 `Execute`，禁反导根执行器、`text` 或适配层；提供商循环、同提供商恢复与协议转换各保唯一实现；执行适配层仅负责单步调用与数据整理 |
 | `scheduler` | 评分、排序、会话与等待不依赖旧实体、Gin 或存储客户端；`scheduler/rediscache/codec` 维护缓存编解码格式，详见[提供商调度与缓存一致性](../architecture/provider_scheduling_and_cache.md) |
-| `payment`、`promotion` | `payment` 根包不直接依赖 Ent、config 或 Wire；billing 值、套餐 HTTP 复用和微信身份辅助按文件与 import 单独许可，不继承 |
+| `payment`、`promotion` | `payment` 根包不直接依赖 Ent、config 或 Wire；计费核心依赖与套餐、身份 HTTP 适配权限按来源角色分开声明 |
 | 纯规则包 | `pricing`、`capability`、`clientmeta` 等仅用白名单标准库（含 `crypto/sha256`、`encoding/binary`、`iter`），禁止文件或网络读取 |
 | `gateway/provider/transport` | 传输测试随本包运行，不继承旧 repository 测试许可 |
 
@@ -216,9 +224,9 @@ make -C backend generate
 | --- | --- | --- |
 | 开发 | 局部命令 | 改动所在的包或组件 |
 | 推送 | `pre-push` hook，等同 `make check` | 按改动文件选择的快检，在当前工作区执行 |
-| CI | `.github/workflows/verification.yml` | PR 和版本 tag 的 lint、单元、集成、前端和脚本检查，版本 tag 另跑构建 |
+| CI | `.github/workflows/ci.yml` | 全量 lint、单元、集成、前端、构建和脚本检查 |
 | 协议实验室 | `.github/workflows/protocol-lab.yml`、`make test-clientlab` | 协议、网关、上游或实验室改动触发的 PR、每晚定时和手动运行真实 CLI 客户端测试 |
-| 本地全量 | `make verify` | 本地执行 lint、测试、构建及安装器检查，需要 Docker |
+| 本地全量 | `make verify` | 与 `ci.yml` 相同的检查，需要 Docker |
 
 ### 测试分层与夹具
 
@@ -243,6 +251,12 @@ make -C backend generate
 
 <a id="protocol_conversion_testing"></a>
 ### 协议转换测试与缺陷回归
+
+全协议[执行矩阵](../../backend/internal/app/testdata/golden/execution_matrix.tsv)以单个启用目标枚举原生与可转换组合，区分 Gemini 对话、生图、编辑和 OpenAI 的不同 OAuth 身份。未列出的组合须拒绝。该矩阵表示协议资格，提供商与最终模型还需满足实际执行条件。
+
+`TestGatewayExecutionMatrix` 对每个可达组合建立独立子测试，使用应用路由、合成凭据和本地 HTTP 或 WebSocket 上游检查请求、响应及完成记录。新增操作需在 `executionRoute.execute` 或相应场景中提供测试输入、交付标记和完成判据。辅助操作由 `TestExecutionEvidence` 检查测试归属。
+
+运行 `python3 tools/check_gateway_mutations.py` 验证关键回归用例。脚本先在原代码运行指定测试，再用临时 Go overlay 单独引入错误。只有目标用例确实失败才通过，编译错误、找不到测试或替换位置失效均会导致检查失败。脚本无需真实凭据，不更改源码与黄金文件。
 
 协议转换与网关兼容路由按 T1 到 T6 分六层验证。T1 到 T5 为无标签单元测试，无需 Docker 与外网；T6 驱动真实 CLI 客户端子进程，默认跳过，推送前快检 `tools/check_changed.py` 不启动 T6。
 
@@ -300,35 +314,35 @@ Q3、M1 与脚本化上游共用[严格请求规则](../../backend/internal/prot
 | --- | --- |
 | 任意文件 | `git diff --check` |
 | `docs/**` 或应用源码/脚本 | `python3 tools/check_docs.py`（Project Doc 索引、相对链接与 `@project-doc` 代码锚点） |
-| `backend/**/*.go` | Go 格式、arch-go，改动包的 golangci-lint（`--new-from-rev`，带 integration 标签）和 `go test` |
+| `backend/**/*.go` | Go 格式、全量架构检查，改动包的 golangci-lint（`--new-from-rev`，带 integration 标签）和 `go test` |
 | `backend/go.mod`、`backend/go.sum` | 同上，lint 和测试范围扩大到整个模块 |
-| `tools/architecture/` | 重新扫描后端源码，执行架构和文件布局检查，禁用 Go 测试结果缓存 |
+| `tools/architecture/` | 重新扫描后端源码，执行依赖、文件布局与协议场景归属检查，禁用 Go 测试结果缓存 |
 | `frontend/src`、`frontend/public` | 全量前端格式、ESLint、注释、依赖、UI token、类型和检查脚本测试；应用测试用 `vitest related`，删除源文件时运行完整 Vitest |
 | `frontend` 下的其他文件 | 完整前端静态检查、检查脚本测试和 Vitest；package、锁文件或 workspace 配置改动时先冻结安装 |
 | `backend/internal/pkg/locale/*.json` | 引用这些文件的前端测试 |
 | `deploy/`、`tools/goreleaser*` | `make test-scripts` |
 | `tools/*.py`、`tools/declorder/`、`.githooks/` | `make test-tools` |
 
-包级单测复用 Go 缓存，架构测试以 `-count=1` 每次重扫。CI 与 Verification 的触发器和检查范围见下节。确需跳过可用 `git push --no-verify`。手动执行 `make check` 可传 `BASE=<提交>`。
+包级单测复用 Go 缓存，架构测试以 `-count=1` 每次重扫；集成测试、前端生产构建与下游调用方由 CI 覆盖。确需跳过可用 `git push --no-verify`；手动执行 `make check` 可传 `BASE=<提交>`。
 
 ### CI 与本地全量验证
 
-`.github/workflows/ci.yml` 在 push 和 pull request 上运行完整 CI。`.github/workflows/verification.yml` 在 pull request 和 `v*` tag 上运行发布验证。CI jobs 使用与本地相同的 Make targets。
+`.github/workflows/ci.yml` 在每次 push 和 PR 并行运行以下 job（设置 `GOFLAGS=-count=1`，同分支新提交取消旧运行）：
 
 | job | 内容 |
 | --- | --- |
-| `plugin-sdk` | Go SDK 与 Web SDK 静态检查、测试和 proto 重生成检查 |
-| `go-lint` | `make check-docs`、`make lint-go`、`make test-tools` 和变更 Go 文件格式检查 |
+| `go-lint` | `make check-docs`、`make lint-go`、`make test-tools`、`make fmt-go-check` |
+| `plugin-sdk` | 独立 Go SDK 的 lint、测试和 proto 重生成检查，Web SDK 的格式、类型、构建测试及最小 Vue SFC 消费夹具 |
 | `go-test` | `make test-go` |
 | `go-integration` | 安装 PostgreSQL 18 客户端，再执行 `make test-integration` |
 | `frontend` | `make lint-frontend`、`make test-frontend` |
 | `build` | `make build`、`make test-embed` |
-| `scripts` | 在 macOS 15 Intel 执行器上运行 `make test-scripts`，覆盖 Bash 3.2 和 BSD 工具 |
+| `scripts` | 在 macOS 15 Intel 执行器上运行 `make test-scripts`，覆盖系统自带的 Bash 3.2 和 BSD 工具。Apple Container 命令使用测试替身，无需原生 ARM64 运行时 |
 | `installer` | `make test-installer`，Linux 安装器依赖 Bash 4+ 和 `sha256sum` |
 
-`verification.yml` 为版本 tag 运行 SDK 构建夹具和嵌入式服务构建检查。`protocol-lab.yml` 在相关协议、网关、上游、实验室或 `tools/clientlab` 改动的 PR、每晚定时和手动触发时运行固定及最新依赖场景。Go 缓存按 lint、test、build 分组，Node 包管理器缓存由 `actions/setup-node` 管理。
-
-本地全量验证使用 `make verify`，串行运行 lint、工具测试、单测、集成测试、构建、嵌入测试、脚本测试和安装器测试。运行需要 Docker、PostgreSQL 18、`golangci-lint`、Python 3.10+；macOS 脚本检查使用容器。
+- CI 缓存：`setup-go` 分 `lint`、`test`、`build` 三组（键含组名、`go.sum`、`.golangci-version` 与 SHA），`main` push 保存，`go-integration` 与 `protocol-lab` 复用 `test` 组；Node 缓存归 `setup-node`。
+- 协议实验室 CI：`protocol-lab.yml` 在 `protocol`、`gateway`、`upstream`、`app/*lab*` 或 `tools/clientlab` 改动的 PR、每晚定时和手动触发时运行：`pinned` 跑锁文件版本，`latest` 仅在定时与手动时跑最新或指定版本且不阻塞合并。
+- 本地全量：`make verify` 串行跑 lint、plugin-proto-check、test-tools、test、test-integration、build、test-embed、test-scripts、test-installer（遇错即停；需 Docker、PG 18、`golangci-lint`、Python 3.10+，macOS 走容器）。
 
 常用局部验证命令：
 
@@ -364,10 +378,10 @@ make security
 | 用量与观测 | 真实队列、事务、取消事件和查询次数证据，仅编译或跳过无效 |
 | 上游平台 | 分别验证 HTTP 提交、语义输出、可重试窗口和已观测用量；涉及协议转换或非标准线格式时同步覆盖 `protocol/testkit` 定律与脱敏录制语料，本地夹具不代替真实供应商验证 |
 | 通知、站点、审核、搜索 | 真实 SMTP/TLS 夹具、页面文件访问边界、PG 审核回滚、Redis 预占释放、配置交错与有界关闭 |
-| 网关 | 核对实际输出、HTTP 提交和重试窗口，协议选路、回退与流转换改动须通过 `TestProtocolLab` 与 `make test-clientlab`；对完成队列、模型快照、WS/Live、规则发布跑定向 `-race`；共享第三方全局设置的顶层测试可分开执行并保留日志 |
+| 网关 | 核对实际输出、HTTP 提交和重试窗口，协议选路、回退与流转换改动须通过 `TestProtocolLab` 与 `make test-clientlab`；对完成队列、模型快照、WS、规则发布跑定向 `-race`；共享第三方全局设置的顶层测试可分开执行并保留日志 |
 | 创作台 | 真实 PG 验证写任务表失败回滚与旧请求 ID 重放；本地夹具代替收费生成；分别验证元数据、输出保存（失败不重调上游）和资金变化，临时 Redis 故障不直接判结果丢失 |
 | 调度 | 兼容报文验证存储格式；核对实际资源数量以验证取得、故障放行、重复释放、锁过期继任和取消 |
-| 纯规则与目录 | 直接传值测试规则，并在调用方验证平台选择、失败取消和热更新；组合测试对照前端 fixture 校验完整管理员目录 JSON、28 项顺序与 TS 类型，禁改夹具掩盖差异 |
+| 纯规则与目录 | 直接传值测试规则，并在调用方验证平台选择、失败取消和热更新；组合测试对照前端 fixture 校验完整管理员目录 JSON、26 项顺序与 TS 类型，禁改夹具掩盖差异 |
 | 推广与支付 | 真实 PG 验证 Promo、返利、订单履约与退款短事务；本地夹具模拟渠道；回退新退款代码前须核实并保留 `REFUND_PREPARED` 记录，不可直接替换二进制重退 |
 | 备份与维护 | 隔离 PG、本地 S3/HTTP 夹具与临时可执行文件；恢复覆盖提交、SQL 失败回滚、输入中断和取消；系统锁覆盖同业务 ID 不同认领版本；初始化与维护命令验证退出前释放连接，Wire 可重复生成，Ent 与已发布 SQL 不变 |
 | 装配与环境 | 覆盖无标签、`integration`、`wireinject`、`embed` 和多 OS 文件选择；备份恢复需 PATH 中有 PG 18 的 `pg_dump`/`psql`；时间戳断言对比库内读回值（Ent 内存纳秒值不可直接对比 PG 微秒值） |
@@ -416,14 +430,9 @@ make security
 
 - 格式化步骤：`tools/format_go.py` 校验 `golangci-lint` 版本，经 `tools/declorder` 重排[声明顺序](#backend_declaration_order)，再跑 `golangci-lint fmt --config backend/.golangci.yml`（检查加 `--diff`）。
 - 格式化规则：启用 gofumpt 默认规则、gci 分组（标准库、第三方、本仓库）及 gofmt 重写（`interface{}` -> `any`、`a[b:len(a)]` -> `a[b:]`）。
-- 筛选范围：处理后端和工具模块下暂存、未暂存与未跟踪的完整 Go 文件；跳过已删文件、符号链接、`vendor`、`node_modules` 和 `package` 前带 `// Code generated ... DO NOT EDIT.` 的生成文件（手写 Ent schema 正常格式化）。命令不修改 Git 暂存区，部分暂存文件须逐块核对后重新暂存。
-- 已提交检查：`make fmt-go-check BASE=<基准提交>` 按 `BASE..HEAD` 检查（干净工作区亦生效）。PR 的 Verification 取目标分支与源提交的共同祖先。基准无效时直接失败。
-- 静态检查范围：`make lint-go` 带 `integration` 标签检查全部手写文件，`make test-embed` 检查 embed 文件。启用 `errcheck`、`gosec`、`govet`、`staticcheck`、`whitespace`、`unconvert`、`copyloopvar`、`usestdlibvars`、`intrange` 与 `nolintlint`（`//nolint` 须注 linter 名和原因）。
-- 注释与风格规则：`godot` 要求顶层文档注释以 `.` 或 `。` 结尾（`@project-doc` 与 `// GET /api/...` 除外）；`revive` 查接收者名、多余 import 别名、`TestMain` 多余 `os.Exit` 及冗余 `if`/`else`；`gocritic` 启 `assignOp`、`captLocal`、`emptyStringTest` 等项。
-
 - 筛选范围：处理后端和工具模块下暂存、未暂存与未跟踪的完整 Go 文件；跳过已删文件、软链、`vendor`、`node_modules` 及 `// Code generated ... DO NOT EDIT.` 生成文件（Ent schema 照常格式化）。不改暂存区，部分暂存文件须核对后重暂存。
 - 已提交检查：`make fmt-go-check BASE=<基准提交>` 按 `BASE..HEAD` 检查（干净工作区亦生效）。CI PR 取目标分支与源提交共同祖先；普通 push 比较推送前后；新分支首推比较默认分支共同祖先；默认分支首推比较空树；基准无效时直接失败。
-- 静态检查：`make lint-go`（含 `integration`）查手写文件，`make test-embed` 查 embed；启 `errcheck`、`gosec`、`govet`、`staticcheck`、`whitespace`、`unconvert`、`copyloopvar`、`usestdlibvars`、`intrange`、`nolintlint`（注原因）。
+- 静态检查：`make lint-go`（含 `integration`）查手写文件，`make test-embed` 查 embed；启 `errcheck`、`forbidigo`、`gosec`、`govet`、`staticcheck`、`whitespace`、`unconvert`、`copyloopvar`、`usestdlibvars`、`intrange`、`nolintlint`（注原因）。
 - 注释与风格：`godot` 要求顶层注释以 `.` 或 `。` 结尾（`@project-doc` 与 `// GET /api/...` 除外）；`revive` 查接收者名、多余别名、`TestMain` `os.Exit` 与冗余分支；`gocritic` 启 `assignOp`、`captLocal`、`emptyStringTest` 等。
 - 现代写法检查：`modernize` 要求使用 `min`、`max`、`slices.Contains`、`maps.Copy`、`sync.WaitGroup.Go` 和 `errors.AsType`；会改 JSON/字段类型/测试 context 行为的规则以及 Go 1.26+ 新语法已关闭。
 - 具名指针错误：被调函数返回具体指针（如 `*BetaBlockedError`）而外层返回 `error` 时，勿将 `if err := f(); err != nil { return err }; return nil` 简化为 `return f()`，加 `//nolint:revive` 说明防 typed-nil。
@@ -438,11 +447,10 @@ make security
 
 以 upstream 单个 PR 或 commit 为最小审查单位，逐项保留 fork 在产品、计费、安全与部署上的设计。解决冲突后运行对应测试并按 Conventional Commits 提交，`SYNC.md` 仅留本地。
 
-同步上游时保留本 fork 的约定。
+两条 fork 专属规则：
 
 1. 上游新增 `backend/migrations/` 文件时，按上游提交顺序将数字前缀改写为本 fork 当前最大迁移 ID 依次加一，并更新所有精确引用原文件名之处，不可照搬原名。
 2. 上游在 `README.md` 中新增的工程文档不直接并入 README，改归入 `docs/` 对应 Project Doc 或用户手册。
-3. 合并 GitHub Actions 变更时，保留本 fork 的版本 tag 构建规则。GitHub 按分支读取工作流，旧分支还保存着原来的构建任务。仓库设置中保持 `CI` 和 `custom-image` 停用，并保留 `main` 上的 `ci.yml` 供 GitHub 记录停用状态。
 
 同步完成后除核对 `git diff upstream/...` 外，还须检查迁移顺序、默认配置、i18n、生成文件、部署样例、文档链接和安全扫描，确保已有 fork 改动未被静默回退。
 
@@ -455,18 +463,18 @@ make security
 网关发版前由 `tr-release` 分别核对 Go SDK 与 Web SDK 相对各自最近版本的源码变化，并直接完成必要的 SDK 发布（无独立 SDK 发布 CI）：
 
 1. 版本策略：两个 SDK 各自维护 `0.x.y`，兼容修复递增 `y`，新增能力或不兼容变更递增 `x`；纯测试、格式和开发文档变化不单独发版，审阅者须逐项说明交付影响。
-2. 固定顺序。SDK 版本准备通过推送前快检并推送后，再固定网关与 SDK 的发布 SHA。Go SDK 使用模块标签与非 Latest GitHub Release。Web SDK 发至 npm 并打独立来源标签。
+2. 固定顺序：SDK 版本准备先提交并通过 CI，再固定网关与 SDK 的发布 SHA。Go SDK 使用模块标签与非 Latest GitHub Release；Web SDK 发至 npm 并打独立来源标签。
 3. 完整性校验：网关发版必须携带仓库外的 SDK 审阅文件，脚本核验远端版本、来源提交、Go 公共代理下载与 npm 完整性；缺失、冲突或部分发布均阻断打标。重试时复用已完成的 SDK 发布，不覆盖旧标签或重复发包。
 
 ### Release Workflow 与公告
 
-`.github/workflows/release.yml` 在推送新建的 `v*` 版本 tag 后构建并发布。精简模式由仓库变量 `SIMPLE_RELEASE` 控制。
+`.github/workflows/release.yml` 由 `v*` tag 或手动 dispatch 触发：
 
 - 二进制与归档：标准发布只构建一次前端，再并行编译 Linux、Windows、macOS 五个 Go 目标，经 `tools/goreleaser_prebuilt.sh` 导入 GoReleaser（`tokenrouter` build ID），生成五个含 `tokenrouter` 的归档与 `checksums.txt`。
 - 镜像与精简发布：每架构镜像仅构建一次并复用 Linux 二进制，同时打 GHCR 与可选 DockerHub 标签（未配 DockerHub 不创建占位镜像）。simple release 跳过二进制矩阵仅构建精简镜像。
 - 版本回写：从 annotated tag 正文读取 release notes，发布成功后将 `backend/cmd/server/VERSION` 同步回默认分支。
 - Discord 公告：`release` 与 `sync-version-file` 成功后（含 simple），`notify-discord` 经 `DISCORD_RELEASE_WEBHOOK_URL` 与 `tools/notify_discord_release.py` 发公告与链接（拒草稿、截断、禁提及）。
 - 公告异常处理：缺少 Secret 警告跳过，发送失败仅警告不令发布失败；超时须人工核查，重跑会再发一条。仓库提交动态另由 push Webhook 推送。
-- 发布核对。发布前确认提交已推送、推送前快检通过、迁移符合单实例整体升级流程且备份已验证。发布后核对 tag 的 Verification、Release、镜像、二进制、`VERSION` 回写及部署冒烟测试。
+- 发布核对：发布前确认提交已推送、CI 全绿、迁移符合单实例整体升级流程且备份已验证；发布后核对 Release、镜像、二进制、`VERSION` 回写及部署冒烟测试。
 
 相关文档：[总览](../project_overview.md)、[架构](../architecture/system_architecture.md)、[配置](../interfaces/configuration.md)、[迁移](deployment_and_migrations.md)与[升级](upgrade_notes.md)、[目录](index.md)。

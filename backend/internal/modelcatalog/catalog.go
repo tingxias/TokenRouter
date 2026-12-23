@@ -32,10 +32,6 @@ import (
 // versioned catalog; callers apply supplements before publication and keep
 // published catalog maps and shared price values read-only for existing views.
 
-// RemoteURL identifies the complete models.dev catalog endpoint used when
-// configuring the application's remote catalog loader.
-const RemoteURL = "https://models.dev/experimental/v2.0/api.json"
-
 // offlineData and modelSupplements provide the catalog and official supplement
 // inputs shipped with each binary.
 var (
@@ -80,8 +76,8 @@ type CostTier struct {
 	} `json:"tier"` // context price activation threshold
 }
 
-// Entry contains model attributes, source prices, and catalog schedules.
-// Attributes remain available when prices are missing.
+// Entry contains attributes and prices. Attributes remain available when
+// prices are missing.
 type Entry struct {
 	Model            string            `json:"model"`                        // complete catalog model identity
 	Provider         string            `json:"provider"`                     // catalog service provider identity
@@ -90,8 +86,8 @@ type Entry struct {
 	Attributes       Attributes        `json:"attributes"`                   // model display and control values
 	AttributeSources map[string]string `json:"attribute_sources,omitempty"`  // supplemental attribute source labels
 	// Cost, Tiers, Fast, and media prices can share pointers, maps, and slices
-	// with a published catalog entry. Lookups copy attribute data, and
-	// Index.Search copies mutable prices and schedules for each returned row.
+	// with a published catalog entry. Lookups copy attributes, and Index.Search
+	// copies mutable prices and schedules for each returned row.
 	Cost                 Cost                          `json:"-"` // base catalog token prices
 	Tiers                []CostTier                    `json:"-"` // ordered context price tiers
 	Fast                 *Cost                         `json:"-"` // optional fast mode prices
@@ -153,16 +149,16 @@ type sourceProvider struct {
 	Models map[string]sourceModel `json:"models"` // models keyed by exact ID
 }
 
-// sourceModel decodes attributes, prices, and schedules for one catalog record.
+// sourceModel decodes the attributes and source-unit prices of one catalog record.
 type sourceModel struct {
 	ExplicitCacheTTL     []string                      `json:"-"`                  // declared explicit cache TTL labels
+	TimePricing          *DailyPricingSchedule         `json:"-"`                  // normalized time-of-day schedule
 	VideoPrices          map[string]float64            `json:"-"`                  // USD per output second by resolution
 	ImagePrices          map[string]float64            `json:"-"`                  // USD per output image by size
 	ImagePricesByQuality map[string]map[string]float64 `json:"-"`                  // Per-image output rates by quality and resolution.
 	InputPricePerImage   *float64                      `json:"-"`                  // Per source image, independent of tokens.
 	Protocol             string                        `json:"-"`                  // resolved primary upstream protocol
 	ServicePrices        []ServicePrice                `json:"-"`                  // normalized service-tier rates
-	TimePricing          *DailyPricingSchedule         `json:"-"`                  // normalized time-of-day schedule
 	Operation            json.RawMessage               `json:"type"`               // optional operation metadata
 	Provider             json.RawMessage               `json:"provider"`           // optional model-specific SDK declaration
 	Name                 string                        `json:"name"`               // catalog model display name
@@ -201,9 +197,6 @@ type sourceModel struct {
 	Cost struct {
 		Cost             // catalog base token prices
 		Tiers []CostTier `json:"tiers"` // explicit context price tiers
-		// Over200K supplies a compatibility tier at 200,000 tokens when Tiers
-		// is empty. Explicit tiers take precedence over this historical field.
-		Over200K *Cost `json:"context_over_200k"`
 	} `json:"cost"` // source catalog pricing object
 	// Experimental carries optional mode pricing as raw JSON. entry reads Fast
 	// prices from object values and leaves other representations unconsumed.
@@ -287,6 +280,8 @@ func Offline() ([]byte, error) {
 // Public metadata can resolve attributes for that bare name when all provider
 // records agree on one canonical identity. Callers apply supplements to the
 // returned mutable catalog before sharing its maps through views or indexes.
+// New callers should use ParseV2; this v1 wrapper remains temporarily until
+// remaining v1 test fixtures in other packages migrate.
 func Parse(body []byte) (*Catalog, error) {
 	var source sourceCatalog
 	if err := json.Unmarshal(body, &source); err != nil {
@@ -495,8 +490,6 @@ func (c *Catalog) FirstPartyAliases(model string) []string {
 // source-unit price values. Zero limits become unknown attributes, while
 // negative limits and invalid capabilities or prices reject the record.
 //
-// Explicit context tiers take precedence over the historical context_over_200k
-// field, which supplies a 200,000-token tier when explicit tiers are absent.
 // Tiers are sorted and validated for positive, distinct thresholds so pricing
 // consumers receive ordered values. Optional Fast prices are decoded from an
 // experimental object and remain absent when that mode is unspecified.
@@ -531,6 +524,7 @@ func (m sourceModel) entry(id, provider string) (Entry, error) {
 		Attachment:             m.Attachment,
 		Responses:              m.Responses,
 		Media:                  m.Media,
+		Operation:              optionalCatalogString(m.Operation),
 	}
 	if m.Name != "" {
 		attrs.DisplayName = &m.Name
@@ -539,15 +533,6 @@ func (m sourceModel) entry(id, provider string) (Entry, error) {
 		return Entry{}, err
 	}
 	e := Entry{Model: id, Provider: provider, Canonical: m.Canonical, Source: "models.dev", Attributes: attrs, Cost: m.Cost.Cost, Tiers: m.Cost.Tiers, ServicePrices: m.ServicePrices, TimePricing: m.TimePricing, VideoPrices: m.VideoPrices, ImagePrices: m.ImagePrices, ImagePricesByQuality: m.ImagePricesByQuality, InputPricePerImage: m.InputPricePerImage, ExplicitCacheTTL: slices.Clone(m.ExplicitCacheTTL)}
-	// The compatibility field names a fixed context threshold. Materialize that
-	// threshold for tier consumers when the catalog has supplied no explicit
-	// tier list.
-	if len(e.Tiers) == 0 && m.Cost.Over200K != nil {
-		tier := CostTier{Cost: *m.Cost.Over200K}
-		tier.Tier.Type = "context"
-		tier.Tier.Size = 200000
-		e.Tiers = []CostTier{tier}
-	}
 	var experimental struct {
 		Modes map[string]struct {
 			Cost *Cost `json:"cost"` // optional mode token prices
@@ -595,8 +580,8 @@ func validateCost(cost Cost) error {
 func normalize(value string) string { return strings.ToLower(strings.TrimSpace(value)) }
 
 // Lookup searches candidates in order and copies the first entry's attributes
-// and attribute source labels. Price pointers, schedules, and tier slices stay
-// catalog-owned, so callers copy them before mutation.
+// and attribute source labels. Price pointers and tier slices still belong to
+// the catalog; callers copy them before mutation.
 func (c *Catalog) Lookup(candidates []string) (Entry, bool) {
 	if c == nil {
 		return Entry{}, false
@@ -642,7 +627,7 @@ func (c *Catalog) LookupAttributes(model string, candidates []string) (Attribute
 
 // Rows returns entries sorted by their normalized lookup keys, including
 // qualified names and bare aliases. Attributes and source labels are copied;
-// prices, schedules, and tier slices remain shared with the catalog.
+// price pointers and tier slices remain shared with the catalog.
 func (c *Catalog) Rows() []Entry {
 	rows := []Entry{}
 	if c == nil {

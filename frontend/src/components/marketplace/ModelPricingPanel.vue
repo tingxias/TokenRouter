@@ -160,7 +160,7 @@ import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Icon from '@/components/icons/Icon.vue'
 import { useBalanceDisplay } from '@/composables/useBalanceDisplay'
-import { formatCompactTokenRange } from '@/utils/formatters'
+import { formatCompactTokenRange } from '@/utils/format'
 import {
   defaultNumberLocale,
   formatPriceNumber,
@@ -186,11 +186,10 @@ import type {
 // Selection state belongs to the mounted panel, defers detail DOM creation until
 // the first expansion, and survives collapsing its content afterward. Available
 // intervals and periods clamp stale selection indexes when pricing data changes.
-// UTC period labels use Beijing time while the original rule controls the current
-// selection and weekday eligibility. The default time choice samples the configured
-// timezone when its computed dependencies update; no timer continuously advances
-// that choice. Explicit user selections take precedence over the sampled default,
-// and only token rows apply the time and reasoning multipliers.
+// The default time choice samples the configured timezone when its computed
+// dependencies update; no timer continuously advances that choice. Explicit user
+// selections take precedence over the sampled default, and only token rows apply
+// the time and reasoning multipliers.
 
 // The model supplies a server-prepared public quote; this panel only chooses
 // display variants and never requests prices or persists its local selections.
@@ -453,8 +452,9 @@ function videoPricingRows(pricing: MarketplaceModelPricing): PricingRow[] {
   }))
 }
 
-// imagePricingRows emits image prices and source-image fees with explicit zeroes.
-// The resolved model attributes gate 4K and 8K output rows, including quality tiers.
+// imagePricingRows emits supported image-resolution prices, including finite zero values.
+// Model attributes gate 4K and 8K tiers, while invalid prices and unsupported tiers
+// stay out of the public quote rows.
 function imagePricingRows(model: MarketplaceModel): PricingRow[] {
   const pricing = model.pricing
   const supportedSizes = model.attributes?.media?.image_sizes ?? []
@@ -467,7 +467,6 @@ function imagePricingRows(model: MarketplaceModel): PricingRow[] {
       value: formatPerImage(inputPrice),
     })
   }
-
   if (pricing.image_prices_by_quality && Object.keys(pricing.image_prices_by_quality).length > 0) {
     for (const [quality, prices] of Object.entries(pricing.image_prices_by_quality)) {
       for (const [size, price] of Object.entries(prices).sort(
@@ -503,19 +502,12 @@ function imagePricingRows(model: MarketplaceModel): PricingRow[] {
   if (supportedSizes.includes('8K')) {
     values.push({ key: '8k', label: '8K', price: pricing.image_price_8k })
   }
-
   return rows.concat(
     values.flatMap((item) => {
       if (typeof item.price !== 'number' || !Number.isFinite(item.price) || item.price < 0) {
         return []
       }
-      return [
-        {
-          key: item.key,
-          label: item.label,
-          value: formatPerImage(item.price),
-        },
-      ]
+      return [{ key: item.key, label: item.label, value: formatPerImage(item.price) }]
     }),
   )
 }
@@ -597,10 +589,11 @@ interface TimeOption {
   // end is the exclusive seconds-after-midnight bound; midnight endings use 86400,
   // while the synthetic other-hours option uses zero and bypasses interval matching.
   end: number
+  displayStart: number
 }
 
-// Daily clock bounds keep the original billing intervals separate from the UTC
-// offset used to present the same instants in Beijing time.
+// SECONDS_PER_DAY converts a midnight period endpoint into an exclusive day-end
+// bound and identifies whether configured periods leave any other hours uncovered.
 const SECONDS_PER_DAY = 24 * 60 * 60
 const BEIJING_OFFSET_SECONDS = 8 * 60 * 60
 
@@ -624,9 +617,8 @@ function periodSeconds(value: string, end: boolean): number {
   return end && total === 0 ? SECONDS_PER_DAY : total
 }
 
-// formatPeriodRange presents local clock endpoints for one continuous billing interval.
-// An end after local midnight is identified as the following day, keeping the
-// displayed interval's duration apparent even when its clock endpoints wrap.
+// formatPeriodRange keeps a shifted interval's duration visible when it crosses
+// Beijing midnight, marking the displayed endpoint as belonging to the next day.
 function formatPeriodRange(start: number, end: number): string {
   const endLabel =
     end > SECONDS_PER_DAY
@@ -675,9 +667,8 @@ const hasMaxEffortPricing = computed(
     hasPositiveValue(props.model.pricing.max_reasoning_effort_multiplier),
 )
 
-// displayTimeOffset converts UTC labels to the marketplace's Beijing clock.
-// Configured non-UTC schedules keep their own wall-clock labels and the
-// current-period calculation always keeps the original rule's timezone.
+// displayTimeOffset presents UTC schedules in Beijing time while period matching
+// continues to use the original configured timezone and clock bounds.
 const displayTimeOffset = computed(() =>
   props.model.pricing.time_pricing?.timezone === 'UTC' ? BEIJING_OFFSET_SECONDS : 0,
 )
@@ -695,13 +686,10 @@ const timeOptions = computed<TimeOption[]>(() => {
     .map((period) => {
       const start = periodSeconds(period.start_time, false)
       const end = periodSeconds(period.end_time, true)
-      // Rotate only the displayed clock and retain the full duration. The original
-      // endpoints stay available for current-period and daily coverage checks.
       const displayStart = (start + displayTimeOffset.value) % SECONDS_PER_DAY
-      const displayEnd = displayStart + end - start
       return {
         key: `${period.start_time}-${period.end_time}`,
-        label: formatPeriodRange(displayStart, displayEnd),
+        label: formatPeriodRange(displayStart, displayStart + end - start),
         multiplier: period.multiplier,
         start,
         end,
@@ -720,6 +708,7 @@ const timeOptions = computed<TimeOption[]>(() => {
         multiplier: 1,
         start: 0,
         end: 0,
+        displayStart: 0,
       },
       ...periods,
     ]
@@ -761,9 +750,8 @@ const tokenPriceFactor = computed(() => {
   return timeMultiplier * effortMultiplier
 })
 
-// The note identifies the displayed timezone and the original weekday policy.
-// If a UTC weekday period reaches the next Beijing day, give the original weekday
-// boundaries in Beijing time so the displayed weekend hours remain accurate.
+// The note explains the displayed schedule timezone and weekday policy. UTC
+// weekday periods crossing Beijing midnight receive the matching boundary note.
 const timePricingNote = computed(() => {
   const timePricing = props.model.pricing.time_pricing
   if (timeOptions.value.length === 0 || !timePricing) {

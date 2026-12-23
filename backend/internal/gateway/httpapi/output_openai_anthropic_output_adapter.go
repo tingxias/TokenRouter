@@ -13,9 +13,9 @@ import (
 	"go.uber.org/zap"
 
 	egressadapter "github.com/TokenFlux/TokenRouter/internal/egress/provider"
-	forwardcore "github.com/TokenFlux/TokenRouter/internal/gateway/forward"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/failover"
 	gatewayprovider "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
-	forward "github.com/TokenFlux/TokenRouter/internal/gateway/provider/openaiforward"
+	gatewayhealth "github.com/TokenFlux/TokenRouter/internal/gateway/provider/health"
 	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry/logging"
 	"github.com/TokenFlux/TokenRouter/internal/ops"
 	"github.com/TokenFlux/TokenRouter/internal/pkg/logredact"
@@ -39,8 +39,8 @@ import (
 // leave cleanup with their caller; interval callbacks interpret configured
 // seconds, and header/tool callbacks use current bound output and request
 // state.
-func (p *OpenAIResponseOutput) AnthropicDirectOptions(c *gin.Context, provider *gatewayprovider.ExecutionProvider) forward.NativeAnthropicOptions {
-	return forward.NativeAnthropicOptions{
+func (p *OpenAIResponseOutput) AnthropicDirectOptions(c *gin.Context, provider *gatewayprovider.ExecutionProvider) anthropic.NativeAnthropicOptions {
+	return anthropic.NativeAnthropicOptions{
 		ProviderID: provider.Record.ID,
 		UpdateWindow: func(ctx context.Context, h http.Header) {
 			if p.Observer != nil {
@@ -62,8 +62,7 @@ func (p *OpenAIResponseOutput) AnthropicDirectOptions(c *gin.Context, provider *
 			return OpenAIResponseDefaultMaxLineSize
 		},
 		StreamInterval: p.TextStreamInterval,
-		ExtractData:    anthropic.ExtractSSEDataLine, IsTerminal: anthropic.StreamEventIsTerminal,
-		Log: func(format string, args ...any) { logging.LegacyPrintf("service.gateway", format, args...) },
+		Log:            func(format string, args ...any) { logging.LegacyPrintf("service.gateway", format, args...) },
 		HandleTimeout: func(ctx context.Context, model string) {
 			if p.Observer != nil {
 				p.Observer.Core.HandleStreamTimeout(ctx, gatewayprovider.ExecutionRecord(provider), model)
@@ -73,7 +72,7 @@ func (p *OpenAIResponseOutput) AnthropicDirectOptions(c *gin.Context, provider *
 }
 
 // ConvertedAnthropicOptions binds merged IR Anthropic readers
-// (ReadConvertedAnthropicStreaming and ReadConvertedAnthropicBuffered) to
+// (anthropic.ReadConvertedStreaming and anthropic.ReadConvertedBuffered) to
 // single-pass stream failure classification, OAuth tool-name restoration, and
 // untimed terminal SSE error writers on one HTTP attempt. Callers keep c,
 // provider, and resp alive until reading completes and close resp.Body afterward.
@@ -84,7 +83,7 @@ func (p *OpenAIResponseOutput) ConvertedAnthropicOptions(
 	source protocol.ProtocolID,
 	originalModel, _, upstreamModel string,
 	_ int,
-) forward.ConvertedAnthropicOutputOptions {
+) anthropic.ConvertedOutputOptions {
 	requestID := ""
 	if resp != nil {
 		requestID = resp.Header.Get("x-request-id")
@@ -141,7 +140,7 @@ func (p *OpenAIResponseOutput) ConvertedAnthropicOptions(
 		providerID = provider.Record.ID
 	}
 
-	opts := forward.ConvertedAnthropicOutputOptions{
+	opts := anthropic.ConvertedOutputOptions{
 		ProviderID:       providerID,
 		MaxFrameBytes:    maxFrameBytes,
 		DefaultErrorType: defaultErrType,
@@ -161,7 +160,7 @@ func (p *OpenAIResponseOutput) ConvertedAnthropicOptions(
 		WriteError:              writeUnstarted,
 		WriteLocalTerminalError: writeLocalTerminal,
 		WriteRawTerminalSSE:     func(data []byte) bool { return emitLocalTerminalSSE(c, data) },
-		StreamFailure: func(ctx context.Context, body []byte, message string, started bool) forward.ConvertedAnthropicFailure {
+		StreamFailure: func(ctx context.Context, body []byte, message string, started bool) anthropic.ConvertedFailure {
 			return p.convertedAnthropicStreamFailure(ctx, c, provider, resp, defaultErrType, requestID, upstreamModel, body, message, started)
 		},
 		PreOutputReadFailure: func(err error) error {
@@ -196,7 +195,7 @@ func (p *OpenAIResponseOutput) convertedAnthropicStreamFailure(
 	payload []byte,
 	message string,
 	clientOutputStarted bool,
-) forward.ConvertedAnthropicFailure {
+) anthropic.ConvertedFailure {
 	if ctx == nil {
 		ctx = context.Background()
 		if c != nil && c.Request != nil {
@@ -226,7 +225,7 @@ func (p *OpenAIResponseOutput) convertedAnthropicStreamFailure(
 				ctx,
 				upHealth,
 				provider,
-				gatewayprovider.HealthObservationFromContext(ctx, semanticStatus, respHeaders, payload, []string{upstreamModel}),
+				gatewayhealth.FromContext(ctx, semanticStatus, respHeaders, payload, []string{upstreamModel}),
 			)
 		}
 	}
@@ -254,7 +253,7 @@ func (p *OpenAIResponseOutput) convertedAnthropicStreamFailure(
 	}
 
 	if !clientOutputStarted && !decision.ShouldReturnGenericError() &&
-		decision.ShouldFailover(gatewayprovider.ExecutionErrorPolicy(provider), semanticStatus, forwardcore.ShouldFailover(semanticStatus)) {
+		decision.ShouldFailover(gatewayprovider.ExecutionErrorPolicy(provider), semanticStatus, failover.ShouldFailover(semanticStatus)) {
 		if c != nil {
 			AppendOpsUpstreamError(c, ops.OpsUpstreamErrorEvent{
 				Platform:           platform,
@@ -267,7 +266,7 @@ func (p *OpenAIResponseOutput) convertedAnthropicStreamFailure(
 				Detail:             detail,
 			})
 		}
-		return forward.ConvertedAnthropicFailure{
+		return anthropic.ConvertedFailure{
 			Failover: gatewayprovider.NewOpenAIUpstreamFailure(
 				semanticStatus,
 				respHeaders,
@@ -293,7 +292,7 @@ func (p *OpenAIResponseOutput) convertedAnthropicStreamFailure(
 	}
 
 	if decision.ShouldReturnGenericError() {
-		return forward.ConvertedAnthropicFailure{
+		return anthropic.ConvertedFailure{
 			Status:  http.StatusInternalServerError,
 			Type:    "server_error",
 			Code:    "server_error",
@@ -301,7 +300,7 @@ func (p *OpenAIResponseOutput) convertedAnthropicStreamFailure(
 		}
 	}
 
-	outStatus := forwardcore.MapStatus(semanticStatus)
+	outStatus := failover.MapStatus(semanticStatus)
 	outType := rawErrType
 	if outType == "" {
 		outType = defaultErrType
@@ -320,7 +319,7 @@ func (p *OpenAIResponseOutput) convertedAnthropicStreamFailure(
 		}
 	}
 
-	return forward.ConvertedAnthropicFailure{
+	return anthropic.ConvertedFailure{
 		Status:  outStatus,
 		Type:    outType,
 		Code:    outCode,
@@ -330,7 +329,7 @@ func (p *OpenAIResponseOutput) convertedAnthropicStreamFailure(
 
 // mapAnthropicStreamErrorStatusCode maps an Anthropic SSE error.type string to
 // its semantic HTTP status code for health, failover, and client presentation.
-// Unknown or blank types default to HTTP 403 Forbidden, matching messageforward.
+// Unknown or blank types default to HTTP 403 Forbidden, matching messages.
 func mapAnthropicStreamErrorStatusCode(errType string) int {
 	switch strings.ToLower(strings.TrimSpace(errType)) {
 	case "overloaded_error":

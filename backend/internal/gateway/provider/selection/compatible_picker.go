@@ -39,14 +39,6 @@ import (
 // performance statistics, counters, and a separately published Grok soft-quota
 // cache across invocations.
 
-// Compatible decision-layer values identify load-based choices and
-// guardian-parent affinity in gateway diagnostics and selection metrics.
-const (
-	openAIProviderScheduleLayerLoadBalance    = "load_balance"    // ordinary ranked choice
-	openAIProviderScheduleLayerGuardianParent = "guardian_parent" // guardian parent affinity
-	openAIProviderScheduleLayerSessionSticky  = "session_sticky"  // saved task owner affinity
-)
-
 // openAIProviderSchedulerMetrics embeds the shared counter set used by
 // compatible scheduler decisions.
 type openAIProviderSchedulerMetrics struct {
@@ -275,19 +267,10 @@ func (s *compatiblePicker) SnapshotMetrics() schedulercore.PlatformMetricsSnapsh
 // context or a snapshot-bound full read. Missing selector, invalid group ID,
 // unavailable snapshot binding, or failed group lookup returns false.
 func (s *Compatible) groupUsesAdvancedScheduler(ctx context.Context, groupID *int64) bool {
-	if s == nil || groupID == nil || *groupID <= 0 {
+	if s == nil {
 		return false
 	}
-	if group, ok := requeststate.GroupFromContext(ctx); ok && routing.IsGroupContextValid(group) && group.ID == *groupID {
-		return group.UsesAdvancedScheduler()
-	}
-	if s.schedulerSnapshot == nil {
-		return false
-	}
-	// An unreadable full group cannot establish advanced scheduling eligibility.
-	// Return false so this request uses the constructed selector's basic path.
-	group, err := s.readSchedulingGroup(ctx, *groupID)
-	return err == nil && group != nil && group.UsesAdvancedScheduler()
+	return groupUsesAdvancedMode(ctx, groupID, s.schedulerSnapshot != nil, s.readSchedulingGroup, nil)
 }
 
 // getOpenAIProviderScheduler returns the shared picker when the resolved group
@@ -370,59 +353,6 @@ func (s *Compatible) SelectProviderWithSchedulerForCapability(
 		platform = platformOverride[0]
 	}
 	return s.selectProviderWithScheduler(ctx, groupID, previousResponseID, sessionHash, requestedModel, excludedIDs, requiredTransport, requiredCapability, requireCompact, platform, previousResponseCanMove)
-}
-
-// SelectBoundProviderForCapability selects one saved owner through hard
-// session affinity. It never falls through to another provider when the saved
-// owner is no longer eligible, and preserves the task binding while selecting
-// or waiting for that provider's capacity.
-func (s *Compatible) SelectBoundProviderForCapability(
-	ctx context.Context,
-	groupID *int64,
-	sessionHash string,
-	providerID int64,
-	requestedModel string,
-	requiredTransport egress.OpenAIUpstreamTransport,
-	requiredCapability providercore.OpenAIEndpointCapability,
-	platform string,
-) (*gatewayprovider.SelectionResult, schedulercore.PlatformDecision, error) {
-	decision := schedulercore.PlatformDecision{Layer: openAIProviderScheduleLayerSessionSticky}
-	if s == nil || providerID <= 0 || strings.TrimSpace(sessionHash) == "" {
-		return nil, decision, schedulercore.ErrNoAvailableProviders
-	}
-
-	ctx = s.withOpenAIQuotaAutoPauseContext(ctx)
-	resolvedCtx, resolvedGroupID, err := s.resolveOpenAISchedulerGroup(ctx, groupID)
-	if err != nil {
-		return nil, decision, err
-	}
-	ctx = s.withCandidatePolicy(resolvedCtx, resolvedGroupID, sessionHash)
-	ctx = s.withOpenAIGroupPrivacyRequirement(ctx, resolvedGroupID)
-	routingModel := s.resolveGroupRoutingModel(ctx, resolvedGroupID, requestedModel)
-	picker := &compatiblePicker{service: s, stats: schedulercore.NewRuntimeStats(time.Now)}
-	selection, _, err := picker.selectBySessionHash(ctx, schedulercore.PlatformSelectionInput{
-		GroupID:               resolvedGroupID,
-		Platform:              strings.TrimSpace(platform),
-		SessionHash:           sessionHash,
-		StickyProviderID:      providerID,
-		PreserveStickyBinding: true,
-		RequestedModel:        requestedModel,
-		RoutingModel:          routingModel,
-		RequiredTransport:     string(requiredTransport),
-		RequiredCapability:    requiredCapability,
-		RequirePrivacySet:     s.openAIGroupRequiresPrivacySet(ctx, resolvedGroupID),
-	})
-	if err != nil {
-		return nil, decision, err
-	}
-	if selection == nil || selection.Provider == nil {
-		return nil, decision, schedulercore.ErrNoAvailableProviders
-	}
-
-	decision.StickySessionHit = true
-	decision.SelectedProviderID = selection.Provider.Record.ID
-	decision.SelectedProviderType = selection.Provider.Record.Type
-	return selection, decision, nil
 }
 
 // SelectProviderWithSchedulerForCapabilityAndRoutingModel retains the client
@@ -521,6 +451,9 @@ func (s *Compatible) selectProviderWithSchedulerForRouting(
 	platform string,
 	previousResponseCanMove bool,
 ) (selection *gatewayprovider.SelectionResult, decision schedulercore.PlatformDecision, err error) {
+	if pin := schedulercore.RetryProvider(ctx); pin != 0 {
+		ctx = context.WithValue(ctx, preferredProvidersKey{}, map[int64]struct{}{pin: {}})
+	}
 	ctx, capabilities := withCapabilitySelection(ctx)
 	// Retain typed admission failures until candidate selection has exhausted the
 	// pool; a supported route leaves capacity errors under scheduler control.
@@ -563,6 +496,12 @@ func (s *Compatible) selectProviderWithSchedulerForRouting(
 	excludedIDs = cloneExcludedProviderIDs(excludedIDs)
 	for {
 		selection, decision, err = s.selectProviderWithSchedulerForRoutingOnce(ctx, groupID, previousResponseID, sessionHash, requestedModel, routingModel, excludedIDs, requiredTransport, requiredCapability, requireCompact, platform, previousResponseCanMove)
+		if pin := schedulercore.RetryProvider(ctx); pin != 0 && selection != nil && selection.Provider != nil && selection.Provider.Record.ID != pin {
+			if selection.ReleaseFunc != nil {
+				selection.ReleaseFunc()
+			}
+			return nil, decision, schedulercore.ErrNoAvailableProviders
+		}
 		if err != nil || selection == nil || selection.Provider == nil || s.generic == nil || s.generic.checkAndRegisterSession(ctx, selection.Provider, sessionHash) {
 			break
 		}
@@ -577,7 +516,7 @@ func (s *Compatible) selectProviderWithSchedulerForRouting(
 		excludedIDs[selection.Provider.Record.ID] = struct{}{}
 	}
 
-	if err == nil || openAIProxyStreamQuarantineBypassed(ctx) {
+	if err == nil || schedulercore.RetryProvider(ctx) != 0 || openAIProxyStreamQuarantineBypassed(ctx) {
 		return selection, decision, err
 	}
 	if !errors.Is(err, schedulercore.ErrNoAvailableProviders) && !errors.Is(err, schedulercore.ErrNoAvailableCompactProviders) {
@@ -723,7 +662,7 @@ func (s *Compatible) selectProviderWithSchedulerForRoutingOnce(
 		return selection, decision, nil
 	}
 	if scheduler == nil {
-		decision.Layer = openAIProviderScheduleLayerLoadBalance
+		decision.Layer = schedulercore.OpenAIProviderScheduleLayerLoadBalance
 		// Basic mode can still reuse an eligible guardian parent provider. Preserve
 		// its binding during this optional affinity pass before ordinary pool selection.
 		if guardianParentProviderID > 0 {
@@ -746,7 +685,7 @@ func (s *Compatible) selectProviderWithSchedulerForRoutingOnce(
 				return nil, decision, err
 			}
 			if selection != nil && selection.Provider != nil {
-				decision.Layer = openAIProviderScheduleLayerGuardianParent
+				decision.Layer = schedulercore.OpenAIProviderScheduleLayerGuardianParent
 				decision.StickySessionHit = true
 				decision.SelectedProviderID = selection.Provider.Record.ID
 				decision.SelectedProviderType = selection.Provider.Record.Type
@@ -868,90 +807,9 @@ func (s *Compatible) isOpenAIProviderTransportCompatible(provider *gatewayprovid
 			return true
 		}
 		return provider.Route.Protocol() == protocol.ProtocolOpenAIResponses || provider.View().SupportsResponsesWS() ||
-			(provider.View().IsOpenAI() && slices.Contains(provider.View().UpstreamProtocols(), capability.ProtocolOpenAIResponses))
+			(provider.View().IsOpenAI() && slices.Contains(provider.View().UpstreamProtocols(), protocol.ProtocolOpenAIResponses))
 	}
 	return s.ResolveTransport(provider).Transport == requiredTransport
-}
-
-// ReportOpenAIProviderScheduleResult accepts a target or integer ID and returns
-// whether an observed health failure was handled. Unsupported values and absent
-// IDs return false; callers supply a constructed selector for feedback and
-// recovery state.
-//
-// Local model-attribute errors and client cancellations return before health or
-// performance feedback so non-provider failures never degrade scheduler scores.
-// A successful observation resets credential retry tracking and clears this
-// model's transient state. A target can also update the bound API Key health
-// observer from the first supplied error, then report picker feedback when a
-// health observer exists. Integer-only reporting uses the basic feedback path,
-// which clears successful model state but does not publish advanced statistics.
-func (s *Compatible) ReportOpenAIProviderScheduleResult(providerOrID any, model string, success bool, ttftMs *int, observedErr ...error) bool {
-	if !success && len(observedErr) > 0 && shouldSkipOpenAIScheduleFailure(observedErr[0]) {
-		return false
-	}
-	var provider *gatewayprovider.ExecutionProvider
-	var providerID int64
-	switch value := providerOrID.(type) {
-	case *gatewayprovider.ExecutionProvider:
-		provider = value
-		if provider != nil {
-			providerID = provider.Record.ID
-		}
-	case int64:
-		providerID = value
-	case int:
-		providerID = int64(value)
-	}
-	if provider == nil && providerID == 0 {
-		return false
-	}
-
-	healthTripped := false
-	if provider != nil && s != nil && s.healthObserver != nil {
-		if !success && len(observedErr) > 0 && observedErr[0] != nil {
-			healthTripped = s.ObserveOpenAIProviderHealthFailure(context.Background(), provider, observedErr[0])
-		}
-	}
-	// Successful dispatch provides current evidence that clears earlier retry and
-	// model-failure observations before future eligibility checks reuse this provider.
-	if success {
-		if s != nil {
-			if blockState := s.runtimeBlockState(); blockState != nil {
-				blockState.ResetRetry(providerID)
-			}
-		}
-		s.clearOpenAIProviderModelTransientState(providerID, providercore.NormalizeTransientModel(model))
-	}
-	if provider == nil {
-		s.reportOpenAIProviderScheduleResult(false, providerID, model, success, ttftMs)
-		return healthTripped
-	}
-	if s == nil || s.healthObserver == nil {
-		return healthTripped
-	}
-	scheduler := s.ensureOpenAIProviderScheduler()
-	if scheduler == nil {
-		return healthTripped
-	}
-	scheduler.ReportResultForModel(providerID, model, success, ttftMs)
-	return healthTripped
-}
-
-// shouldSkipOpenAIScheduleFailure reports whether err represents a client,
-// cancellation, or shared-configuration rejection that must not penalize
-// provider health EWMA scores. Nil errors return false so callers without an
-// inspected error continue applying the explicit success flag they supplied.
-func shouldSkipOpenAIScheduleFailure(err error) bool {
-	if err == nil {
-		return false
-	}
-	if routing.IsModelAttributeError(err) || errors.Is(err, context.Canceled) {
-		return true
-	}
-	if _, ok := errors.AsType[*routing.ReasoningEffortOverLimitError](err); ok {
-		return true
-	}
-	return false
 }
 
 // ObserveOpenAIProviderHealthFailure classifies a supplied failure and

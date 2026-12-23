@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/TokenFlux/TokenRouter/internal/pkg/logredact"
+	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 )
 
 // refresh_attempts.go runs bounded credential refresh attempts and classifies
@@ -382,17 +383,19 @@ func (s RefreshAttempts) Run(
 					}
 				}
 			} else if persistentlyBlocked {
-				// Matched permanent persistence authorizes
-				// request-flag cleanup and runtime
-				// publication; conflicts and write failures
-				// cannot install this credential block.
+				// Matched permanent persistence incremented providers.version and
+				// authorizes request-flag cleanup and runtime publication; conflicts
+				// and write failures cannot install this credential block.
+				if !isGrokOAuth && failureProvider != nil && failureProvider.Version > 0 {
+					failureProvider.Version++
+				}
 				s.ClearRefreshRequest(ctx, failureProvider, "non_retryable")
 				publishFailure(time.Time{}, "token_refresh_non_retryable")
 			}
 			// Keep token invalidation outcome separate from durable blocking so Grok
 			// reconciliation can report a partially completed permanent-failure action.
 			cacheInvalidationFailed := false
-			if provider.Type == ProviderTypeOAuth && (!isGrokOAuth || persistentlyBlocked) {
+			if provider.Type == capability.ProviderTypeOAuth && (!isGrokOAuth || persistentlyBlocked) {
 				if s.Invalidate == nil {
 					cacheInvalidationFailed = true
 				} else if invalidateErr := s.Invalidate(ctx, provider); invalidateErr != nil {

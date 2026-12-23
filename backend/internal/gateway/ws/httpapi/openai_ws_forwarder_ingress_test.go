@@ -27,19 +27,23 @@ import (
 
 	"github.com/TokenFlux/TokenRouter/internal/apikey"
 	"github.com/TokenFlux/TokenRouter/internal/billing"
-	forwardcore "github.com/TokenFlux/TokenRouter/internal/gateway/forward"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/clientmeta"
+	gatewayexecution "github.com/TokenFlux/TokenRouter/internal/gateway/execution"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/failover"
 	gatewayhttp "github.com/TokenFlux/TokenRouter/internal/gateway/httpapi"
-	"github.com/TokenFlux/TokenRouter/internal/gateway/media"
+	gatewayimage "github.com/TokenFlux/TokenRouter/internal/gateway/image"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/moderationflow"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/promptpolicy"
 	gatewayadapter "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/session/testkit"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/ws"
 	"github.com/TokenFlux/TokenRouter/internal/infra/httpclient/tlsfingerprint"
+	"github.com/TokenFlux/TokenRouter/internal/protocol"
 	protocolopenai "github.com/TokenFlux/TokenRouter/internal/protocol/openai"
 	providercore "github.com/TokenFlux/TokenRouter/internal/provider"
 	provideradapter "github.com/TokenFlux/TokenRouter/internal/provider/provider"
 	"github.com/TokenFlux/TokenRouter/internal/routing"
+	"github.com/TokenFlux/TokenRouter/internal/routing/accessview"
 	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 	"github.com/TokenFlux/TokenRouter/internal/scheduler"
 	settingscore "github.com/TokenFlux/TokenRouter/internal/settings"
@@ -492,7 +496,7 @@ func TestWSResponseCreate_IngressFiltersServiceTierBeforeUpstream(t *testing.T) 
 				ID:               901,
 				Status:           billing.StatusActive,
 				Hydrated:         true,
-				AllowedProtocols: []capability.ProtocolID{capability.ProtocolResponsesWebSocket},
+				AllowedProtocols: []protocol.ProtocolID{protocol.ProtocolResponsesWebSocket},
 				OpenAIFastPolicy: routing.GroupOpenAIFastPolicyForceOff,
 			},
 		})
@@ -609,7 +613,7 @@ func TestWSResponseCreate_IngressBlockSendsErrorEventAndSkipsUpstream(t *testing
 				ID:                         902,
 				Status:                     billing.StatusActive,
 				Hydrated:                   true,
-				AllowedProtocols:           []capability.ProtocolID{capability.ProtocolResponsesWebSocket},
+				AllowedProtocols:           []protocol.ProtocolID{protocol.ProtocolResponsesWebSocket},
 				OpenAIFastPolicy:           routing.GroupOpenAIFastPolicyFollowRequest,
 				OpenAIFastAllowedTiers:     []string{},
 				OpenAIFastDisallowedAction: routing.GroupOpenAIFastDisallowedActionBlock,
@@ -1008,7 +1012,7 @@ func TestOpenAIGatewayService_ProxyResponsesWebSocketFromClient_KeepLeaseAcrossT
 		t.Fatal("等待 ingress websocket 结束超时")
 	}
 
-	metrics := svc.SnapshotOpenAIWSPoolMetrics()
+	metrics := svc.Connections.Pool().SnapshotMetrics()
 	require.Equal(t, int64(1), metrics.AcquireTotal, "同一 ingress 会话多 turn 应只获取一次上游 lease")
 	require.Equal(t, 1, captureDialer.DialCount(), "同一 ingress 会话应保持同一上游连接")
 	require.Len(t, captureConn.writes, 2, "应向同一上游连接发送两轮 response.create")
@@ -1926,7 +1930,7 @@ func TestOpenAIGatewayService_ProxyResponsesWebSocketFromClient_PassthroughModeR
 	// callback result retains the accepted turn whose client model and
 	// metadata are asserted later.
 	serverErrCh := make(chan error, 1)
-	resultCh := make(chan *forwardcore.OpenAIResult, 2)
+	resultCh := make(chan *gatewayexecution.Observation, 2)
 	routingCalls := make(chan string, 3)
 	beforeTurnCalls := make(chan int, 1)
 	hooks := &ws.OpenAIIngressHooks{
@@ -2140,7 +2144,7 @@ func TestOpenAIGatewayService_ProxyResponsesWebSocketFromClient_HTTPBridgeModeRe
 	// done frames. After server exit, those captures identify the one mapped
 	// HTTP request used by this turn.
 	serverErrCh := make(chan error, 1)
-	resultCh := make(chan *forwardcore.OpenAIResult, 1)
+	resultCh := make(chan *gatewayexecution.Observation, 1)
 	routingCallCh := make(chan string, 1)
 	hooks := &ws.OpenAIIngressHooks{
 		ResolveRoutingModel: func(turn int, requestedModel string, _ []byte) (string, error) {
@@ -2455,8 +2459,8 @@ func TestOpenAIGatewayService_ProxyResponsesWebSocketFromClient_PassthroughHeade
 		req := r.Clone(r.Context())
 		req.Header = req.Header.Clone()
 		req.Header.Set("User-Agent", "codex_cli_rs/0.98.0")
-		req.Header.Set(openAIWSTurnStateHeader, "turn-state-1")
-		req.Header.Set(openai.WSTurnMetadataHeader, "turn-meta-1")
+		req.Header.Set(protocolopenai.CodexTurnStateHeader, "turn-state-1")
+		req.Header.Set(clientmeta.CodexTurnMetadataHeader, "turn-meta-1")
 		ginCtx.Request = req
 
 		readCtx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
@@ -2516,8 +2520,8 @@ func TestOpenAIGatewayService_ProxyResponsesWebSocketFromClient_PassthroughHeade
 	}
 
 	require.Equal(t, openai.IsolateOpenAIUpstreamSessionID(0, provideradapter.CodexIdentityNamespace(provider.View()), "pcache_passthrough"), captureDialer.lastHeaders.Get("session_id"))
-	require.Equal(t, "turn-state-1", captureDialer.lastHeaders.Get(openAIWSTurnStateHeader))
-	require.Equal(t, "turn-meta-1", captureDialer.lastHeaders.Get(openai.WSTurnMetadataHeader))
+	require.Equal(t, "turn-state-1", captureDialer.lastHeaders.Get(protocolopenai.CodexTurnStateHeader))
+	require.Equal(t, "turn-meta-1", captureDialer.lastHeaders.Get(clientmeta.CodexTurnMetadataHeader))
 	require.Len(t, upstreamConn.writes, 1)
 	forwarded := requestToJSONString(upstreamConn.writes[0])
 	require.True(t, gjson.Get(forwarded, "parallel_tool_calls").Exists())
@@ -5411,7 +5415,7 @@ func TestOpenAIGatewayService_ProxyResponsesWebSocketFromClient_ClientDisconnect
 	// Server return and the separate result capture let the test inspect final
 	// usage retained beyond downstream delivery.
 	serverErrCh := make(chan error, 1)
-	resultCh := make(chan *forwardcore.OpenAIResult, 1)
+	resultCh := make(chan *gatewayexecution.Observation, 1)
 	hooks := &ws.OpenAIIngressHooks{
 		AfterTurn: func(capture ws.TurnCapture) {
 			result := capture.Result
@@ -5988,16 +5992,16 @@ func TestOpenAIWSIngressPreviousResponseRecoveryEnabled(t *testing.T) {
 // low effort.
 func TestApplyOpenAIWSReasoningEffortPolicyUsesSessionModel(t *testing.T) {
 	hooks := &ws.OpenAIIngressHooks{
-		ReasoningEffortMappings: []routing.ReasoningEffortMapping{{
+		EffortModel: func(string) string { return "gpt-6-astra" }, EffortPolicy: routing.ReasoningEffortPolicy{Mappings: []accessview.ReasoningEffortMapping{{
 			From:      "none",
 			To:        "low",
 			MatchType: "exact",
 			Model:     "gpt-6-astra",
-		}},
+		}}},
 	}
 	payload := []byte(`{"type":"response.create","reasoning":{"effort":"none"}}`)
 
-	updated, err := ws.ApplyReasoningEffortPolicy(payload, hooks, "gpt-6-astra")
+	updated, err := ws.ApplyReasoningEffortPolicy(payload, hooks, "public-alias")
 	require.NoError(t, err)
 	require.Equal(t, "low", gjson.GetBytes(updated, "reasoning.effort").String())
 }
@@ -6113,7 +6117,7 @@ func TestStripOpenAIImageGenerationToolsFromRawPayload(t *testing.T) {
 
 		require.NoError(t, err)
 		require.True(t, changed)
-		require.False(t, gatewayadapter.ImageIntent().IsImageGenerationIntent(media.OpenAIResponsesEndpoint, "gpt-5.5", updated))
+		require.False(t, gatewayadapter.ImageIntent().IsImageGenerationIntent(gatewayimage.OpenAIResponsesEndpoint, "gpt-5.5", updated))
 		require.True(t, gjson.GetBytes(updated, `tools.#(name=="code_tools")`).Exists())
 		require.Equal(t, "hello", gjson.GetBytes(updated, "input.0.content").String())
 		require.False(t, gjson.GetBytes(updated, "tool_choice").Exists())
@@ -6127,61 +6131,6 @@ func TestStripOpenAIImageGenerationToolsFromRawPayload(t *testing.T) {
 		require.NoError(t, err)
 		require.False(t, changed)
 		require.Equal(t, payload, updated)
-	})
-}
-
-// TestAlignStoreDisabledPreviousResponseID compares absent input, empty
-// target, absent anchor, matching and mismatched continuation. Only a
-// mismatched existing anchor changes to the expected ID, including
-// duplicate-key input, while the no-op cases retain their observations.
-func TestAlignStoreDisabledPreviousResponseID(t *testing.T) {
-	t.Parallel()
-
-	t.Run("empty_payload", func(t *testing.T) {
-		updated, changed, err := openai.AlignStoreDisabledPreviousResponseID(nil, "resp_target")
-		require.NoError(t, err)
-		require.False(t, changed)
-		require.Empty(t, updated)
-	})
-
-	t.Run("empty_expected", func(t *testing.T) {
-		payload := []byte(`{"type":"response.create","previous_response_id":"resp_old"}`)
-		updated, changed, err := openai.AlignStoreDisabledPreviousResponseID(payload, "")
-		require.NoError(t, err)
-		require.False(t, changed)
-		require.Equal(t, string(payload), string(updated))
-	})
-
-	t.Run("missing_previous_response_id", func(t *testing.T) {
-		payload := []byte(`{"type":"response.create","model":"gpt-5.1"}`)
-		updated, changed, err := openai.AlignStoreDisabledPreviousResponseID(payload, "resp_target")
-		require.NoError(t, err)
-		require.False(t, changed)
-		require.Equal(t, string(payload), string(updated))
-	})
-
-	t.Run("already_aligned", func(t *testing.T) {
-		payload := []byte(`{"type":"response.create","previous_response_id":"resp_target"}`)
-		updated, changed, err := openai.AlignStoreDisabledPreviousResponseID(payload, "resp_target")
-		require.NoError(t, err)
-		require.False(t, changed)
-		require.Equal(t, "resp_target", gjson.GetBytes(updated, "previous_response_id").String())
-	})
-
-	t.Run("mismatch_rewrites_to_expected", func(t *testing.T) {
-		payload := []byte(`{"type":"response.create","previous_response_id":"resp_old","input":[]}`)
-		updated, changed, err := openai.AlignStoreDisabledPreviousResponseID(payload, "resp_target")
-		require.NoError(t, err)
-		require.True(t, changed)
-		require.Equal(t, "resp_target", gjson.GetBytes(updated, "previous_response_id").String())
-	})
-
-	t.Run("duplicate_keys_rewrites_to_single_expected", func(t *testing.T) {
-		payload := []byte(`{"type":"response.create","previous_response_id":"resp_old_1","input":[],"previous_response_id":"resp_old_2"}`)
-		updated, changed, err := openai.AlignStoreDisabledPreviousResponseID(payload, "resp_target")
-		require.NoError(t, err)
-		require.True(t, changed)
-		require.Equal(t, "resp_target", gjson.GetBytes(updated, "previous_response_id").String())
 	})
 }
 
@@ -6333,102 +6282,6 @@ func TestShouldInferIngressFunctionCallOutputPreviousResponseID(t *testing.T) {
 				tt.currentPreviousResponse,
 				tt.expectedPrevious,
 			)
-			require.Equal(t, tt.want, got)
-		})
-	}
-}
-
-// TestOpenAIWSInputIsPrefixExtended compares input presence, canonical object
-// fields, shorter histories and single-string input. Equal normalized prefixes
-// and equivalent empty cases succeed, changed or missing required input fails,
-// and malformed arrays return errors.
-func TestOpenAIWSInputIsPrefixExtended(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		// previous and current supply independent request representations for prefix
-		// comparison. expectErr selects malformed-input assertions before want is
-		// inspected; ordinary cases compare the normalized input prefix result.
-		name     string // input prefix scenario label
-		previous []byte // previous request JSON bytes
-		current  []byte // current request JSON bytes
-		want     bool   // expected normalized prefix result
-		// expectErr selects the parsing-failure assertion and early return. The want
-		// result is checked only when parsing succeeds, separating invalid arrays
-		// from ordinary mismatches.
-		expectErr bool // expected malformed array parsing error
-	}{
-		{
-			name:     "both_missing_input",
-			previous: []byte(`{"type":"response.create","model":"gpt-5.1"}`),
-			current:  []byte(`{"type":"response.create","model":"gpt-5.1","previous_response_id":"resp_1"}`),
-			want:     true,
-		},
-		{
-			name:     "previous_missing_current_empty_array",
-			previous: []byte(`{"type":"response.create","model":"gpt-5.1"}`),
-			current:  []byte(`{"type":"response.create","model":"gpt-5.1","input":[]}`),
-			want:     true,
-		},
-		{
-			name:     "previous_missing_current_non_empty_array",
-			previous: []byte(`{"type":"response.create","model":"gpt-5.1"}`),
-			current:  []byte(`{"type":"response.create","model":"gpt-5.1","input":[{"type":"input_text","text":"hello"}]}`),
-			want:     false,
-		},
-		{
-			name:     "array_prefix_match",
-			previous: []byte(`{"input":[{"type":"input_text","text":"hello"}]}`),
-			current:  []byte(`{"input":[{"text":"hello","type":"input_text"},{"type":"input_text","text":"world"}]}`),
-			want:     true,
-		},
-		{
-			name:     "array_prefix_mismatch",
-			previous: []byte(`{"input":[{"type":"input_text","text":"hello"}]}`),
-			current:  []byte(`{"input":[{"type":"input_text","text":"different"}]}`),
-			want:     false,
-		},
-		{
-			name:     "current_shorter_than_previous",
-			previous: []byte(`{"input":[{"type":"input_text","text":"a"},{"type":"input_text","text":"b"}]}`),
-			current:  []byte(`{"input":[{"type":"input_text","text":"a"}]}`),
-			want:     false,
-		},
-		{
-			name:     "previous_has_input_current_missing",
-			previous: []byte(`{"input":[{"type":"input_text","text":"a"}]}`),
-			current:  []byte(`{"model":"gpt-5.1"}`),
-			want:     false,
-		},
-		{
-			name:     "input_string_treated_as_single_item",
-			previous: []byte(`{"input":"hello"}`),
-			current:  []byte(`{"input":"hello"}`),
-			want:     true,
-		},
-		{
-			name:      "current_invalid_input_json",
-			previous:  []byte(`{"input":[]}`),
-			current:   []byte(`{"input":[}`),
-			expectErr: true,
-		},
-		{
-			name:      "invalid_input_json",
-			previous:  []byte(`{"input":[}`),
-			current:   []byte(`{"input":[]}`),
-			expectErr: true,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			got, err := openai.OpenAIWSInputIsPrefixExtended(tt.previous, tt.current)
-			if tt.expectErr {
-				require.Error(t, err)
-				return
-			}
-			require.NoError(t, err)
 			require.Equal(t, tt.want, got)
 		})
 	}
@@ -7337,7 +7190,7 @@ func TestProxyResponsesWebSocketFromClient_MarksCyberPolicyBeforeEarlyReturn(t *
 			_ = clientConn.CloseNow()
 			select {
 			case serverErr := <-serverErrCh:
-				var failoverErr *forwardcore.UpstreamFailoverError
+				var failoverErr *failover.UpstreamFailoverError
 				require.Equal(t, tt.wantFailover, errors.As(serverErr, &failoverErr))
 			case <-time.After(5 * time.Second):
 				t.Fatal("等待 ingress websocket 结束超时")
@@ -7511,7 +7364,7 @@ func TestOpenAIGatewayService_ProxyResponsesWebSocketFromClient_ErrorEventUsageL
 	select {
 	case serverErr := <-serverErrCh:
 		require.Error(t, serverErr)
-		var failoverErr *forwardcore.UpstreamFailoverError
+		var failoverErr *failover.UpstreamFailoverError
 		require.ErrorAs(t, serverErr, &failoverErr)
 		require.Equal(t, http.StatusTooManyRequests, failoverErr.StatusCode)
 		require.Len(t, repo.rateLimitCalls, 1)
@@ -8546,7 +8399,7 @@ func TestPassthroughLifecycle_FirstOutputTimeoutRemainsBounded(t *testing.T) {
 
 	select {
 	case err := <-serverErr:
-		var failoverErr *forwardcore.UpstreamFailoverError
+		var failoverErr *failover.UpstreamFailoverError
 		require.ErrorAs(t, err, &failoverErr)
 		require.Equal(t, http.StatusGatewayTimeout, failoverErr.StatusCode)
 		require.Contains(t, string(failoverErr.ResponseBody), "first_output_timeout")
@@ -8579,7 +8432,7 @@ func TestPassthroughLifecycle_ResponseCreatedTimeoutClosesWithoutFailover(t *tes
 	require.Equal(t, "upstream produced no semantic output; please reconnect", websocketCloseErr.Reason)
 	select {
 	case err := <-serverErr:
-		var failoverErr *forwardcore.UpstreamFailoverError
+		var failoverErr *failover.UpstreamFailoverError
 		require.NotErrorAs(t, err, &failoverErr)
 		var closeErr *gatewayhttp.OpenAIWSClientCloseError
 		require.ErrorAs(t, err, &closeErr)
@@ -8623,7 +8476,7 @@ func TestPassthroughLifecycle_SecondTurnTimeoutIsNotFailoverSafe(t *testing.T) {
 	require.Equal(t, "upstream produced no semantic output; please reconnect", websocketCloseErr.Reason)
 	select {
 	case err := <-serverErr:
-		var failoverErr *forwardcore.UpstreamFailoverError
+		var failoverErr *failover.UpstreamFailoverError
 		require.NotErrorAs(t, err, &failoverErr, "handler must not replay the initial request on another provider for a later-turn timeout")
 		var closeErr *gatewayhttp.OpenAIWSClientCloseError
 		require.ErrorAs(t, err, &closeErr)

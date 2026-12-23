@@ -43,7 +43,7 @@ func TestFeishuNotificationHandlersHideCredentialsAndTestSavedConfig(t *testing.
 	service := newRuntimeOpsService(t)
 	sender := &opsFeishuHandlerSender{}
 	service.SetFeishuWebhookSender(sender)
-	handler := NewOpsHandler(service, OpsWSOptions{})
+	handler := NewOpsHandler(service)
 	router := gin.New()
 	router.GET("/config", handler.GetFeishuNotificationConfig)
 	router.PUT("/config", handler.UpdateFeishuNotificationConfig)
@@ -89,7 +89,7 @@ func TestFeishuNotificationHandlersHideCredentialsAndTestSavedConfig(t *testing.
 // decoding from silently accepting misspelled credential controls.
 func TestUpdateFeishuNotificationConfigRejectsUnknownFields(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	handler := NewOpsHandler(newRuntimeOpsService(t), OpsWSOptions{})
+	handler := NewOpsHandler(newRuntimeOpsService(t))
 	router := gin.New()
 	router.PUT("/config", handler.UpdateFeishuNotificationConfig)
 

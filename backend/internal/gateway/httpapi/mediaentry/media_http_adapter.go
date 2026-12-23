@@ -10,15 +10,19 @@ import (
 
 	"github.com/TokenFlux/TokenRouter/internal/apikey"
 	keyhttp "github.com/TokenFlux/TokenRouter/internal/apikey/httpapi"
-	forwardcore "github.com/TokenFlux/TokenRouter/internal/gateway/forward"
+	gatewayaudio "github.com/TokenFlux/TokenRouter/internal/gateway/audio"
+	gatewayembedding "github.com/TokenFlux/TokenRouter/internal/gateway/embedding"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/failover"
+	gatewaygeneration "github.com/TokenFlux/TokenRouter/internal/gateway/generation"
 	gatewayhttp "github.com/TokenFlux/TokenRouter/internal/gateway/httpapi"
-	"github.com/TokenFlux/TokenRouter/internal/gateway/media"
+	gatewayimage "github.com/TokenFlux/TokenRouter/internal/gateway/image"
 	gatewayadapter "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/realtime"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/requeststate"
+	gatewaysearch "github.com/TokenFlux/TokenRouter/internal/gateway/search"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/session"
 	"github.com/TokenFlux/TokenRouter/internal/identity/httpapi/authctx"
 	"github.com/TokenFlux/TokenRouter/internal/moderation"
-	openaiwire "github.com/TokenFlux/TokenRouter/internal/protocol/openai"
 	"github.com/TokenFlux/TokenRouter/internal/routing"
 	"github.com/TokenFlux/TokenRouter/internal/upstream/grok"
 	"github.com/TokenFlux/TokenRouter/internal/usage"
@@ -29,8 +33,8 @@ import (
 // Media HTTP admission reads authenticated Key and subject data while the
 // Runtime retains shared application services. Route planning produces a
 // context carrying group mapping; image entry installs it immediately, while
-// Grok entry receives the planned context alongside rewritten forwarding
-// bytes. Per-request factories retain the source identity used for
+// Grok and Seedance entries receive the planned context alongside rewritten
+// forwarding bytes. Per-request factories retain the source identity used for
 // completion.
 //
 // A model-free composite video lookup can restore a task's saved Key view and
@@ -69,7 +73,7 @@ func mediaAccessView(key *apikey.APIKey) *gatewayhttp.MediaAccess {
 	if mapped, ok := key.ResolveModelMapping(imageModel); ok {
 		imageModel = mapped
 	}
-	return &gatewayhttp.MediaAccess{DefaultImageModel: imageModel, HasGroup: key.Group != nil, ID: key.ID, GroupID: group, Composite: key.IsComposite, ImagesAllowed: key.Group != nil && key.Group.AllowImageGeneration}
+	return &gatewayhttp.MediaAccess{DefaultImageModel: imageModel, HasGroup: key.Group != nil, ID: key.ID, GroupID: group, Composite: key.IsComposite, ImagesAllowed: key.Group.AllowsImageGeneration()}
 }
 
 // Access reads the authenticated middleware Key and converts its media
@@ -160,7 +164,7 @@ func (p mediaHTTPAdapter) Plan(c *gin.Context, model string, bind bool) (context
 // ImagePermissionMessage returns the shared client wording for denied media
 // generation.
 func (p mediaHTTPAdapter) ImagePermissionMessage() string {
-	return media.ImageGenerationPermissionMessage
+	return gatewayimage.ImageGenerationPermissionMessage
 }
 
 // ImagePolicyDenied records the image feature gate as an Ops business
@@ -262,11 +266,11 @@ func (p mediaHTTPAdapter) ImageContext(c *gin.Context) context.Context {
 // authentication and supplied entry facts. It retains the parsed input,
 // source body and shared stream flag; callers keep that storage stable across
 // serial attempts.
-func (p mediaHTTPAdapter) NewGenerationPorts(c *gin.Context, in gatewayhttp.GenerationHTTPInput, log *zap.Logger, stream *bool) media.GenerationPorts {
+func (p mediaHTTPAdapter) NewGenerationPorts(c *gin.Context, in gatewayhttp.GenerationHTTPInput, log *zap.Logger, stream *bool) gatewaygeneration.GenerationPorts {
 	key, _ := keyhttp.GetAPIKeyFromContext(c)
 	subject, _ := authctx.GetAuthSubjectFromContext(c)
 	subscription, _ := gatewayhttp.SubscriptionFromContext(c)
-	return &generationRequestAdapter{grok: in.Grok, seedance: in.Seedance, seedanceOperation: in.SeedanceOperation, h: p.h, c: c, apiKey: key, subject: subject, subscription: subscription, reqLog: log, streamStarted: stream, parsed: in.Parsed, body: in.Body, requestModel: in.RequestModel, routingModel: in.RoutingModel, sessionHash: in.SessionHash, groupMapping: in.Mapping, endpoint: grok.GrokMediaEndpoint(in.Endpoint), requestID: in.RequestID, contentType: in.ContentType, boundProviderID: in.BoundProviderID, videoCreated: in.VideoCreated}
+	return &generationRequestAdapter{grok: in.Grok, seedance: in.Seedance, h: p.h, c: c, apiKey: key, subject: subject, subscription: subscription, reqLog: log, streamStarted: stream, parsed: in.Parsed, body: in.Body, requestModel: in.RequestModel, routingModel: in.RoutingModel, sessionHash: in.SessionHash, groupMapping: in.Mapping, endpoint: grok.GrokMediaEndpoint(in.Endpoint), requestID: in.RequestID, contentType: in.ContentType, videoCreated: in.VideoCreated, seedanceOperation: in.SeedanceOperation, boundProviderID: in.BoundProviderID}
 }
 
 // MaxSwitches returns this Runtime's configured media provider transition
@@ -314,13 +318,6 @@ func (p mediaHTTPAdapter) ResolveVideoProvider(ctx context.Context, groupID *int
 	return p.h.bindings.VideoTasks().ResolveGrokMediaVideoRequestProvider(ctx, groupID, id, userID, keyID)
 }
 
-// RewriteSeedance changes only the top-level model in a valid native JSON
-// request. It preserves the Ark content array and other request fields for
-// the selected provider.
-func (p mediaHTTPAdapter) RewriteSeedance(body []byte, model string) []byte {
-	return openaiwire.ReplaceModelInBody(body, model)
-}
-
 // AuxiliaryHTTPHandler constructs auxiliary media routes using this Runtime's
 // shared bindings.
 func (h *Runtime) AuxiliaryHTTPHandler() *gatewayhttp.AuxiliaryHandler {
@@ -364,7 +361,9 @@ func (p mediaHTTPAdapter) NewEmbeddings(c *gin.Context, in gatewayhttp.Auxiliary
 // EndEmbeddingFailure delegates final Embeddings stage presentation after the
 // media loop returns. A nil failure leaves successful output intact; nonnil
 // values use request-local selection and output evidence in renderFailure.
-func (p *embeddingRequestAdapter) EndEmbeddingFailure(f *media.EmbeddingFailure) { p.renderFailure(f) }
+func (p *embeddingRequestAdapter) EndEmbeddingFailure(f *gatewayembedding.EmbeddingFailure) {
+	p.renderFailure(f)
+}
 
 // NewAlphaSearch constructs request-local search execution retaining source
 // bytes, current funding and supplied selection identity. Mapped forwarding
@@ -380,7 +379,7 @@ func (p mediaHTTPAdapter) NewAlphaSearch(c *gin.Context, in gatewayhttp.Auxiliar
 // media loop returns. A nil value leaves successful output intact; nonnil
 // failures consult current request and selection state before attempting
 // error output.
-func (p *alphaRequestAdapter) EndAlphaFailure(f *media.AlphaFailure) { p.renderFailure(f) }
+func (p *alphaRequestAdapter) EndAlphaFailure(f *gatewaysearch.AlphaFailure) { p.renderFailure(f) }
 
 // ModerateVoice checks supplied TTS audit content using authenticated request
 // identity and OpenAI Chat protocol. It uses grok-4.5 as the moderation model
@@ -399,7 +398,7 @@ func (p mediaHTTPAdapter) ModerateVoice(c *gin.Context, log *zap.Logger, _ gatew
 // NewVoice creates Grok Voice operations with current authentication,
 // subscription and logger. The auxiliary input is unused; the Voice loop
 // supplies its endpoint, body and content type when executing.
-func (p mediaHTTPAdapter) NewVoice(c *gin.Context, _ gatewayhttp.AuxiliaryHTTPInput, log *zap.Logger) media.VoicePorts {
+func (p mediaHTTPAdapter) NewVoice(c *gin.Context, _ gatewayhttp.AuxiliaryHTTPInput, log *zap.Logger) gatewayaudio.VoicePorts {
 	key, _ := keyhttp.GetAPIKeyFromContext(c)
 	subscription, _ := gatewayhttp.SubscriptionFromContext(c)
 	return &grokVoiceAdapter{h: p.h, c: c, apiKey: key, subscription: subscription, reqLog: log}
@@ -409,11 +408,11 @@ func (p mediaHTTPAdapter) NewVoice(c *gin.Context, _ gatewayhttp.AuxiliaryHTTPIn
 // failure. Nil leaves successful output intact; another terminal failure
 // causes no additional HTTP write in this adapter, so its caller retains
 // existing output.
-func (p mediaHTTPAdapter) EndVoice(c *gin.Context, f *media.VoiceFailure) {
+func (p mediaHTTPAdapter) EndVoice(c *gin.Context, f *gatewayaudio.VoiceFailure) {
 	if f == nil {
 		return
 	}
-	if last, ok := errors.AsType[*forwardcore.UpstreamFailoverError](f.Last); ok {
+	if last, ok := errors.AsType[*failover.UpstreamFailoverError](f.Last); ok {
 		p.h.bindings.Common.Support.HandleFailoverExhausted(c, last, false)
 	} else if f.NoProviders {
 		gatewayhttp.DefaultOpenAIErrorOutput().WriteError(c, 503, "api_error", "No available Grok providers")
@@ -430,5 +429,5 @@ func (p mediaHTTPAdapter) NewRealtime(c *gin.Context, log *zap.Logger) gatewayht
 // RealtimeDialTimeout returns the shared default used to bound upstream
 // Realtime dialing.
 func (p mediaHTTPAdapter) RealtimeDialTimeout() time.Duration {
-	return media.DefaultRealtimeDialTimeout
+	return realtime.DefaultRealtimeDialTimeout
 }

@@ -12,7 +12,6 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/gateway/requeststate"
 	providercore "github.com/TokenFlux/TokenRouter/internal/provider"
 	"github.com/TokenFlux/TokenRouter/internal/routing"
-	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 	schedulercore "github.com/TokenFlux/TokenRouter/internal/scheduler"
 )
 
@@ -137,47 +136,6 @@ func resolveCompatibleModelRejectionPool(
 	)
 }
 
-// SelectProviderForTokenCount selects an unbilled target after platform, model,
-// capability, and runtime checks. It uses basic slot-free selection even for
-// auxiliary counting, so the caller can invoke counting without occupying
-// generation capacity.
-func (s *Compatible) SelectProviderForTokenCount(
-	ctx context.Context,
-	groupID *int64,
-	sessionHash string,
-	requestedModel string,
-	requiredCapability providercore.OpenAIEndpointCapability,
-	platform string,
-) (*gatewayprovider.ExecutionProvider, error) {
-	ctx = s.withOpenAIQuotaAutoPauseContext(ctx)
-	return s.selectProviderForModelWithExclusions(
-		ctx,
-		groupID,
-		platform,
-		sessionHash,
-		requestedModel,
-		nil,
-		false,
-		0,
-		requiredCapability,
-	)
-}
-
-// noAvailableOpenAISelectionErrorForRoutingWithDetails classifies compatible
-// selection exhaustion for the caller. Compact rejection takes precedence,
-// followed by routing's typed model error when the first supplied provider
-// collection supports that diagnosis under the lazily resolved group policy
-// and request effort.
-//
-// Other failures carry the client model and optional details in
-// openAINoAvailableSelectionError. That wrapper keeps ErrNoAvailableProviders
-// available through errors.Is while retaining the human-readable pool
-// diagnostics. Model support uses routingModel, keeping the provider-layer name
-// separate from the client name shown in the error.
-func noAvailableOpenAISelectionErrorForRoutingWithDetails(ctx context.Context, resolvePolicy func() *routing.GroupPolicyView, requestedModel string, routingModel string, compactBlocked bool, details string, providers ...[]gatewayprovider.ExecutionProvider) error {
-	return noAvailableOpenAISelectionErrorForPool(ctx, nil, selectionGroupIDFromContext(ctx), "", resolvePolicy, requestedModel, routingModel, compactBlocked, details, providers...)
-}
-
 // noAvailableOpenAISelectionErrorForPool classifies compatible selection
 // exhaustion using static model support and optional persistent group-member
 // confirmation. Policy lookup runs lazily only after persistent static checks
@@ -274,23 +232,6 @@ func (s *Compatible) selectProviderForModelWithExclusionsForRouting(ctx context.
 	return scope.oldProvider(selected), err
 }
 
-// SelectProviderWithLoadAwareness delegates compatible load-aware selection
-// after capturing quota auto-pause settings. A successful result carries
-// acquired resources or a wait plan; callers finish resource acquisition and
-// release according to that result.
-func (s *Compatible) SelectProviderWithLoadAwareness(ctx context.Context, groupID *int64, sessionHash string, requestedModel string, excludedIDs map[int64]struct{}) (*gatewayprovider.SelectionResult, error) {
-	return s.selectProviderWithLoadAwareness(s.withOpenAIQuotaAutoPauseContext(ctx), groupID, "", sessionHash, requestedModel, excludedIDs, false, "")
-}
-
-// selectProviderWithLoadAwareness resolves the client's group model before
-// invoking the routing-aware basic scheduler. It passes exclusions, Compact
-// requirements, and endpoint capability through so provider eligibility uses
-// the same dispatch identity.
-func (s *Compatible) selectProviderWithLoadAwareness(ctx context.Context, groupID *int64, platform string, sessionHash string, requestedModel string, excludedIDs map[int64]struct{}, requireCompact bool, requiredCapability providercore.OpenAIEndpointCapability) (*gatewayprovider.SelectionResult, error) {
-	routingModel := s.resolveGroupRoutingModel(ctx, groupID, requestedModel)
-	return s.selectProviderWithLoadAwarenessForRouting(ctx, groupID, platform, sessionHash, requestedModel, routingModel, excludedIDs, requireCompact, requiredCapability)
-}
-
 // selectProviderWithLoadAwarenessForRouting invokes basic load-aware selection
 // for an already mapped routing model. Group validation and forced-platform
 // filtering precede candidate policy capture, and the returned scope restores
@@ -315,19 +256,8 @@ func (s *Compatible) selectProviderWithLoadAwarenessForRouting(ctx context.Conte
 // wrapped, and threshold plus Grok soft-quota filtering apply before returning
 // the pool.
 func (s *Compatible) listSchedulableProviders(ctx context.Context, groupID *int64, platform string) ([]gatewayprovider.ExecutionProvider, error) {
-	if groupID == nil || *groupID <= 0 {
-		return nil, nil
-	}
 	platform = strings.TrimSpace(platform)
-	var providers []gatewayprovider.ExecutionProvider
-	var err error
-	if s.schedulerSnapshot != nil {
-		providers, _, err = readSnapshotProviders(ctx, s.schedulerSnapshot, groupID, platform, platform != "")
-	} else if platform == "" {
-		providers, err = s.providerRepo.ListSchedulableByGroupIDAndPlatforms(ctx, *groupID, capability.ProviderPlatforms())
-	} else {
-		providers, err = s.providerRepo.ListSchedulableByGroupIDAndPlatform(ctx, *groupID, platform)
-	}
+	providers, err := readSchedulableProviderPool(ctx, s.schedulerSnapshot, s.providerRepo, groupID, platform, platform != "")
 	if err != nil {
 		return nil, fmt.Errorf("query providers failed: %w", err)
 	}

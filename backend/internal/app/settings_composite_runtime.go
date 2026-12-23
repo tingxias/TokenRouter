@@ -13,6 +13,7 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/gateway/promptpolicy"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/ws"
 	"github.com/TokenFlux/TokenRouter/internal/identity"
+	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry/timing"
 	"github.com/TokenFlux/TokenRouter/internal/moderation"
 	"github.com/TokenFlux/TokenRouter/internal/notification"
 	"github.com/TokenFlux/TokenRouter/internal/ops"
@@ -45,15 +46,13 @@ func provideCompositeSettingsHTTP(source *composite.Runtime, registry *settings.
 }
 
 // provideCompositeReadOptions binds settings interpretation and current process
-// default readers. cfg, gatewayRules, and defaults are required; forwarded
-// headers come from cfg's published values, while Grok default-model
-// publication uses the platform setter.
+// default readers without side effects. cfg, gatewayRules, and defaults are
+// required; forwarded headers come from cfg's published values, while Grok
+// default-model publication happens on save application rather than during reads.
 func provideCompositeReadOptions(cfg *config.Config, oauth *identity.OAuthSettings, gatewayRules *gateway.AdminSettingsRules, defaults *scheduler.AdminDefaults, sockets *ws.Runtime) *composite.ReadOptions {
 	return &composite.ReadOptions{ResponsesWS: sockets, OAuth: oauth, Gateway: *gatewayRules, Scheduler: *defaults, DefaultBalance: func() float64 { return cfg.UserDefaults.Balance }, DefaultConcurrency: func() int { return cfg.UserDefaults.Concurrency }, Forwarded: func() runtimeconfig.ForwardedInput {
 		value := cfg.ForwardedClientIPSettings()
 		return runtimeconfig.ForwardedInput{APIKeyACLTrustForwardedIP: value.TrustForwardedIP, ForwardedClientIPHeaders: value.Headers}
-	}, PublishModel: func(model string) {
-		grok.SetRuntimeDefaultTextModel(model)
 	}}
 }
 
@@ -79,7 +78,7 @@ func provideCompositeRuntime(store *settings.Store, cfg *config.Config, read *co
 		{Module: "gateway", Apply: func(_ context.Context, s *composite.Snapshot) error {
 			backendMode.Publish(s.BackendModeEnabled)
 			unit := s.BalanceUnitName
-			if text, ok := s.LocalizedSettings[billing.SettingKeyBalanceUnitName]; ok {
+			if text, ok := s.LocalizedSettings[settings.SettingKeyBalanceUnitName]; ok {
 				unit, _ = text.Resolve("en")
 			}
 			costGuardSettings.Publish(billing.ChatCostGuardSettings{
@@ -89,8 +88,9 @@ func provideCompositeRuntime(store *settings.Store, cfg *config.Config, read *co
 				OverdraftTolerance: s.ChatCostGuardOverdraftTolerance,
 				EstimateMultiplier: s.ChatCostGuardEstimateMultiplier,
 			})
-			gatewayRuntime.PublishForwarding(s.MinClaudeCodeVersion, s.MaxClaudeCodeVersion, gateway.ForwardingSnapshot{TTFTMode: gateway.NormalizeTTFTMode(s.TTFTMode), FingerprintUnification: s.EnableFingerprintUnification, MetadataPassthrough: s.EnableMetadataPassthrough, CCHSigning: s.EnableCCHSigning, ClaudeOAuthSystemPromptInjection: s.EnableClaudeOAuthSystemPromptInjection, ClaudeOAuthSystemPrompt: s.ClaudeOAuthSystemPrompt, ClaudeOAuthSystemPromptBlocks: s.ClaudeOAuthSystemPromptBlocks, ClientDatelineNormalization: s.EnableClientDatelineNormalization})
+			gatewayRuntime.PublishForwarding(s.MinClaudeCodeVersion, s.MaxClaudeCodeVersion, gateway.ForwardingSnapshot{TTFTMode: timing.NormalizeMode(s.TTFTMode), FingerprintUnification: s.EnableFingerprintUnification, MetadataPassthrough: s.EnableMetadataPassthrough, CCHSigning: s.EnableCCHSigning, ClaudeOAuthSystemPromptInjection: s.EnableClaudeOAuthSystemPromptInjection, ClaudeOAuthSystemPrompt: s.ClaudeOAuthSystemPrompt, ClaudeOAuthSystemPromptBlocks: s.ClaudeOAuthSystemPromptBlocks, ClientDatelineNormalization: s.EnableClientDatelineNormalization})
 			gatewayRuntime.PublishClientUserAgents(s.AntigravityUserAgentVersion, s.OpenAICodexUserAgent)
+			grok.SetRuntimeDefaultTextModel(s.GrokDefaultTextModel)
 			// Gateway settings have been published for later requests. Invalidate the
 			// compiled prompt cache so its next read rebuilds rules from the updated settings values.
 			promptpolicy.SharedCache().Store((*promptpolicy.CompiledConfig)(nil))

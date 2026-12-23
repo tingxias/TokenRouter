@@ -28,8 +28,12 @@ import (
 // Header override credential keys and size limits govern write validation and
 // request-time filtering of stored administrator values.
 const (
-	credKeyHeaderOverrideEnabled = "header_override_enabled"
-	credKeyHeaderOverrides       = "header_overrides"
+	// CredKeyHeaderOverrideEnabled names the boolean credential flag enabling
+	// provider header overrides.
+	CredKeyHeaderOverrideEnabled = "header_override_enabled"
+	// CredKeyHeaderOverrides names the credential map storing configured header
+	// overrides.
+	CredKeyHeaderOverrides = "header_overrides"
 
 	maxHeaderOverrideEntries     = 64
 	maxHeaderOverrideNameLength  = 200
@@ -84,14 +88,6 @@ var headerOverrideBlockedNames = map[string]struct{}{
 func IsHeaderOverrideBlockedName(lowerName string) bool {
 	_, blocked := headerOverrideBlockedNames[lowerName]
 	return blocked
-}
-
-// ResolveHeaderOverrides returns a new map of normalized static header
-// overrides, or nil when none survive. Entries containing dynamic {{...}}
-// placeholders are skipped because no request variables are supplied; callers
-// with request context use ResolveHeaderOverridesWithVars instead.
-func ResolveHeaderOverrides(raw map[string]string) map[string]string {
-	return ResolveHeaderOverridesWithVars(raw, nil)
 }
 
 // ResolveHeaderOverridesWithVars evaluates configured overrides against vars
@@ -166,13 +162,13 @@ func NormalizeHeaderOverrideCredentials(credentials map[string]any) error {
 	if credentials == nil {
 		return nil
 	}
-	if raw, ok := credentials[credKeyHeaderOverrideEnabled]; ok && raw != nil {
+	if raw, ok := credentials[CredKeyHeaderOverrideEnabled]; ok && raw != nil {
 		if _, isBool := raw.(bool); !isBool {
 			return infraerrors.New(infraerrors.Category(400), "INVALID_HEADER_OVERRIDE",
 				"header_override_enabled must be a boolean")
 		}
 	}
-	raw, ok := credentials[credKeyHeaderOverrides]
+	raw, ok := credentials[CredKeyHeaderOverrides]
 	if !ok || raw == nil {
 		return nil
 	}
@@ -218,7 +214,7 @@ func NormalizeHeaderOverrideCredentials(credentials map[string]any) error {
 		}
 		normalized[lowerName] = value
 	}
-	credentials[credKeyHeaderOverrides] = normalized
+	credentials[CredKeyHeaderOverrides] = normalized
 	return nil
 }
 

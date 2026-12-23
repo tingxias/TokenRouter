@@ -81,7 +81,7 @@
         data-testid="redeem-history"
         class="card flex min-w-0 flex-col overflow-hidden lg:col-start-2 lg:row-span-2 lg:row-start-1 lg:min-h-0"
       >
-        <div class="border-b border-gray-100 px-4 py-3 dark:border-dark-700 sm:px-6 sm:py-4">
+        <div class="card-header mx-4 py-3 sm:mx-6 sm:py-4">
           <h2 class="text-base font-semibold text-gray-900 dark:text-white">
             {{ t('redeem.recentActivity') }}
           </h2>
@@ -99,14 +99,14 @@
           <ul
             v-else-if="history.length > 0"
             :class="[
-              'divide-y divide-gray-100 transition-opacity dark:divide-dark-700',
+              'divide-y divide-black/6 px-4 transition-opacity dark:divide-dark-700 sm:px-6',
               loadingHistory ? 'opacity-60' : '',
             ]"
           >
             <li
               v-for="item in history"
               :key="item.id"
-              class="flex items-center gap-3 px-4 py-3 sm:gap-4 sm:px-6"
+              class="flex items-center gap-3 py-3 sm:gap-4"
             >
               <div
                 :class="[
@@ -185,9 +185,7 @@
         data-testid="redeem-subscriptions"
         class="card flex min-w-0 flex-col overflow-hidden lg:col-start-1 lg:row-start-2 lg:min-h-0"
       >
-        <div
-          class="flex items-center justify-between gap-4 border-b border-gray-100 px-4 py-3 dark:border-dark-700 sm:px-6 sm:py-4"
-        >
+        <div class="card-header mx-4 flex items-center justify-between gap-4 py-3 sm:mx-6 sm:py-4">
           <h2 class="text-base font-semibold text-gray-900 dark:text-white">
             {{ t('subscriptionProgress.title') }}
           </h2>
@@ -198,9 +196,9 @@
 
         <SubscriptionUsageList
           v-if="activeSubscriptions.length > 0"
-          class="lg:min-h-0 lg:flex-1 lg:overflow-y-auto"
+          class="px-4 sm:px-6 lg:min-h-0 lg:flex-1 lg:overflow-y-auto"
           :subscriptions="activeSubscriptions"
-          item-class="border-b border-gray-100 px-4 py-3 last:border-b-0 dark:border-dark-700 sm:px-6"
+          item-class="border-b border-black/6 py-3 last:border-b-0 dark:border-dark-700"
         />
         <div v-else class="empty-state empty-state-compact lg:flex-1">
           <Icon name="creditCard" size="lg" class="empty-state-icon" />
@@ -220,7 +218,8 @@ import { useI18n } from 'vue-i18n'
 import { useAuthStore } from '@/stores/auth'
 import { useAppStore } from '@/stores/app'
 import { useSubscriptionStore } from '@/stores/subscriptions'
-import { redeemAPI, type RedeemHistoryItem } from '@/api'
+import { redeemAPI } from '@/api/redeem'
+import type { RedeemCode } from '@/api/redeem.types'
 import { extractApiErrorMessage } from '@/utils/apiError'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import BalanceIcon from '@/components/common/BalanceIcon.vue'
@@ -271,7 +270,7 @@ let disposed = false
 // HISTORY_PAGE_SIZE bounds each history request; page and total values track server
 // pagination while the history card owns its scroll area.
 const HISTORY_PAGE_SIZE = 10
-const history = ref<RedeemHistoryItem[]>([])
+const history = ref<RedeemCode[]>([])
 const historyPage = ref(1)
 const historyTotal = ref(0)
 const loadingHistory = ref(false)
@@ -314,7 +313,7 @@ const isAdjustment = (type: string) => {
 // getHistoryTone selects entry colors using benefit type and adjustment direction. Balance,
 // subscription, and concurrency entries use distinct palettes, with negative adjustments
 // differentiated from granted benefits.
-const getHistoryTone = (item: RedeemHistoryItem) => {
+const getHistoryTone = (item: RedeemCode) => {
   if (isBalanceType(item.type)) {
     return item.value >= 0
       ? {
@@ -337,7 +336,7 @@ const getHistoryTone = (item: RedeemHistoryItem) => {
 // getHistoryItemTitle returns the localized history action for its benefit type and
 // direction. Unrecognized types use the shared unknown label, while administrator
 // and plugin adjustments distinguish additions from deductions.
-const getHistoryItemTitle = (item: RedeemHistoryItem) => {
+const getHistoryItemTitle = (item: RedeemCode) => {
   if (item.type === 'balance') {
     return t('redeem.balanceAddedRedeem')
   } else if (item.type === 'plugin_balance') {
@@ -359,7 +358,7 @@ const getHistoryItemTitle = (item: RedeemHistoryItem) => {
 // getHistoryItemMeta returns visible notes for administrator and plugin adjustments.
 // Plugin notes include the plugin ID and operation reason. Other entries show their
 // redemption code, and missing adjustment notes leave the metadata empty.
-const getHistoryItemMeta = (item: RedeemHistoryItem) => {
+const getHistoryItemMeta = (item: RedeemCode) => {
   if (isAdjustment(item.type)) {
     return item.notes || ''
   }
@@ -369,7 +368,7 @@ const getHistoryItemMeta = (item: RedeemHistoryItem) => {
 // formatHistoryValue formats signed balance changes, subscription names, or concurrency
 // amounts by entry type. Subscription names fall back to a plan ID and then the generic
 // assigned label when metadata is incomplete.
-const formatHistoryValue = (item: RedeemHistoryItem) => {
+const formatHistoryValue = (item: RedeemCode) => {
   if (isBalanceType(item.type)) {
     return formatSignedBalanceAmount(item.value, 2)
   } else if (isSubscriptionType(item.type)) {
@@ -421,7 +420,7 @@ const fetchHistory = async (page = historyPage.value) => {
 // getCelebrationDetail formats the benefit granted by the successful redemption response. It
 // uses that response amount directly, so subsequent profile refresh timing or another
 // balance change cannot alter the success description.
-const getCelebrationDetail = (result: RedeemHistoryItem) => {
+const getCelebrationDetail = (result: RedeemCode) => {
   if (result.type === 'balance') {
     return t('redeem.balanceReceived', { amount: formatSignedBalanceAmount(result.value, 2) })
   }
@@ -450,7 +449,7 @@ const handleRedeem = async () => {
   celebration.value = null
 
   try {
-    let result: RedeemHistoryItem
+    let result: RedeemCode
     try {
       result = await redeemAPI.redeem(redeemCode.value.trim())
     } catch (error) {

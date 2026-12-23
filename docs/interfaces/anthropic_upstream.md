@@ -53,7 +53,7 @@ Anthropic 管理端正式支持五类提供商：
 - 流式换号窗口：转换流在首个语义帧或不可重试终态前暂存非语义前导帧以保留切号窗口；每次 attempt 从原请求重建转换状态。
 - 原生签名 `400` 重试：非直通原生 `/v1/messages` 与 `/v1/messages/count_tokens`（非 Bedrock）遇签名 `400` 时，按报错指明的首个失效 `messages.<M>` 索引保留前序消息与缓存前缀（该范围无思考块时回退至首条消息），通过 `jsontext` 无损剥离历史思考块。
 - 顶层 `thinking` 降级与负缓存：末尾预填、未闭合工具循环失去前导思考块或无历史思考块可删时一并移除顶层 `thinking`；重试成功后按 `(provider_id, api_key_id, model)` 写入进程内 2 小时 TTL 缓存，供后续轮次首跳前预剥离被拒签名摘要。
-- 跨协议签名 `400` 重试：OpenAI 转 Messages 路径遇签名 `400` 时通过 `jsontext` 无损剥离历史签名，并在原提供商重试一次。
+- 跨协议签名 `400` 重试：Responses、Chat 和 Gemini 转 Messages 时，官方与兼容端点均以已读到的完整合法 JSON 对象为准。即使读体末尾报错，只要匹配签名错误且能无损剥离历史签名，就在原提供商重试一次。截断、重名键或无关错误不触发签名重试。签名修复额度按请求和提供商共享。同号普通重试从原始输入重新编码并重放已确认的修复，换号不继承剥离结果。
 
 ### SSE 帧解析与用量归一化
 
@@ -85,8 +85,8 @@ Responses、Chat 或 Gemini GenerateContent 转换为 Anthropic Messages 以及�
 
 | 分组策略字段 | 可选值与默认值 | 控制目标 | 处置语义与优先级 |
 | --- | --- | --- | --- |
-| `anthropic_fast_policy` | `filter`（默认）、`follow_request`、`force_fast`、`block` | Fast Mode（`fast-mode-2026-02-01` beta 头与 `speed: "fast"`） | 按常规、直通、Bedrock 与 Vertex 各自能力生效：`filter` 移除 beta 头与 `speed`；`block` 返回本地 `400`；`force_fast` 在 API Key 未设 `force_off` 时强制启用（Key `force_off` 优先关闭，Key `force_on` 仍受分组 `filter`/`block` 约束） |
-| `anthropic_context_1m_policy` | `pass`（默认）、`filter`、`block` | 1M 上下文（`context-1m-2025-08-07` beta 头） | 按各通道能力生效：`pass` 放行，`filter` 移除对应 beta 头，`block` 返回本地 `400` 拒绝 |
+| `anthropic_fast_policy` | `filter`（默认）、`follow_request`、`force_fast`、`block` | Fast Mode（`fast-mode-2026-02-01` beta 头与 `speed: "fast"`） | 覆盖常规、直通、Bedrock、Vertex 与兼容平台 `anthropic_messages`：`block` 返回本地 `400`，`filter` 与 Key `force_off` 全通道移除 beta 头与 `speed`（含提供商覆写）；`force_fast` 与 Key `force_on` 仅在支持该能力的官方 API Key 通道注入 |
+| `anthropic_context_1m_policy` | `pass`（默认）、`filter`、`block` | 1M 上下文（`context-1m-2025-08-07` beta 头） | 覆盖常规、直通、Bedrock、Vertex 与兼容平台 `anthropic_messages`：`pass` 放行，`filter` 全通道移除对应 beta 头（含提供商覆写），`block` 返回本地 `400` 拒绝 |
 
 - 推理与内容：保持 thinking、tool use、图片和长上下文在协议转换中的完整性。四个文本入口均对客户端推理档位执行分组映射、上限或拒绝；`xhigh` 与 `max` 转换后保持独立，原始档位和实际转发档位分别记入用量，计价规则见[路由与结算](../domains/routing_and_billing.md)。
 - 缓存与附加策略：支持分组级 prompt caching 断点管理、写入模式切换与 TTL 覆写（见 [Claude 提示词缓存策略](#claude_cache_ttl_policy)），以及可选 web search 模拟、Claude Code 客户端约束、metadata/header 策略和长上下文计价。

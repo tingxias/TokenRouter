@@ -8,6 +8,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/TokenFlux/TokenRouter/internal/pkg/apperror"
+	"github.com/TokenFlux/TokenRouter/internal/protocol"
 	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 )
 
@@ -42,10 +43,10 @@ var (
 
 // SupplierKey describes selectable metadata and current usage for one named upstream credential.
 type SupplierKey struct {
-	ID       int64                 `json:"id"`       // Persistent key identifier.
-	Name     string                `json:"name"`     // Administrator-visible key name.
-	Platform string                `json:"platform"` // Native provider platform adapter.
-	Protocol capability.ProtocolID `json:"protocol"` // Enabled native upstream protocol.
+	ID       int64               `json:"id"`       // Persistent key identifier.
+	Name     string              `json:"name"`     // Administrator-visible key name.
+	Platform string              `json:"platform"` // Native provider platform adapter.
+	Protocol protocol.ProtocolID `json:"protocol"` // Enabled native upstream protocol.
 	// Providers contains all current matches. Empty means unused, while nil
 	// means the server could not inspect the encrypted key.
 	Providers []SupplierKeyProvider `json:"providers"` // Provider records using this key's connection values.
@@ -84,9 +85,9 @@ type SupplierKeyUsage struct {
 
 // SupplierKeyInput describes editable metadata and an optional credential replacement.
 type SupplierKeyInput struct {
-	Name     string                `json:"name"`     // Administrator-visible key name.
-	Platform string                `json:"platform"` // Native provider platform adapter.
-	Protocol capability.ProtocolID `json:"protocol"` // Enabled native upstream protocol.
+	Name     string              `json:"name"`     // Administrator-visible key name.
+	Platform string              `json:"platform"` // Native provider platform adapter.
+	Protocol protocol.ProtocolID `json:"protocol"` // Enabled native upstream protocol.
 	// APIKey is required on creation. Update omission or null keeps the saved
 	// secret, while a supplied blank value is rejected.
 	APIKey *string `json:"api_key,omitempty"`
@@ -214,7 +215,7 @@ func (s *SupplierPresetService) withSupplierKey(ctx context.Context, input *Crea
 	if err := input.SupplierKey.validate(); err != nil {
 		return nil, err
 	}
-	if input.Type != ProviderTypeAPIKey {
+	if input.Type != capability.ProviderTypeAPIKey {
 		return nil, apperror.BadRequest("SUPPLIER_KEY_TYPE_MISMATCH", "Supplier keys require API Key authentication")
 	}
 	if s == nil || s.cipher == nil {
@@ -246,7 +247,7 @@ func (s *SupplierPresetService) withSupplierKey(ctx context.Context, input *Crea
 	// cannot pair the saved secret with a stale address or alternate protocol.
 	resolved.Credentials["api_key"] = apiKey
 	resolved.Credentials["base_url"] = baseURL
-	resolved.Credentials[UpstreamProtocolsKey] = []capability.ProtocolID{key.Protocol}
+	resolved.Credentials[UpstreamProtocolsKey] = []protocol.ProtocolID{key.Protocol}
 	delete(resolved.Credentials, "api_protocol")
 	delete(resolved.Credentials, "api_base_urls")
 	applySupplierKeyEndpoint(&resolved, key.Protocol, baseURL)
@@ -258,7 +259,7 @@ func (s *SupplierPresetService) withSupplierKey(ctx context.Context, input *Crea
 func (s *SupplierPresetService) ResolveForModelPreview(ctx context.Context, platform string, ref SupplierKeyReference) (*Record, error) {
 	input, err := s.withSupplierKey(ctx, &CreateProviderInput{
 		Platform:    platform,
-		Type:        ProviderTypeAPIKey,
+		Type:        capability.ProviderTypeAPIKey,
 		Credentials: make(map[string]any),
 		SupplierKey: &ref,
 	})
@@ -284,7 +285,7 @@ func (s *SupplierPresetService) prepareKey(input SupplierKeyInput) (StoredSuppli
 	if key.Name == "" || utf8.RuneCountInString(key.Name) > 100 {
 		return StoredSupplierKey{}, apperror.BadRequest("SUPPLIER_KEY_INVALID", "Key name must contain between 1 and 100 characters")
 	}
-	if !slices.Contains(capability.NativeProtocolOptions(key.Platform, ProviderTypeAPIKey, ""), key.Protocol) {
+	if !slices.Contains(capability.NativeProtocolOptions(key.Platform, capability.ProviderTypeAPIKey, ""), key.Protocol) {
 		return StoredSupplierKey{}, apperror.BadRequest("SUPPLIER_KEY_INVALID", "Choose a native API Key protocol supported by the platform")
 	}
 	if input.APIKey == nil {
@@ -316,16 +317,16 @@ func (ref SupplierKeyReference) validate() error {
 // applySupplierKeyEndpoint maps the shared endpoint to the selected provider's
 // configuration. Kimi, Zhipu, and DeepSeek use dedicated text slots, while Gemini
 // selects its source from the host and clears official tiers on relay addresses.
-func applySupplierKeyEndpoint(input *CreateProviderInput, protocol capability.ProtocolID, baseURL string) {
+func applySupplierKeyEndpoint(input *CreateProviderInput, protocolID protocol.ProtocolID, baseURL string) {
 	value := Record{Platform: input.Platform, Type: input.Type, Credentials: input.Credentials}
 	if value.HasProtocolEndpointDefaults() {
 		var slot string
-		switch protocol {
-		case capability.ProtocolAnthropicMessages:
+		switch protocolID {
+		case protocol.ProtocolAnthropicMessages:
 			slot = APIProtocolAnthropic
-		case capability.ProtocolOpenAIChatCompletions:
+		case protocol.ProtocolOpenAIChatCompletions:
 			slot = APIProtocolChatCompletions
-		case capability.ProtocolOpenAIResponses:
+		case protocol.ProtocolOpenAIResponses:
 			slot = APIProtocolResponses
 		}
 		// Without the native slot, unified Messages and Responses lookup can
@@ -334,7 +335,7 @@ func applySupplierKeyEndpoint(input *CreateProviderInput, protocol capability.Pr
 			input.Credentials["api_base_urls"] = map[string]any{slot: baseURL}
 		}
 	}
-	if input.Platform == PlatformGemini {
+	if input.Platform == capability.PlatformGemini {
 		input.Credentials[GeminiProviderTypeCredentialKey] = GeminiProviderTypeThirdParty
 		if !value.HasGeminiThirdPartyBaseURL() {
 			input.Credentials[GeminiProviderTypeCredentialKey] = "official"

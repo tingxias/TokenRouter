@@ -12,9 +12,9 @@ import (
 	"github.com/tidwall/gjson"
 	"go.uber.org/zap"
 
-	"github.com/TokenFlux/TokenRouter/internal/gateway/forward"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/failover"
 	gatewayadapter "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
-	"github.com/TokenFlux/TokenRouter/internal/gateway/provider/messageforward"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/provider/messages"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/requeststate"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/tokenestimate"
 	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry/logging"
@@ -22,6 +22,7 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/pkg/logredact"
 	"github.com/TokenFlux/TokenRouter/internal/protocol"
 	"github.com/TokenFlux/TokenRouter/internal/protocol/convert"
+	"github.com/TokenFlux/TokenRouter/internal/protocol/ir"
 	provideradapter "github.com/TokenFlux/TokenRouter/internal/provider/provider"
 	"github.com/TokenFlux/TokenRouter/internal/routing"
 	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
@@ -46,7 +47,7 @@ import (
 // custom-relay and OAuth scope local-estimate fallbacks, and non-Bedrock
 // Anthropic converts to Messages and reuses the shared Messages counting runtime.
 
-// geminiMessagesCountBoundary adapts messageforward.Runtime.Count output from
+// geminiMessagesCountBoundary adapts messages.Runtime.Count output from
 // Anthropic {"input_tokens": N} and Anthropic error shapes into Google
 // {"totalTokens": N} and Google error envelopes.
 type geminiMessagesCountBoundary struct {
@@ -64,7 +65,7 @@ type geminiOpenAICountSink struct {
 // selected provider whose resolved route protocol is not native Gemini
 // GenerateContent. Handled 404 unsupported outcomes and OAuth local-estimate
 // fallbacks write Google responses and return nil, while upstream failover
-// candidates return *forward.UpstreamFailoverError unwritten so the
+// candidates return *failover.UpstreamFailoverError unwritten so the
 // outer Gemini attempt loop can switch providers.
 func ForwardConvertedGeminiCountTokens(
 	ctx context.Context,
@@ -182,7 +183,7 @@ func forwardGeminiCountViaOpenAI(
 	if err != nil {
 		// Return a switchable failover signal without writing an HTTP response so
 		// multi-provider groups can try another candidate when token lookup fails.
-		return &forward.UpstreamFailoverError{
+		return &failover.UpstreamFailoverError{
 			StatusCode:   http.StatusBadGateway,
 			ResponseBody: []byte(`{"error":{"message":"Failed to get access token"}}`),
 			Platform:     target.Record.Platform,
@@ -223,7 +224,7 @@ func forwardGeminiCountViaOpenAI(
 			})
 			// Defer client presentation to Exhausted so sibling providers in the
 			// group can serve the count request after a transport failure.
-			return &forward.UpstreamFailoverError{
+			return &failover.UpstreamFailoverError{
 				StatusCode: http.StatusBadGateway,
 				Platform:   target.Record.Platform,
 			}
@@ -255,7 +256,7 @@ func forwardGeminiCountViaOpenAI(
 			}
 			defaultFailover := gatewayadapter.ShouldFailoverOpenAIResponse(resp.StatusCode, upstreamMsg, respBody)
 			if decision.ShouldFailover(gatewayadapter.ExecutionErrorPolicy(target), resp.StatusCode, defaultFailover) {
-				return &forward.UpstreamFailoverError{
+				return &failover.UpstreamFailoverError{
 					StatusCode:              resp.StatusCode,
 					Platform:                target.Record.Platform,
 					ResponseBody:            respBody,
@@ -384,7 +385,7 @@ func forwardGeminiCountViaAnthropic(
 			Dialect:  dialect,
 		},
 		ClientModel: effectiveModel,
-		Runtime:     convert.DefaultRuntime(),
+		Runtime:     ir.DefaultRuntime(),
 	})
 	if err != nil {
 		WriteGoogleError(c, http.StatusBadRequest, "Failed to parse request body")
@@ -423,7 +424,7 @@ func forwardGeminiCountViaAnthropic(
 // ReadResponseBody reads bounded upstream counting bytes from reader up to
 // limit bytes. Oversized upstream payloads emit a Google 502 size-limit
 // response on b.context and return the underlying read limit error.
-func (b *geminiMessagesCountBoundary) ReadResponseBody(reader io.Reader, limit int64, _ messageforward.BodyKind) ([]byte, error) {
+func (b *geminiMessagesCountBoundary) ReadResponseBody(reader io.Reader, limit int64, _ messages.BodyKind) ([]byte, error) {
 	return ReadUpstreamResponseBody(reader, limit, b.context, GoogleResponseTooLarge)
 }
 

@@ -27,7 +27,7 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/gateway/admission"
 	gatewayhttp "github.com/TokenFlux/TokenRouter/internal/gateway/httpapi"
 	httptestkit "github.com/TokenFlux/TokenRouter/internal/gateway/httpapi/testkit"
-	gatewaymedia "github.com/TokenFlux/TokenRouter/internal/gateway/media"
+	gatewayimage "github.com/TokenFlux/TokenRouter/internal/gateway/image"
 	gatewayprovider "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/provider/selection"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/requeststate"
@@ -86,6 +86,7 @@ func TestOpenAIGatewayHandlerResponses_ImageIntentRejectedByImageConcurrency(t *
 		Group: &routing.Group{
 			ID:                   groupID,
 			AllowImageGeneration: true,
+			AllowedProtocols:     []protocol.ProtocolID{protocol.ProtocolOpenAIResponses, protocol.ProtocolImagesGenerations, protocol.ProtocolImagesEdits},
 		},
 		User: &identity.User{ID: 20},
 	})
@@ -140,6 +141,7 @@ func TestOpenAIGatewayHandlerResponses_TextOnlyNotRejectedByImageConcurrency(t *
 		Group: &routing.Group{
 			ID:                   groupID,
 			AllowImageGeneration: true,
+			AllowedProtocols:     []protocol.ProtocolID{protocol.ProtocolOpenAIResponses, protocol.ProtocolImagesGenerations, protocol.ProtocolImagesEdits},
 		},
 		User: &identity.User{ID: 20},
 	})
@@ -185,7 +187,7 @@ func TestOpenAIGatewayHandlerResponses_GrokPassiveImageToolDeclarationBypassesPe
 	rec := runOpenAIResponsesImagePermissionGateTest(t, capability.PlatformGrok, body)
 
 	require.NotEqual(t, http.StatusForbidden, rec.Code)
-	require.NotContains(t, rec.Body.String(), gatewaymedia.ImageGenerationPermissionMessage)
+	require.NotContains(t, rec.Body.String(), gatewayimage.ImageGenerationPermissionMessage)
 }
 
 // TestOpenAIGatewayHandlerResponses_GrokResponsesLiteImageToolDeclarationBypassesPermissionGate
@@ -197,7 +199,7 @@ func TestOpenAIGatewayHandlerResponses_GrokResponsesLiteImageToolDeclarationBypa
 	rec := runOpenAIResponsesImagePermissionGateTest(t, capability.PlatformGrok, body)
 
 	require.NotEqual(t, http.StatusForbidden, rec.Code)
-	require.NotContains(t, rec.Body.String(), gatewaymedia.ImageGenerationPermissionMessage)
+	require.NotContains(t, rec.Body.String(), gatewayimage.ImageGenerationPermissionMessage)
 }
 
 // TestOpenAIGatewayHandlerResponses_ImagePermissionHardSignalsStillRejected
@@ -231,7 +233,7 @@ func TestOpenAIGatewayHandlerResponses_ImagePermissionHardSignalsStillRejected(t
 			rec := runOpenAIResponsesImagePermissionGateTest(t, tt.platform, tt.body)
 
 			require.Equal(t, http.StatusForbidden, rec.Code)
-			require.Contains(t, rec.Body.String(), gatewaymedia.ImageGenerationPermissionMessage)
+			require.Contains(t, rec.Body.String(), gatewayimage.ImageGenerationPermissionMessage)
 		})
 	}
 }
@@ -326,7 +328,7 @@ func TestOpenAIGatewayHandlerImages_DisabledGroupRejectsBeforeScheduling(t *test
 
 	require.Equal(t, http.StatusForbidden, rec.Code)
 	require.Equal(t, "permission_error", gjson.GetBytes(rec.Body.Bytes(), "error.type").String())
-	require.Contains(t, rec.Body.String(), gatewaymedia.ImageGenerationPermissionMessage)
+	require.Contains(t, rec.Body.String(), gatewayimage.ImageGenerationPermissionMessage)
 }
 
 // TestOpenAIGatewayHandlerImagesValidatesGroupMappedModel submits an alias
@@ -348,7 +350,7 @@ func TestOpenAIGatewayHandlerImagesValidatesGroupMappedModel(t *testing.T) {
 		wantStatus int    // expected HTTP status
 		wantText   string // expected rejection message
 	}{
-		{name: "普通别名映射为生图模型", model: "draw-alias", wantStatus: http.StatusForbidden, wantText: gatewaymedia.ImageGenerationPermissionMessage},
+		{name: "普通别名映射为生图模型", model: "draw-alias", wantStatus: http.StatusForbidden, wantText: gatewayimage.ImageGenerationPermissionMessage},
 	}
 
 	for _, tt := range tests {
@@ -359,12 +361,16 @@ func TestOpenAIGatewayHandlerImagesValidatesGroupMappedModel(t *testing.T) {
 			rec := httptest.NewRecorder()
 			c, _ := gin.CreateTestContext(rec)
 			c.Request = req
+			var allowed []protocol.ProtocolID
+			if tt.allowImage {
+				allowed = []protocol.ProtocolID{protocol.ProtocolImagesGenerations, protocol.ProtocolImagesEdits}
+			}
 			apiKey := &apikey.APIKey{
 				ID:      223,
 				GroupID: &groupID,
 				Group: &routing.Group{
-					ID:                   groupID,
-					AllowImageGeneration: tt.allowImage,
+					ID:               groupID,
+					AllowedProtocols: allowed,
 				},
 				User: &identity.User{ID: 334},
 			}
@@ -574,6 +580,7 @@ func TestOpenAIGatewayHandlerImages_ServerErrorFailsOverAndReturnsClearErrorWhen
 		Group: &routing.Group{
 			ID:                   groupID,
 			AllowImageGeneration: true,
+			AllowedProtocols:     []protocol.ProtocolID{protocol.ProtocolOpenAIResponses, protocol.ProtocolImagesGenerations, protocol.ProtocolImagesEdits},
 		},
 		User: &identity.User{ID: 100},
 	})
@@ -610,7 +617,7 @@ func TestOpenAIGatewayHandlerImages_ServerErrorFailsOverAndReturnsClearErrorWhen
 // no body read.
 func TestMediaAssemblyKeepsReadAndStopBoundaries(t *testing.T) {
 	activity := &gatewayRequestActivity{Operations: lifecycle.NewOperations("media-entry-contract")}
-	common := provideOpenAIAttemptBindings(nil, nil, nil, nil, nil, nil, GatewayCompletionRecorders{}, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	common := provideTransportBindings(nil, nil, nil, nil, nil, nil, GatewayCompletionRecorders{}, nil, nil, nil, nil)
 	runtime := provideMediaRuntime(nil, nil, nil, nil, nil, nil, common, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	media := provideMediaHTTP(runtime, activity)
 	auxiliary := provideAuxiliaryHTTP(runtime, activity)
@@ -634,7 +641,7 @@ func TestMediaAssemblyKeepsReadAndStopBoundaries(t *testing.T) {
 				c, _ := gin.CreateTestContext(writer)
 				body := &protocolGateTrackingReader{}
 				c.Request = httptest.NewRequest(http.MethodPost, "/v1/"+entry.name, body)
-				c.Set(string(keyhttp.ContextKeyAPIKey), &apikey.APIKey{ID: 9, UserID: 7, Group: &routing.Group{AllowImageGeneration: true}})
+				c.Set(string(keyhttp.ContextKeyAPIKey), &apikey.APIKey{ID: 9, UserID: 7, Group: &routing.Group{AllowedProtocols: []protocol.ProtocolID{protocol.ProtocolImagesGenerations, protocol.ProtocolImagesEdits}}})
 				c.Set(authctx.ContextKeyUser, authctx.AuthSubject{UserID: 7})
 				entry.run(c)
 				require.Equal(t, http.StatusServiceUnavailable, writer.Code)

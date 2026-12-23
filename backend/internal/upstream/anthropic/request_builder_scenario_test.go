@@ -5,6 +5,8 @@ import (
 	"errors"
 	"net/http"
 	"testing"
+
+	protocolanthropic "github.com/TokenFlux/TokenRouter/internal/protocol/anthropic"
 )
 
 // request_builder_scenario_test.go exercises request.go, request_passthrough.go,
@@ -15,7 +17,7 @@ import (
 // evaluates the beta header after provider overrides in each supported builder.
 // It covers both passthrough and ordinary construction for Messages and counting.
 func TestRequestBuildersCheckAppliedProviderBeta(t *testing.T) {
-	blockedBeta := BetaContext1M
+	blockedBeta := protocolanthropic.BetaContext1M
 	safeBeta := "interleaved-thinking-2025-05-14"
 	errBlockedBeta := errors.New("provider beta is blocked")
 

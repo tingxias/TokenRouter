@@ -3,6 +3,8 @@ package routing
 import (
 	"github.com/TokenFlux/TokenRouter/internal/pkg/locale"
 	"github.com/TokenFlux/TokenRouter/internal/protocol"
+	"github.com/TokenFlux/TokenRouter/internal/routing/accessview"
+	"github.com/TokenFlux/TokenRouter/internal/scheduler/policy"
 )
 
 // group_admin_input.go defines create and update inputs for group settings and
@@ -14,7 +16,7 @@ import (
 // alongside requested membership changes.
 
 // CreateGroupInput contains new group settings and optional sources for
-// provider copying. Accepted FallbackGroupID, FallbackGroupIDOnInvalidRequest,
+// provider copying. Accepted FallbackGroupID,
 // and UnavailableFallbackGroupID pointers stay attached to the returned creation
 // working Group. Keep their positive ID values stable while input and result
 // are both in use.
@@ -22,20 +24,20 @@ type CreateGroupInput struct {
 	// Localization supplies a versioned copy edit. Nil derives initial source
 	// content from Name and Description, which remain the group's administrative
 	// fields.
-	Localization *locale.Update[GroupCopy] // versioned user-facing group copy
+	Localization *locale.Update[accessview.GroupCopy] // versioned user-facing group copy
 	// RoutingPolicy is validated and cloned into the creation working value. Its
 	// model permissions remain independent of any shared pricing configuration.
-	RoutingPolicy GroupRoutingPolicy // group model and feature rules
-	Name          string             // administrative group name
-	Description   string             // administrative group description
+	RoutingPolicy accessview.GroupRoutingPolicy // group model and feature rules
+	Name          string                        // administrative group name
+	Description   string                        // administrative group description
 	// SchedulerType selects basic when blank. Nonblank input is trimmed,
 	// case-normalized, and accepted only as basic or advanced during creation.
 	SchedulerType string // provider selection algorithm name
 	// AdvancedSchedulerOverrides supplies sparse settings that inherit absent
 	// values. Supplied overrides are validated and copied before the group is
 	// persisted.
-	AdvancedSchedulerOverrides GroupAdvancedSchedulerOverrides // sparse advanced scheduler values
-	DisplayBrand               string                          // marketplace display brand label
+	AdvancedSchedulerOverrides policy.GroupAdvancedSchedulerOverrides // sparse advanced scheduler values
+	DisplayBrand               string                                 // marketplace display brand label
 	// SortOrder selects an explicit display position when present. Nil requests
 	// automatic tail allocation within the creation mutation context.
 	SortOrder *int // administrative display sort position
@@ -57,10 +59,7 @@ type CreateGroupInput struct {
 	// FallbackGroupID selects the client-restriction target when present. Creation
 	// checks that every reachable target exists and contains no fallback cycles.
 	FallbackGroupID *int64 // client-restriction fallback group ID
-	// FallbackGroupIDOnInvalidRequest selects an existing target with no
-	// invalid-request fallback of its own. Nonpositive supplied IDs clear this
-	// optional target before validation.
-	FallbackGroupIDOnInvalidRequest *int64 // invalid-request fallback group ID
+
 	// UnavailableFallbackGroupID selects an existing active target. Nonpositive
 	// supplied IDs clear the target, and request-time fallback performs the
 	// caller's permission checks.
@@ -103,10 +102,6 @@ type CreateGroupInput struct {
 	// stored flag from final protocol admission, including the default text
 	// selection when AllowedProtocols is omitted.
 	AllowMessagesDispatch bool // legacy Messages admission input
-	// AllowLive patches the Live entry for legacy protocol input. A complete
-	// supplied selection determines the saved mirror when compatibility patching
-	// is not requested.
-	AllowLive bool // legacy Live admission input
 	// ForceOpenAIFast selects priority when the named policy is omitted or blank.
 	// A supplied valid named policy takes precedence over this compatibility
 	// input.
@@ -144,11 +139,11 @@ type CreateGroupInput struct {
 	// ModelsListConfig is normalized into separate slice storage before saving.
 	// Blank names and exact duplicates are removed while the selected order is
 	// retained.
-	ModelsListConfig GroupModelsListConfig // ordered custom request-model list
+	ModelsListConfig accessview.GroupModelsListConfig // ordered custom request-model list
 	// AvailabilityProbeConfig is normalized before persistence. Disabled input
 	// clears all probe fields, while invalid enabled settings return the
 	// administrative bad-request reason.
-	AvailabilityProbeConfig GroupAvailabilityProbeConfig // active availability probe settings
+	AvailabilityProbeConfig accessview.GroupAvailabilityProbeConfig // active availability probe settings
 	// RPMLimit supplies the default requests-per-minute allowance per user in this
 	// group. Runtime admission disables this group counter for nonpositive values
 	// and prefers a configured user-group override.
@@ -166,7 +161,7 @@ type CreateGroupInput struct {
 	// ReasoningEffortMappings is normalized and validated as a complete
 	// collection. Duplicate sources and invalid effort values reject the
 	// administrative operation before persistence.
-	ReasoningEffortMappings []ReasoningEffortMapping // ordered model-scoped effort rewrites
+	ReasoningEffortMappings []accessview.ReasoningEffortMapping // ordered model-scoped effort rewrites
 	// CopyProvidersFromGroupIDs names source groups checked before creation
 	// begins. Their distinct provider IDs are bound to the new group inside the
 	// mutation transaction.
@@ -175,16 +170,16 @@ type CreateGroupInput struct {
 
 // UpdateGroupInput contains optional saved-setting changes and provider
 // membership replacement sources. Accepted positive FallbackGroupID,
-// FallbackGroupIDOnInvalidRequest, and UnavailableFallbackGroupID pointers stay
+// and UnavailableFallbackGroupID pointers stay
 // attached to the returned working Group. Keep their ID values stable while
 // input and result are both in use.
 type UpdateGroupInput struct {
 	// Localization supplies a versioned edit based on the group's current content.
 	// Nil retains saved copy, and revision validation can reject a stale edit.
-	Localization *locale.Update[GroupCopy] // versioned user-facing group copy
+	Localization *locale.Update[accessview.GroupCopy] // versioned user-facing group copy
 	// RoutingPolicy replaces the saved rules when supplied. Nil retains them, and
 	// the new value is validated and cloned before persistence.
-	RoutingPolicy *GroupRoutingPolicy // group model and feature rules
+	RoutingPolicy *accessview.GroupRoutingPolicy // group model and feature rules
 	// Name changes the administrative name when nonempty. An empty string retains
 	// the existing value; localized display copy is updated through Localization.
 	Name string // administrative group name
@@ -198,7 +193,7 @@ type UpdateGroupInput struct {
 	// AdvancedSchedulerOverrides retains sparse values when nil. A supplied empty
 	// object clears the overrides so advanced scheduling resumes inheritance from
 	// shared settings.
-	AdvancedSchedulerOverrides *GroupAdvancedSchedulerOverrides // sparse advanced scheduler values
+	AdvancedSchedulerOverrides *policy.GroupAdvancedSchedulerOverrides // sparse advanced scheduler values
 	// DisplayBrand retains the current brand when nil. Supplied strings are
 	// trimmed, and an empty result lets marketplace display use the administrative
 	// group name.
@@ -238,10 +233,7 @@ type UpdateGroupInput struct {
 	// FallbackGroupID retains the client-restriction target when nil. Positive
 	// supplied IDs are validated, and nonpositive supplied IDs clear the target.
 	FallbackGroupID *int64 // client-restriction fallback group ID
-	// FallbackGroupIDOnInvalidRequest retains the current target when nil and
-	// clears it for nonpositive input. Any remaining target is revalidated during
-	// the update.
-	FallbackGroupIDOnInvalidRequest *int64 // invalid-request fallback group ID
+
 	// UnavailableFallbackGroupID retains the saved target when nil and clears it
 	// for nonpositive input. Any remaining target must still exist and be active.
 	UnavailableFallbackGroupID *int64 // unavailable-request fallback group ID
@@ -283,10 +275,6 @@ type UpdateGroupInput struct {
 	// is omitted. Nil retains it, and a supplied authoritative protocol list takes
 	// precedence over this compatibility switch.
 	AllowMessagesDispatch *bool // legacy Messages admission input
-	// AllowLive is compatibility input for updates without a complete
-	// authoritative selection. Nil retains its entry, and a supplied boolean
-	// patches Live before derived fields are rebuilt.
-	AllowLive *bool // legacy Live admission input
 	// ForceOpenAIFast retains acceleration when neither acceleration input is
 	// supplied. A supplied false with no named policy resolves to follow_request,
 	// and named input takes precedence.
@@ -325,11 +313,11 @@ type UpdateGroupInput struct {
 	RequirePrivacySet *bool // verified provider privacy requirement
 	// ModelsListConfig retains the saved custom selection when nil. Supplied
 	// values replace the normalized enabled flag and ordered deduplicated names.
-	ModelsListConfig *GroupModelsListConfig // ordered custom request-model list
+	ModelsListConfig *accessview.GroupModelsListConfig // ordered custom request-model list
 	// AvailabilityProbeConfig retains current probe settings when nil. A supplied
 	// disabled value clears them, while invalid enabled settings reject the update
 	// before persistence.
-	AvailabilityProbeConfig *GroupAvailabilityProbeConfig // active availability probe settings
+	AvailabilityProbeConfig *accessview.GroupAvailabilityProbeConfig // active availability probe settings
 	// RPMLimit retains the per-user group allowance when nil. A supplied
 	// nonpositive value disables that default counter; user-group overrides and
 	// total-user RPM admission remain separate checks.
@@ -345,7 +333,7 @@ type UpdateGroupInput struct {
 	MaxReasoningEffortOverLimit *string // reasoning-cap excess handling action
 	// ReasoningEffortMappings retains the saved collection when nil. A supplied
 	// empty list clears it, and a nonempty list replaces it after validation.
-	ReasoningEffortMappings *[]ReasoningEffortMapping // ordered model-scoped effort rewrites
+	ReasoningEffortMappings *[]accessview.ReasoningEffortMapping // ordered model-scoped effort rewrites
 	// CopyProvidersFromGroupIDs leaves memberships unchanged when empty. Nonempty
 	// sources replace all current bindings inside the mutation transaction, even
 	// when no eligible provider IDs remain.

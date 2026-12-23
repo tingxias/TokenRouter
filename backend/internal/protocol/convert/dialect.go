@@ -9,8 +9,8 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/protocol/ir"
 )
 
-// dialect.go re-exports target endpoint capability descriptors from ir and
-// applies cross-protocol parameter filters and default request settings.
+// dialect.go applies cross-protocol parameter filters and default request
+// settings on top of canonical IR dialect descriptors.
 // Upstream protocols differ in supported tool categories, identifier byte
 // limits, reasoning history retention, and default transport flags even when
 // driven through one canonical IR pipeline.
@@ -25,65 +25,11 @@ import (
 // accounts for target dialect pruning.
 
 const (
-	// ToolSupport constants re-export bitmask flags describing which tool
-	// declaration and invocation categories an upstream endpoint accepts natively.
-	ToolSupportNone            = ir.ToolSupportNone            // no native tool support configured
-	ToolSupportFunction        = ir.ToolSupportFunction        // standard JSON-schema function tools
-	ToolSupportCustom          = ir.ToolSupportCustom          // free-form custom grammar tools
-	ToolSupportNamespace       = ir.ToolSupportNamespace       // scoped Responses tool namespaces
-	ToolSupportClientSearch    = ir.ToolSupportClientSearch    // client-executed tool_search discovery
-	ToolSupportHostedWebSearch = ir.ToolSupportHostedWebSearch // provider-hosted web search declarations
-	ToolSupportAllResponses    = ir.ToolSupportAllResponses    // full Responses native tool support
-
-	// HistoryMode constants re-export rules governing when unsigned plaintext
-	// reasoning segments return on historical assistant turns.
-	HistoryNone      = ir.HistoryNone      // omit unsigned plaintext reasoning on all turns
-	HistoryToolTurns = ir.HistoryToolTurns // retain plaintext reasoning on tool-calling turns
-	HistoryAll       = ir.HistoryAll       // retain plaintext reasoning on every assistant turn
-
-	// SchemaDialect constants re-export JSON Schema cleaning dialects enforced
-	// by target upstream tool and structured-output encoders.
-	SchemaJSONSchema  = ir.SchemaJSONSchema  // standard JSON Schema pass-through
-	SchemaGemini      = ir.SchemaGemini      // Google Gemini uppercase schema subset
-	SchemaAntigravity = ir.SchemaAntigravity // Antigravity lowercase seven-key cleaned schema subset with constraint hints
-
-	// Default tool name byte caps, cross-protocol Responses output floors, and
-	// Anthropic thinking budget floors align converted requests with upstream rules.
-	defaultOpenAIToolNameMaxBytes    = 64   // default function name byte limit for OpenAI, Gemini, Antigravity, Qoder, and fallback upstreams
-	defaultMessagesToolNameMaxBytes  = 128  // maximum byte length for Anthropic Messages tool names
+	// Cross-protocol Responses output floors and Anthropic thinking budget floors
+	// align converted requests with upstream rules.
 	minResponsesMaxOutputTokens      = 128  // minimum positive max_output_tokens sent to Responses
 	minAnthropicThinkingBudgetTokens = 1024 // minimum positive thinking.budget_tokens sent to Anthropic Messages
 )
-
-// canonicalReasoningEfforts lists recognized reasoning effort tiers from
-// lowest to highest intensity for capability-guarded fallback selection.
-var canonicalReasoningEfforts = []string{"none", "minimal", "low", "medium", "high", "xhigh", "max"}
-
-// Dialect aliases ir.Dialect so callers of convert configure endpoint capabilities without extra imports.
-type Dialect = ir.Dialect
-
-// ToolSupport aliases ir.ToolSupport for upstream tool capability bitmasks.
-type ToolSupport = ir.ToolSupport
-
-// HistoryMode aliases ir.HistoryMode for plaintext reasoning history retention policies.
-type HistoryMode = ir.HistoryMode
-
-// SchemaDialect aliases ir.SchemaDialect for target JSON Schema normalization modes.
-type SchemaDialect = ir.SchemaDialect
-
-// ReasoningCapabilities aliases ir.ReasoningCapabilities for model thinking effort and budget controls.
-type ReasoningCapabilities = ir.ReasoningCapabilities
-
-// ClientView aliases ir.ClientView for client-facing response model naming and request echoing.
-type ClientView = ir.ClientView
-
-// Runtime aliases ir.Runtime for deterministic clock and response-side ID injection.
-type Runtime = ir.Runtime
-
-// DefaultRuntime returns a production Runtime backed by time.Now and crypto/rand hex identifiers.
-func DefaultRuntime() Runtime {
-	return ir.DefaultRuntime()
-}
 
 // resolveEffectiveDialect returns a detached copy of route.Dialect populated
 // with protocol-natural defaults for unset Tools, ToolNameMaxBytes,
@@ -91,76 +37,76 @@ func DefaultRuntime() Runtime {
 // caller capability settings remain intact, and same-protocol Chat, Messages,
 // Responses, and Gemini routes preserve empty ReasoningHistory and
 // SchemaDialect so single-protocol Law Q2 round-trips hold.
-func resolveEffectiveDialect(route Route) Dialect {
+func resolveEffectiveDialect(route Route) ir.Dialect {
 	out := route.Dialect.Clone()
 	switch route.Upstream {
 	case protocol.ProtocolOpenAIChatCompletions:
 		if out.Tools == 0 {
-			out.Tools = ToolSupportFunction
+			out.Tools = ir.ToolSupportFunction
 		}
 		if out.ToolNameMaxBytes <= 0 {
-			out.ToolNameMaxBytes = defaultOpenAIToolNameMaxBytes
+			out.ToolNameMaxBytes = ir.DefaultToolNameMaxBytes
 		}
 		if out.ReasoningHistory == "" && route.Client != route.Upstream {
-			out.ReasoningHistory = HistoryToolTurns
+			out.ReasoningHistory = ir.HistoryToolTurns
 		}
 
 	case protocol.ProtocolAnthropicMessages:
 		if out.Tools == 0 {
-			out.Tools = ToolSupportFunction | ToolSupportHostedWebSearch
+			out.Tools = ir.ToolSupportFunction | ir.ToolSupportHostedWebSearch
 		}
 		if out.ToolNameMaxBytes <= 0 {
-			out.ToolNameMaxBytes = defaultMessagesToolNameMaxBytes
+			out.ToolNameMaxBytes = ir.DefaultMessagesToolNameMaxBytes
 		}
 		if out.ReasoningHistory == "" && route.Client != route.Upstream {
-			out.ReasoningHistory = HistoryNone
+			out.ReasoningHistory = ir.HistoryNone
 		}
 
 	case protocol.ProtocolOpenAIResponses, protocol.ProtocolResponsesWebSocket:
 		if out.Tools == 0 {
-			out.Tools = ToolSupportAllResponses
+			out.Tools = ir.ToolSupportAllResponses
 		}
 		if out.ToolNameMaxBytes <= 0 {
-			out.ToolNameMaxBytes = defaultOpenAIToolNameMaxBytes
+			out.ToolNameMaxBytes = ir.DefaultToolNameMaxBytes
 		}
 		if out.ReasoningHistory == "" && route.Client != route.Upstream {
-			out.ReasoningHistory = HistoryNone
+			out.ReasoningHistory = ir.HistoryNone
 		}
 
 	case protocol.ProtocolGeminiGenerateContent:
 		if out.Tools == 0 {
-			out.Tools = ToolSupportFunction | ToolSupportHostedWebSearch
+			out.Tools = ir.ToolSupportFunction | ir.ToolSupportHostedWebSearch
 		}
 		if out.ToolNameMaxBytes <= 0 {
-			out.ToolNameMaxBytes = defaultOpenAIToolNameMaxBytes
+			out.ToolNameMaxBytes = ir.DefaultToolNameMaxBytes
 		}
 		if out.ReasoningHistory == "" && route.Client != route.Upstream {
-			out.ReasoningHistory = HistoryNone
+			out.ReasoningHistory = ir.HistoryNone
 		}
 		if out.SchemaDialect == "" && route.Client != route.Upstream {
-			out.SchemaDialect = SchemaGemini
+			out.SchemaDialect = ir.SchemaGemini
 		}
 
 	case protocol.ProtocolQoderChat:
 		if out.Tools == 0 {
-			out.Tools = ToolSupportFunction
+			out.Tools = ir.ToolSupportFunction
 		}
 		if out.ToolNameMaxBytes <= 0 {
-			out.ToolNameMaxBytes = defaultOpenAIToolNameMaxBytes
+			out.ToolNameMaxBytes = ir.DefaultToolNameMaxBytes
 		}
 		if out.ReasoningHistory == "" {
-			out.ReasoningHistory = HistoryNone
+			out.ReasoningHistory = ir.HistoryNone
 		}
 
 	default:
 		if out.Tools == 0 {
-			out.Tools = ToolSupportFunction
+			out.Tools = ir.ToolSupportFunction
 		}
 		if out.ToolNameMaxBytes <= 0 {
-			out.ToolNameMaxBytes = defaultOpenAIToolNameMaxBytes
+			out.ToolNameMaxBytes = ir.DefaultToolNameMaxBytes
 		}
 		if out.ReasoningHistory == "" && route.Client != route.Upstream {
-			out.ReasoningHistory = HistoryNone
+			out.ReasoningHistory = ir.HistoryNone
 		}
 	}
 	return out
@@ -352,7 +298,7 @@ func normalizeCrossProtocolToolStrict(req *ir.Request, coords *sourceCoords, rou
 // req.Reasoning.Mode unchanged. Keeping cross-protocol activation here
 // preserves single-protocol Law Q2 round-trips and low-effort output_config
 // mappings inside codec/messages.
-func applyCrossProtocolMessagesReasoningDefaults(req *ir.Request, dialect Dialect) {
+func applyCrossProtocolMessagesReasoningDefaults(req *ir.Request, dialect ir.Dialect) {
 	if req == nil || req.Reasoning == nil || dialect.StripEffort {
 		return
 	}
@@ -373,7 +319,7 @@ func applyCrossProtocolMessagesReasoningDefaults(req *ir.Request, dialect Dialec
 // unspecified, enforcing the 128-token positive completion floor, and
 // resolving default or disabled reasoning_effort tiers. Unsupported "ultra"
 // effort values return an error unless dialect.StripEffort suppresses effort emission.
-func injectMessagesToChatDefaults(req *ir.Request, dialect Dialect) error {
+func injectMessagesToChatDefaults(req *ir.Request, dialect ir.Dialect) error {
 	if req.Reasoning != nil && !dialect.StripEffort {
 		trimmedEffort := strings.TrimSpace(req.Reasoning.Effort)
 		if strings.EqualFold(trimmedEffort, "ultra") {
@@ -397,7 +343,7 @@ func injectMessagesToChatDefaults(req *ir.Request, dialect Dialect) error {
 // disabled thinking consults dialect.Reasoning so "none" is emitted only when
 // the target model declares support for it, whereas active turns default to
 // "medium" and downgrade "max" to "xhigh" when omitted by the catalog.
-func applyMessagesToChatReasoningDefaults(req *ir.Request, dialect Dialect) {
+func applyMessagesToChatReasoningDefaults(req *ir.Request, dialect ir.Dialect) {
 	if dialect.StripEffort {
 		return
 	}
@@ -425,7 +371,7 @@ func applyMessagesToChatReasoningDefaults(req *ir.Request, dialect Dialect) {
 // OpenAI Responses defaults according to clientProto and dialect without
 // affecting native Responses requests. Unsupported "ultra" effort values return
 // a descriptive error before encoding.
-func injectCrossProtocolResponsesDefaults(req *ir.Request, clientProto protocol.ProtocolID, dialect Dialect) error {
+func injectCrossProtocolResponsesDefaults(req *ir.Request, clientProto protocol.ProtocolID, dialect ir.Dialect) error {
 	if req.Reasoning != nil && !dialect.StripEffort {
 		trimmedEffort := strings.TrimSpace(req.Reasoning.Effort)
 		if strings.EqualFold(trimmedEffort, "ultra") {
@@ -489,7 +435,7 @@ func injectCrossProtocolResponsesDefaults(req *ir.Request, clientProto protocol.
 // Explicitly disabled thinking omits summary and resolves effort through
 // dialect.Reasoning so endpoints rejecting "none" receive a supported fallback
 // or omit effort, while active "max" downgrades to "xhigh" when omitted by the catalog.
-func applyMessagesToResponsesReasoningDefaults(req *ir.Request, dialect Dialect) {
+func applyMessagesToResponsesReasoningDefaults(req *ir.Request, dialect ir.Dialect) {
 	if isMessagesThinkingDisabled(req.Reasoning) {
 		// Guard disabled-thinking Responses conversions with dialect.Reasoning and
 		// suppress summary="auto" so models lacking "none" never fail with HTTP 400.
@@ -525,7 +471,7 @@ func applyMessagesToResponsesReasoningDefaults(req *ir.Request, dialect Dialect)
 // and maps Gemini thinkingConfig disabled, budget, and level controls onto
 // Chat Completions reasoning_effort according to dialect capabilities.
 // Unsupported "ultra" effort strings return an error unless StripEffort is set.
-func injectGeminiToChatDefaults(req *ir.Request, dialect Dialect) error {
+func injectGeminiToChatDefaults(req *ir.Request, dialect ir.Dialect) error {
 	if req.Reasoning != nil && !dialect.StripEffort {
 		trimmedEffort := strings.TrimSpace(req.Reasoning.Effort)
 		if strings.EqualFold(trimmedEffort, "ultra") {
@@ -550,7 +496,7 @@ func injectGeminiToChatDefaults(req *ir.Request, dialect Dialect) error {
 // Disabled or unsupported target reasoning clears Summary so non-reasoning
 // Responses models omit the reasoning object completely, while active efforts
 // populate Summary="auto" when omitted.
-func applyGeminiToResponsesReasoningDefaults(req *ir.Request, dialect Dialect) {
+func applyGeminiToResponsesReasoningDefaults(req *ir.Request, dialect ir.Dialect) {
 	if req == nil || req.Reasoning == nil {
 		return
 	}
@@ -585,7 +531,7 @@ func applyGeminiToResponsesReasoningDefaults(req *ir.Request, dialect Dialect) {
 // resolveDisabledThinkingEffort, dynamic -1 budgets or includeThoughts-only
 // enabled modes select "medium", and positive budgets without thinkingLevel map
 // onto low, medium, or high before clamping against known target model efforts.
-func resolveGeminiToOpenAIEffort(rc *ir.ReasoningConfig, caps ReasoningCapabilities) (string, bool) {
+func resolveGeminiToOpenAIEffort(rc *ir.ReasoningConfig, caps ir.ReasoningCapabilities) (string, bool) {
 	if isMessagesThinkingDisabled(rc) {
 		return resolveDisabledThinkingEffort(caps), true
 	}
@@ -634,7 +580,7 @@ func selectSupportedOpenAIEffort(desired string, supported []string) string {
 	if desired != "none" && containsEffortFold(supported, desired) {
 		return desired
 	}
-	activeRanks := canonicalReasoningEfforts[1:]
+	activeRanks := protocol.AllReasoningEfforts()[1:]
 	desiredIdx := -1
 	for i, rank := range activeRanks {
 		if strings.EqualFold(rank, desired) {
@@ -692,7 +638,7 @@ func isMessagesThinkingDisabled(rc *ir.ReasoningConfig) bool {
 // when rc.ControlsKnown and rc.Efforts explicitly list "none", falling back to
 // "minimal" or the lowest declared rank on non-toggle reasoning models, and
 // returning "" otherwise prevents invalid effort emissions across all families.
-func resolveDisabledThinkingEffort(rc ReasoningCapabilities) string {
+func resolveDisabledThinkingEffort(rc ir.ReasoningCapabilities) string {
 	if !rc.ControlsKnown {
 		return ""
 	}
@@ -717,9 +663,9 @@ func resolveDisabledThinkingEffort(rc ReasoningCapabilities) string {
 }
 
 // lowestSupportedEffort returns the lowest canonical effort tier from
-// canonicalReasoningEfforts present in efforts, or "" when none match.
+// protocol.AllReasoningEfforts present in efforts, or "" when none match.
 func lowestSupportedEffort(efforts []string) string {
-	for _, rank := range canonicalReasoningEfforts {
+	for _, rank := range protocol.AllReasoningEfforts() {
 		if containsEffortFold(efforts, rank) {
 			return rank
 		}

@@ -27,9 +27,7 @@ function buildGroup(overrides: Partial<AdminGroup> = {}): AdminGroup {
     scheduler_type: 'basic',
     claude_code_only: false,
     fallback_group_id: null,
-    fallback_group_id_on_invalid_request: null,
     unavailable_fallback_group_id: null,
-    allow_live: false,
     default_mapped_model: 'gpt-5.4-mini',
     model_routing: null,
     model_routing_enabled: false,
@@ -54,6 +52,28 @@ describe('groupFormDraft', () => {
     expect(draft.openai_persistent_enabled).toBe(true)
   })
 
+  // Fixed effort applies to mixed groups independently of the OpenAI-specific switch.
+  it('keeps the fixed group policy when Persistent changes', () => {
+    const draft = createGroupFormDraft()
+    const policy: Partial<AdminGroup> = {
+      max_reasoning_effort: 'medium',
+      max_reasoning_effort_over_limit: 'deny',
+      reasoning_effort_mappings: [
+        { model: 'gemini-', match_type: 'prefix', from: 'high', to: 'low' },
+      ],
+    }
+    hydrateGroupFormDraft(
+      draft,
+      buildGroup({
+        ...policy,
+        allowed_protocols: ['gemini_generate_content', 'openai_chat_completions'],
+      }),
+    )
+    draft.openai_persistent_enabled = false
+    const payload = buildUpdateGroupRequest(draft, [], createModelsListState(), null, (key) => key)
+    expect(payload).toMatchObject({ ...policy, openai_persistent_enabled: false })
+  })
+
   // Editing a group with a configured default_mapped_model must preserve that
   // field through hydration and update request serialization, while resetting
   // the draft clears it back to an empty string.
@@ -65,7 +85,6 @@ describe('groupFormDraft', () => {
     const payload = buildUpdateGroupRequest(draft, [], createModelsListState(), null, (key) => key)
     expect(payload.default_mapped_model).toBe('claude-sonnet-4-6')
     expect(payload.fallback_group_id).toBe(0)
-    expect(payload.fallback_group_id_on_invalid_request).toBe(0)
     expect(payload.unavailable_fallback_group_id).toBe(0)
 
     resetGroupFormDraft(draft, null)
@@ -119,7 +138,6 @@ describe('groupFormDraft', () => {
     const editOptions = buildGroupFormGroupOptions(groups, (key) => key, 10)
     expect(editOptions.copyProviders.map((item) => item.value)).toEqual([11, 12])
     expect(editOptions.unavailableFallback.map((item) => item.value)).toEqual([null, 11])
-    expect(editOptions.invalidRequestFallback.map((item) => item.value)).toEqual([null, 11])
     expect(editOptions.clientFallback.map((item) => item.value)).toEqual([null, 11])
   })
 

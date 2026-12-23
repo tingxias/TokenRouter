@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -178,7 +179,7 @@ func TestOpsCaptureWriterPool_ResetOnRelease(t *testing.T) {
 // oversized capacity instead of admitting it for reuse.
 func TestOpsCaptureWriterPool_DropsLargeBuffers(t *testing.T) {
 	state := &opsCaptureWriterState{}
-	state.buf.Grow(opsCaptureWriterPoolMaxRetainedCapacity + 1)
+	state.buf.Grow(opscore.OpsErrorLogQueueBodyMaxBytes + 1)
 	require.False(t, shouldPoolOpsCaptureWriterState(state))
 }
 
@@ -264,8 +265,8 @@ func TestOpsErrorLoggerMiddleware_RecordsRecoveredUpstreamTelemetryOutsideFailur
 	job := <-opsErrorLogQueue
 	require.Nil(t, job.entry.UpstreamErrors, "raw attempts must be released before async queueing")
 	require.NotNil(t, job.entry.UpstreamErrorsJSON)
-	queuedEvents, err := opscore.ParseOpsUpstreamErrors(*job.entry.UpstreamErrorsJSON)
-	require.NoError(t, err)
+	var queuedEvents []*opscore.OpsUpstreamErrorEvent
+	require.NoError(t, json.Unmarshal([]byte(*job.entry.UpstreamErrorsJSON), &queuedEvents))
 	require.Len(t, queuedEvents, 1)
 	require.Equal(t, http.StatusTooManyRequests, queuedEvents[0].UpstreamStatusCode)
 
@@ -278,8 +279,8 @@ func TestOpsErrorLoggerMiddleware_RecordsRecoveredUpstreamTelemetryOutsideFailur
 	require.Equal(t, "upstream_error", persisted.ErrorType)
 	require.Equal(t, "Recovered upstream error 429: earlier attempt was rate limited", persisted.ErrorMessage)
 	require.NotNil(t, persisted.UpstreamErrorsJSON)
-	persistedEvents, err := opscore.ParseOpsUpstreamErrors(*persisted.UpstreamErrorsJSON)
-	require.NoError(t, err)
+	var persistedEvents []*opscore.OpsUpstreamErrorEvent
+	require.NoError(t, json.Unmarshal([]byte(*persisted.UpstreamErrorsJSON), &persistedEvents))
 	require.Len(t, persistedEvents, 1)
 	require.Equal(t, http.StatusTooManyRequests, persistedEvents[0].UpstreamStatusCode)
 }
@@ -309,8 +310,8 @@ func TestOpsErrorLoggerMiddleware_RecoveredTelemetryFiltersSkipMonitoringAttempt
 	job := <-opsErrorLogQueue
 	require.Equal(t, "Recovered upstream error 429: visible retry", job.entry.ErrorMessage)
 	require.NotNil(t, job.entry.UpstreamErrorsJSON)
-	events, err := opscore.ParseOpsUpstreamErrors(*job.entry.UpstreamErrorsJSON)
-	require.NoError(t, err)
+	var events []*opscore.OpsUpstreamErrorEvent
+	require.NoError(t, json.Unmarshal([]byte(*job.entry.UpstreamErrorsJSON), &events))
 	require.Len(t, events, 1)
 	require.Equal(t, "visible retry", events[0].Message)
 }
@@ -444,7 +445,7 @@ func TestOpsCaptureWriter_CapturesSplitDataOnlyTerminalMarkers(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			state := &opsCaptureWriterState{limit: opsCaptureWriterLimit}
+			state := &opsCaptureWriterState{limit: opscore.OpsErrorLogQueueBodyMaxBytes}
 			state.captureResponseChunk([]byte(tt.prefix), http.StatusOK)
 			require.Empty(t, state.buf.Bytes(), "partial frame must remain in the bounded probe")
 			state.captureResponseChunk([]byte(tt.suffix+"\n\n"), http.StatusOK)
@@ -665,6 +666,17 @@ func TestMarkOpsStreamError_FirstWins(t *testing.T) {
 	require.Equal(t, http.StatusTooManyRequests, se.IntendedStatus)
 }
 
+func beginOpsStreamTurnForTest(c *gin.Context, turn int) {
+	state := getOrCreateOpsRequestState(c)
+	state.streamTurn = turn
+	c.Set(OpsSkipPassthroughKey, false)
+	c.Set(OpsSkipSLAPassthroughKey, false)
+	c.Set(OpsUpstreamErrorsKey, []*opscore.OpsUpstreamErrorEvent{})
+	c.Set(OpsUpstreamStatusCodeKey, 0)
+	c.Set(OpsUpstreamErrorMessageKey, "")
+	c.Set(OpsUpstreamErrorDetailKey, "")
+}
+
 // TestLogOpsStreamError_RecordsOneFailurePerWebSocketTurn records repeated
 // observations across two ordered WebSocket turns. Logging must queue one
 // retained failure per turn with its corresponding message and intended status.
@@ -674,10 +686,10 @@ func TestLogOpsStreamError_RecordsOneFailurePerWebSocketTurn(t *testing.T) {
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
 	c.Request = httptest.NewRequest(http.MethodGet, "/v1/responses", nil)
 	SetOpenAIClientTransport(c, OpenAIClientTransportWS)
-	BeginOpsStreamTurn(c, 1)
+	beginOpsStreamTurnForTest(c, 1)
 	MarkOpsStreamFailure(c, "rate_limit_error", "rate_limit_exceeded", "turn one failed", http.StatusTooManyRequests)
 	MarkOpsStreamError(c, "upstream_error", "generic duplicate for turn one", http.StatusBadGateway)
-	BeginOpsStreamTurn(c, 2)
+	beginOpsStreamTurnForTest(c, 2)
 	MarkOpsStreamFailure(c, "permission_error", "permission_denied", "turn two failed", http.StatusForbidden)
 
 	streamErrors := GetOpsStreamErrors(c)
@@ -1811,7 +1823,7 @@ func TestApplyOpsUpstreamFieldsFinalStatuslessAttemptClearsStaleContext(t *testi
 // event field and payload across CRLF writes. Protocol parsing must recover the
 // terminal code, message and logical service-unavailable status.
 func TestOpsCaptureWriter_ProtocolLevelTerminalFrameDetection(t *testing.T) {
-	state := &opsCaptureWriterState{limit: opsCaptureWriterLimit}
+	state := &opsCaptureWriterState{limit: opscore.OpsErrorLogQueueBodyMaxBytes}
 	chunks := []string{
 		"event : response.failed\r\n",
 		"data: { \"response\" : { \"error\" : { \"message\" : \"busy\", \"code\" : \"service_unavailable\" } },",
@@ -1883,7 +1895,7 @@ func TestParseOpsSSEFailure_TopLevelErrorsAndUnknownStatus(t *testing.T) {
 // oversized successful data frame before a terminal error. Probe capacity must
 // remain bounded, and the following valid failure must still activate capture.
 func TestOpsCaptureWriter_OversizedNonTerminalFrameRemainsBounded(t *testing.T) {
-	state := &opsCaptureWriterState{limit: opsCaptureWriterLimit}
+	state := &opsCaptureWriterState{limit: opscore.OpsErrorLogQueueBodyMaxBytes}
 	state.captureResponseChunk([]byte("data: "+strings.Repeat("x", opsTerminalSSEFrameProbeLimit*2)+"\n\n"), http.StatusOK)
 	require.Empty(t, state.buf.Bytes())
 	require.LessOrEqual(t, cap(state.probe), opsTerminalSSEFrameProbeLimit)
@@ -1898,12 +1910,12 @@ func TestOpsCaptureWriter_OversizedNonTerminalFrameRemainsBounded(t *testing.T) 
 // probe. Known failure and its richer parsed category/message must survive the
 // bounded diagnostic prefix.
 func TestOpsCaptureWriter_TerminalMetadataSurvivesBodyCaptureTruncation(t *testing.T) {
-	state := &opsCaptureWriterState{limit: opsCaptureWriterLimit}
-	frame := "event: response.failed\ndata: {\"padding\":\"" + strings.Repeat("x", opsCaptureWriterLimit) + "\",\"type\":\"response.failed\",\"error\":{\"code\":\"service_unavailable\",\"message\":\"busy\"}}\n\n"
+	state := &opsCaptureWriterState{limit: opscore.OpsErrorLogQueueBodyMaxBytes}
+	frame := "event: response.failed\ndata: {\"padding\":\"" + strings.Repeat("x", opscore.OpsErrorLogQueueBodyMaxBytes) + "\",\"type\":\"response.failed\",\"error\":{\"code\":\"service_unavailable\",\"message\":\"busy\"}}\n\n"
 	state.captureResponseChunk([]byte(frame), http.StatusOK)
 	state.finalizeResponseCapture()
 
-	require.Len(t, state.buf.Bytes(), opsCaptureWriterLimit)
+	require.Len(t, state.buf.Bytes(), opscore.OpsErrorLogQueueBodyMaxBytes)
 	require.True(t, opscore.ParseOpsErrorResponse(state.buf.Bytes()).StreamFailure, "the bounded parser must fail closed from the terminal event line")
 	require.True(t, state.terminalFound)
 	require.Equal(t, "service_unavailable_error", state.terminalError.ErrorType)
@@ -1968,7 +1980,7 @@ func TestOpsErrorLoggerMiddleware_DetectsTerminalDataAtEOFWithoutBlankLine(t *te
 // using carriage returns alone. Capture must recognize terminal evidence and
 // extract the expected service-unavailable error category.
 func TestOpsCaptureWriter_DetectsCROnlySSEFrame(t *testing.T) {
-	state := &opsCaptureWriterState{limit: opsCaptureWriterLimit}
+	state := &opsCaptureWriterState{limit: opscore.OpsErrorLogQueueBodyMaxBytes}
 	state.captureResponseChunk([]byte("data: {\"type\":\"error\",\"code\":\"service_unavailable\",\"message\":\"busy\"}\r\r"), http.StatusOK)
 
 	require.True(t, state.sseCapturing)
@@ -2006,7 +2018,7 @@ func TestSanitizeOpsSSEDataForPersistence_DropsTruncatedJSONFragment(t *testing.
 // final diagnostic body to stay empty after the successful-stream workload.
 func BenchmarkOpsCaptureWriterSuccessfulSSEFrames(b *testing.B) {
 	frame := []byte("event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"ok\"}\n\n")
-	state := &opsCaptureWriterState{limit: opsCaptureWriterLimit}
+	state := &opsCaptureWriterState{limit: opscore.OpsErrorLogQueueBodyMaxBytes}
 	b.ReportAllocs()
 	for range b.N {
 		state.captureResponseChunk(frame, http.StatusOK)
@@ -2083,7 +2095,7 @@ func (w *blockingOpsResponseWriter) WriteString(s string) (int, error) {
 // has no mutex and is used to prove reuse of specific storage.
 func (p *deterministicOpsCaptureWriterStatePool) Get() any {
 	if len(p.states) == 0 {
-		return &opsCaptureWriterState{limit: opsCaptureWriterLimit}
+		return &opsCaptureWriterState{limit: opscore.OpsErrorLogQueueBodyMaxBytes}
 	}
 	last := len(p.states) - 1
 	state := p.states[last]
@@ -2649,12 +2661,12 @@ func TestLogOpsStreamError_SkipSLAAndWebSocketTurns(t *testing.T) {
 		c.Request = httptest.NewRequest(http.MethodGet, "/v1/responses", nil)
 		SetOpenAIClientTransport(c, OpenAIClientTransportWS)
 
-		BeginOpsStreamTurn(c, 1)
+		beginOpsStreamTurnForTest(c, 1)
 		SetOpsUpstreamError(c, http.StatusBadRequest, "turn 1 skip sla", "")
 		MarkOpsSkipSLA(c)
 		MarkOpsStreamFailure(c, "upstream_error", "upstream_error", "turn 1 skip sla", http.StatusBadRequest)
 
-		BeginOpsStreamTurn(c, 2)
+		beginOpsStreamTurnForTest(c, 2)
 		SetOpsUpstreamError(c, http.StatusServiceUnavailable, "turn 2 real failure", "")
 		MarkOpsStreamFailure(c, "upstream_error", "upstream_error", "turn 2 real failure", http.StatusServiceUnavailable)
 

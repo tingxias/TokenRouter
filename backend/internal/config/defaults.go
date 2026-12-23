@@ -1,6 +1,10 @@
 package config
 
-import "github.com/TokenFlux/TokenRouter/internal/protocol"
+import (
+	"github.com/TokenFlux/TokenRouter/internal/identity/authconfig"
+	"github.com/TokenFlux/TokenRouter/internal/protocol"
+	"github.com/TokenFlux/TokenRouter/internal/server/httpconfig"
+)
 
 // defaults.go initializes startup defaults on a fresh Config value
 // before YAML node decoding. Constructing typed defaults in one place populates
@@ -17,11 +21,6 @@ func defaultConfig() Config {
 	cfg.Gateway.OpenAI.ProxyStreamCircuit.Enabled = true
 	cfg.Provider.Antigravity.FallbackCooldownSeconds = 60
 	cfg.Provider.Antigravity.ForwardEndpoint = "auto"
-	cfg.Ops.WebSocket.TrustProxy = true
-	cfg.Ops.WebSocket.TrustedProxies = []string{"127.0.0.0/8", "::1/128"}
-	cfg.Ops.WebSocket.OriginPolicy = "permissive"
-	cfg.Ops.WebSocket.MaxConns = 100
-	cfg.Ops.WebSocket.MaxConnsPerIP = 20
 
 	cfg.Plugins = defaultPluginsConfig()
 	// Server
@@ -109,7 +108,7 @@ func defaultConfig() Config {
 	cfg.Gateway.ResponseHeaders.AdditionalAllowed = []string{}
 	cfg.Gateway.ResponseHeaders.ForceRemove = []string{}
 	cfg.Security.CSP.Enabled = true
-	cfg.Security.CSP.Policy = DefaultCSPPolicy
+	cfg.Security.CSP.Policy = httpconfig.DefaultCSPPolicy
 	cfg.Server.ClientIP.TrustForwardedHeaders = true
 
 	// Security - disable direct fallback on proxy error
@@ -152,10 +151,10 @@ func defaultConfig() Config {
 	cfg.Auth.OAuth.WeChat.OpenEnabled = false
 	cfg.Auth.OAuth.WeChat.MPEnabled = false
 	cfg.Auth.OAuth.WeChat.MobileEnabled = false
-	cfg.Auth.OAuth.WeChat.Mode = defaultWeChatConnectMode
-	cfg.Auth.OAuth.WeChat.Scopes = defaultWeChatConnectScopes
+	cfg.Auth.OAuth.WeChat.Mode = authconfig.DefaultWeChatConnectMode
+	cfg.Auth.OAuth.WeChat.Scopes = authconfig.DefaultWeChatConnectScopes
 	cfg.Auth.OAuth.WeChat.RedirectURL = ""
-	cfg.Auth.OAuth.WeChat.FrontendRedirectURL = defaultWeChatConnectFrontendRedirect
+	cfg.Auth.OAuth.WeChat.FrontendRedirectURL = authconfig.DefaultWeChatConnectFrontendRedirect
 
 	// Generic OIDC login.
 	cfg.Auth.OAuth.OIDC.Enabled = false
@@ -328,7 +327,6 @@ func defaultConfig() Config {
 	cfg.Usage.Retention.BillingDedupDays = 365
 	cfg.Usage.Aggregation.HourlyRetentionDays = 180
 	cfg.Usage.Aggregation.DailyRetentionDays = 730
-	cfg.Usage.Aggregation.RecomputeDays = 2
 
 	// Usage cleanup task
 	cfg.Usage.CleanupTasks.Enabled = true
@@ -370,11 +368,9 @@ func defaultConfig() Config {
 	cfg.Gateway.Anthropic.InjectBetaForAPIKey = false
 	cfg.Gateway.Failover.MessagesOn400 = false
 	cfg.Gateway.Failover.MaxProviderSwitches = 10
-	cfg.Gateway.Failover.MaxProviderSwitchesGemini = 3
 	cfg.Gateway.OpenAI.Codex.ForceCLI = false
 	cfg.Gateway.OpenAI.Codex.ImageGenerationBridgeEnabled = false
 	cfg.Gateway.OpenAI.PassthroughAllowTimeoutHeaders = false
-	cfg.Gateway.OpenAI.Live.MaxSessionDurationSeconds = 3600
 	// OpenAI Responses WebSocket defaults.
 	cfg.Gateway.OpenAI.ResponsesWS.ClientFirstMessageTimeoutSeconds = DefaultOpenAIWSClientFirstMessageTimeoutSeconds
 	cfg.Gateway.OpenAI.ResponsesWS.IngressInterTurnIdleTimeoutSeconds = 300
@@ -398,8 +394,6 @@ func defaultConfig() Config {
 	cfg.Scheduling.Advanced.EWMAErrorRateAlpha = 0.2
 	cfg.Scheduling.Advanced.EWMATTFTAlpha = 0.2
 	cfg.Scheduling.SessionAffinity.TTLSeconds = 3600
-	cfg.Scheduling.SessionAffinity.ReadLegacyHash = true
-	cfg.Scheduling.SessionAffinity.DualWriteLegacyHash = true
 	cfg.Scheduling.SessionAffinity.ResponseIDTTLSeconds = 3600
 	cfg.Scheduling.Advanced.ScoreWeights.Priority = 1.0
 	cfg.Scheduling.Advanced.ScoreWeights.Load = 1.0
@@ -547,8 +541,8 @@ func defaultConfig() Config {
 
 	// Register OAuth client secrets and login defaults for sparse files.
 	// Explicit references resolve before this instance decodes the selected document.
-	cfg.Auth.OAuth.GitHub = EmailOAuthProviderConfig{}
-	cfg.Auth.OAuth.Google = EmailOAuthProviderConfig{}
+	cfg.Auth.OAuth.GitHub = authconfig.EmailOAuthProviderConfig{}
+	cfg.Auth.OAuth.Google = authconfig.EmailOAuthProviderConfig{}
 
 	cfg.Auth.OAuth.DingTalk.ClientID = ""
 	cfg.Auth.OAuth.DingTalk.ClientSecret = ""

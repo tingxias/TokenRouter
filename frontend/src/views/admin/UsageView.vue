@@ -89,26 +89,7 @@
       </div>
       <!-- Tabs and filters share one card; each data section uses its own surface below. -->
       <div class="card" data-testid="admin-usage-filters-card">
-        <div
-          class="flex flex-wrap items-center border-b border-gray-200 px-2 dark:border-dark-700 sm:px-4"
-        >
-          <button
-            v-for="tab in detailTabs"
-            :key="tab.key"
-            type="button"
-            data-testid="usage-detail-tab"
-            class="-mb-px inline-flex h-9 items-center gap-1.5 border-b-2 px-3 py-1.5 text-sm font-medium transition-colors sm:px-4"
-            :class="
-              activeTab === tab.key
-                ? 'border-primary-500 text-primary-700 dark:text-primary-400'
-                : 'border-transparent text-gray-500 hover:bg-surface-hover hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200'
-            "
-            @click="switchTab(tab.key)"
-          >
-            <Icon :name="tab.icon" size="sm" />
-            {{ tab.label }}
-          </button>
-        </div>
+        <UsageDetailTabs :tabs="detailTabs" :active="activeTab" @select="switchTab" />
 
         <UsageFilters
           v-model="filters"
@@ -296,6 +277,7 @@ import { adminAPI } from '@/api/admin'
 import { useAnchoredPanel } from '@/composables/useAnchoredPanel'
 import { normalizeTablePageSize } from '@/utils/tablePreferences'
 import { useUsageExportIndicator } from '@/composables/useUsageExportIndicator'
+import { isAbortError } from '@/utils/abortError'
 import { requestTypeToLegacyStream } from '@/utils/usageRequestType'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import Pagination from '@/components/common/Pagination.vue'
@@ -306,6 +288,7 @@ import UsageStatsCards from '@/components/admin/usage/UsageStatsCards.vue'
 import UsageFilters from '@/components/admin/usage/UsageFilters.vue'
 import UsageTable from '@/components/admin/usage/UsageTable.vue'
 import UsageExportDialog from '@/components/usage/UsageExportDialog.vue'
+import UsageDetailTabs from '@/components/usage/UsageDetailTabs.vue'
 import IpGeoBatchToolbar from '@/components/common/IpGeoBatchToolbar.vue'
 import UserTokenRanking from '@/components/admin/usage/UserTokenRanking.vue'
 import UsageCleanupDialog from '@/components/admin/usage/UsageCleanupDialog.vue'
@@ -313,7 +296,7 @@ import UserBalanceHistoryModal from '@/components/admin/user/UserBalanceHistoryM
 import OpsErrorLogTable from '@/components/ops/OpsErrorLogTable.vue'
 import OpsErrorDetailModal from '@/components/ops/OpsErrorDetailModal.vue'
 import { listErrorLogs } from '@/api/admin/ops'
-import type { OpsErrorLog } from '@/api/admin/ops'
+import type { OpsErrorLog } from '@/api/admin/ops.types'
 import ModelDistributionChart from '@/components/charts/ModelDistributionChart.vue'
 import GroupDistributionChart from '@/components/charts/GroupDistributionChart.vue'
 import TokenUsageTrend from '@/components/charts/TokenUsageTrend.vue'
@@ -321,6 +304,9 @@ import EndpointDistributionChart from '@/components/charts/EndpointDistributionC
 import Icon from '@/components/icons/Icon.vue'
 import type {
   AdminUsageLog,
+  DistributionMetric,
+  EndpointSource,
+  ModelSource,
   TrendDataPoint,
   ModelStat,
   GroupStat,
@@ -357,13 +343,6 @@ import {
 // records, filters, and export actions.
 const { t } = useI18n()
 const appStore = useAppStore()
-// DistributionMetric selects token count or actual charge for distribution charts.
-type DistributionMetric = 'tokens' | 'actual_cost'
-// EndpointSource selects normalized inbound, upstream, or raw-path endpoint statistics.
-type EndpointSource = 'inbound' | 'upstream' | 'path'
-// ModelDistributionSource selects requested, forwarded, or mapping-grouped model
-// statistics.
-type ModelDistributionSource = 'requested' | 'upstream' | 'mapping'
 // route provides optional initial user and date filters consumed once during the page mount
 // sequence.
 const route = useRoute()
@@ -398,10 +377,10 @@ const modelStatsLoading = ref(false)
 // the displayed metric and endpoint source.
 const granularity = ref<'day' | 'hour'>('hour')
 const modelDistributionMetric = ref<DistributionMetric>('tokens')
-const modelDistributionSource = ref<ModelDistributionSource>('requested')
+const modelDistributionSource = ref<ModelSource>('requested')
 // loadedModelSources records which model-source results remain reusable until filters
 // invalidate their individual cache flags.
-const loadedModelSources = reactive<Record<ModelDistributionSource, boolean>>({
+const loadedModelSources = reactive<Record<ModelSource, boolean>>({
   requested: false,
   upstream: false,
   mapping: false,
@@ -689,7 +668,7 @@ const loadLogs = async () => {
   } catch (error: any) {
     // Canceled list work stays quiet, while other failures are logged and the previous
     // records remain available for inspection.
-    if (error?.name !== 'AbortError') console.error('Failed to load usage logs:', error)
+    if (!isAbortError(error)) console.error('Failed to load usage logs:', error)
   } finally {
     if (abortController === c) loading.value = false
   }
@@ -809,7 +788,7 @@ const invalidateModelStatsCache = () => {
 // current failure empties its array and clears its flag. Earlier responses are ignored,
 // while invalidation itself retains previously displayed arrays until a current result
 // arrives.
-const loadModelStats = async (source: ModelDistributionSource, force = false) => {
+const loadModelStats = async (source: ModelSource, force = false) => {
   if (!force && loadedModelSources[source]) {
     return
   }

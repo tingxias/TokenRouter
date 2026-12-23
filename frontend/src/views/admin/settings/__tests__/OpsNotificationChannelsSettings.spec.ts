@@ -30,7 +30,7 @@ vi.mock('@/api/admin/ops', () => ({
   },
 }))
 
-vi.mock('@/stores', () => ({
+vi.mock('@/stores/app', () => ({
   useAppStore: () => ({ showError, showSuccess }),
 }))
 
@@ -157,6 +157,8 @@ describe('运维通知渠道设置', () => {
     wrapper.unmount()
   })
 
+  // Duplicate email and Feishu records are normalized into the two fixed channel slots.
+  // Saving preserves combined recipients and the active channel configuration.
   it('merges duplicate email routes and keeps one configured Feishu route', async () => {
     getConfig.mockResolvedValueOnce({
       channels: [
@@ -244,6 +246,8 @@ describe('运维通知渠道设置', () => {
     wrapper.unmount()
   })
 
+  // The email channel accepts multiple line-separated recipients in its editable field.
+  // Saving serializes each normalized address into the API recipient array.
   it('saves multiple recipient addresses in the single email channel', async () => {
     const { wrapper, saveRegistry } = mountWithSaveRegistry()
     await flushPromises()
@@ -261,6 +265,8 @@ describe('运维通知渠道设置', () => {
     wrapper.unmount()
   })
 
+  // Discarding changes through the shared registry reloads persisted channel values.
+  // It also clears the dirty state without invoking the update API.
   it('discards channel edits through the shared settings registry', async () => {
     const { wrapper, saveRegistry } = mountWithSaveRegistry()
     await flushPromises()

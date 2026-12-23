@@ -1,15 +1,23 @@
 package provider
 
 import (
+	"crypto/sha256"
 	"encoding/json"
-	"strings"
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/require"
-
-	protocolanthropic "github.com/TokenFlux/TokenRouter/internal/protocol/anthropic"
-	protocolopenai "github.com/TokenFlux/TokenRouter/internal/protocol/openai"
 )
+
+type chatCompletionsRequestFixture struct {
+	Model    string               `json:"model"`
+	Messages []chatMessageFixture `json:"messages"`
+}
+
+type chatMessageFixture struct {
+	Role    string          `json:"role"`
+	Content json.RawMessage `json:"content,omitempty"`
+}
 
 // openai_compat_prompt_cache_key_test.go checks compatibility cache identity across turns and request representations.
 
@@ -72,26 +80,25 @@ func TestShouldAutoInjectPromptCacheKeyForCompat_GPT6AstraForms(t *testing.T) {
 	}
 }
 
-// TestDeriveCompatPromptCacheKey_ChatPrefix checks both derivation paths against
+// TestDeriveCompatPromptCacheKey_ChatPrefix checks byte derivation against
 // the same opening messages, including histories that start before the first user.
 func TestDeriveCompatPromptCacheKey_ChatPrefix(t *testing.T) {
-	key := func(messages ...protocolopenai.ChatMessage) string {
+	key := func(messages ...chatMessageFixture) string {
 		t.Helper()
-		req := &protocolopenai.ChatCompletionsRequest{Model: "gpt-5.4", Messages: messages}
+		req := &chatCompletionsRequestFixture{Model: "gpt-5.4", Messages: messages}
 		body, err := json.Marshal(req)
 		require.NoError(t, err)
-		typed := DeriveCompatPromptCacheKey(req, "")
-		require.NotEmpty(t, typed)
-		require.Equal(t, typed, DeriveCompatPromptCacheKeyBytes(body, ""))
-		return typed
+		got := DeriveCompatPromptCacheKeyBytes(body, "")
+		require.NotEmpty(t, got)
+		return got
 	}
-	system := protocolopenai.ChatMessage{Role: "system", Content: mustRawJSON(t, `"You are helpful."`)}
-	developer := protocolopenai.ChatMessage{Role: "developer", Content: mustRawJSON(t, `[{"type":"text","text":"Keep it short."}]`)}
-	user := protocolopenai.ChatMessage{Role: "user", Content: mustRawJSON(t, `"Hello"`)}
-	reply := protocolopenai.ChatMessage{Role: "assistant", Content: mustRawJSON(t, `"Hi"`)}
-	next := protocolopenai.ChatMessage{Role: "user", Content: mustRawJSON(t, `"Continue"`)}
-	reminder := protocolopenai.ChatMessage{Role: "system", Content: mustRawJSON(t, `"This turn only."`)}
-	revision := protocolopenai.ChatMessage{Role: "developer", Content: mustRawJSON(t, `"Use JSON."`)}
+	system := chatMessageFixture{Role: "system", Content: mustRawJSON(t, `"You are helpful."`)}
+	developer := chatMessageFixture{Role: "developer", Content: mustRawJSON(t, `[{"type":"text","text":"Keep it short."}]`)}
+	user := chatMessageFixture{Role: "user", Content: mustRawJSON(t, `"Hello"`)}
+	reply := chatMessageFixture{Role: "assistant", Content: mustRawJSON(t, `"Hi"`)}
+	next := chatMessageFixture{Role: "user", Content: mustRawJSON(t, `"Continue"`)}
+	reminder := chatMessageFixture{Role: "system", Content: mustRawJSON(t, `"This turn only."`)}
+	revision := chatMessageFixture{Role: "developer", Content: mustRawJSON(t, `"Use JSON."`)}
 
 	// Preserve the existing wire identity for a plain system/user opening.
 	require.Equal(t, "compat_cc_59bfe5151a3ff8c3", key(system, user))
@@ -104,7 +111,7 @@ func TestDeriveCompatPromptCacheKey_ChatPrefix(t *testing.T) {
 
 	// Any non-instruction role ends the prefix, even before the first user.
 	for _, role := range []string{"assistant", "tool"} {
-		other := protocolopenai.ChatMessage{Role: role}
+		other := chatMessageFixture{Role: role}
 		require.Equal(t, key(system, user), key(system, other, reminder, revision, user))
 		require.NotEqual(t, key(system, other, user), key(system, other, next))
 		require.Equal(t, key(other, user), key(other, reminder, revision, user))
@@ -115,21 +122,19 @@ func TestDeriveCompatPromptCacheKey_ChatPrefix(t *testing.T) {
 // differing in first user content under the same model. The derived
 // compatibility keys differ for those opening messages.
 func TestDeriveCompatPromptCacheKey_DiffersAcrossSessions(t *testing.T) {
-	req1 := &protocolopenai.ChatCompletionsRequest{
-		Model: "gpt-5.4",
-		Messages: []protocolopenai.ChatMessage{
-			{Role: "user", Content: mustRawJSON(t, `"Question A"`)},
-		},
-	}
-	req2 := &protocolopenai.ChatCompletionsRequest{
-		Model: "gpt-5.4",
-		Messages: []protocolopenai.ChatMessage{
-			{Role: "user", Content: mustRawJSON(t, `"Question B"`)},
-		},
-	}
+	b1, err := json.Marshal(&chatCompletionsRequestFixture{
+		Model:    "gpt-5.4",
+		Messages: []chatMessageFixture{{Role: "user", Content: mustRawJSON(t, `"Question A"`)}},
+	})
+	require.NoError(t, err)
+	b2, err := json.Marshal(&chatCompletionsRequestFixture{
+		Model:    "gpt-5.4",
+		Messages: []chatMessageFixture{{Role: "user", Content: mustRawJSON(t, `"Question B"`)}},
+	})
+	require.NoError(t, err)
 
-	k1 := DeriveCompatPromptCacheKey(req1, "gpt-5.4")
-	k2 := DeriveCompatPromptCacheKey(req2, "gpt-5.4")
+	k1 := DeriveCompatPromptCacheKeyBytes(b1, "gpt-5.4")
+	k2 := DeriveCompatPromptCacheKeyBytes(b2, "gpt-5.4")
 	require.NotEqual(t, k1, k2, "different first user messages should yield different keys")
 }
 
@@ -138,85 +143,21 @@ func TestDeriveCompatPromptCacheKey_DiffersAcrossSessions(t *testing.T) {
 // usable keys, and the different full mapped names produce different
 // identities.
 func TestDeriveCompatPromptCacheKey_UsesResolvedSparkFamily(t *testing.T) {
-	req := &protocolopenai.ChatCompletionsRequest{
-		Model: "gpt-5.3-codex-spark",
-		Messages: []protocolopenai.ChatMessage{
-			{Role: "user", Content: mustRawJSON(t, `"Question A"`)},
-		},
-	}
+	b, err := json.Marshal(&chatCompletionsRequestFixture{
+		Model:    "gpt-5.3-codex-spark",
+		Messages: []chatMessageFixture{{Role: "user", Content: mustRawJSON(t, `"Question A"`)}},
+	})
+	require.NoError(t, err)
 
-	k1 := DeriveCompatPromptCacheKey(req, "gpt-5.3-codex-spark")
-	k2 := DeriveCompatPromptCacheKey(req, " openai/gpt-5.3-codex-spark ")
+	k1 := DeriveCompatPromptCacheKeyBytes(b, "gpt-5.3-codex-spark")
+	k2 := DeriveCompatPromptCacheKeyBytes(b, " openai/gpt-5.3-codex-spark ")
 	require.NotEmpty(t, k1)
 	require.NotEqual(t, k1, k2, "不同完整型号不能共享模型缓存身份")
 }
 
-// TestDeriveAnthropicCompatPromptCacheKey_StableAcrossLaterTurns extends an
-// Anthropic request after fixed system and first user content. Ordinary
-// compatibility derivation retains the same nonempty key despite appended
-// later conversation turns.
-func TestDeriveAnthropicCompatPromptCacheKey_StableAcrossLaterTurns(t *testing.T) {
-	base := &protocolanthropic.AnthropicRequest{
-		Model:  "claude-sonnet-4-5",
-		System: mustRawJSON(t, `"You are helpful."`),
-		Messages: []protocolanthropic.AnthropicMessage{
-			{Role: "user", Content: mustRawJSON(t, `"Open repo"`)},
-		},
-	}
-	extended := &protocolanthropic.AnthropicRequest{
-		Model:  "claude-sonnet-4-5",
-		System: mustRawJSON(t, `"You are helpful."`),
-		Messages: []protocolanthropic.AnthropicMessage{
-			{Role: "user", Content: mustRawJSON(t, `"Open repo"`)},
-			{Role: "assistant", Content: mustRawJSON(t, `"Opened."`)},
-			{Role: "user", Content: mustRawJSON(t, `"Run tests"`)},
-		},
-	}
-
-	k1 := DeriveAnthropicCompatPromptCacheKey(base, "gpt-5.3-codex")
-	k2 := DeriveAnthropicCompatPromptCacheKey(extended, "gpt-5.3-codex")
-	require.NotEmpty(t, k1)
-	require.Equal(t, k1, k2, "cache key should stay stable as later Claude Code turns append history")
-}
-
-// TestDeriveAnthropicCompatPromptCacheKey_UsesCacheControlAnchors uses
-// ephemeral system/user text anchors and appends unanchored history. The key
-// stays stable under anthropic-cache and differs from the ordinary
-// compatibility prefix.
-func TestDeriveAnthropicCompatPromptCacheKey_UsesCacheControlAnchors(t *testing.T) {
-	base := &protocolanthropic.AnthropicRequest{
-		Model: "claude-sonnet-4-5",
-		System: mustRawJSON(t, `[
-			{"type":"text","text":"project instructions","cache_control":{"type":"ephemeral"}}
-		]`),
-		Messages: []protocolanthropic.AnthropicMessage{
-			{Role: "user", Content: mustRawJSON(t, `[
-				{"type":"text","text":"repo anchor","cache_control":{"type":"ephemeral"}}
-			]`)},
-		},
-	}
-	extended := &protocolanthropic.AnthropicRequest{
-		Model:  base.Model,
-		System: base.System,
-		Messages: []protocolanthropic.AnthropicMessage{
-			base.Messages[0],
-			{Role: "assistant", Content: mustRawJSON(t, `[{"type":"text","text":"Opened."}]`)},
-			{Role: "user", Content: mustRawJSON(t, `[{"type":"text","text":"Run tests"}]`)},
-		},
-	}
-
-	k1 := DeriveAnthropicCompatPromptCacheKey(base, "gpt-5.4")
-	k2 := DeriveAnthropicCompatPromptCacheKey(extended, "gpt-5.4")
-	require.NotEmpty(t, k1)
-	require.Equal(t, k1, k2)
-	require.True(t, strings.HasPrefix(k1, "anthropic-cache-"))
-	require.False(t, strings.HasPrefix(k1, compatPromptCacheKeyPrefix))
-}
-
 // TestDerivePromptCacheKeyBytes_MatchesTypedHelpersAndPreservesStability checks
-// raw JSON byte derivation against typed Chat and Anthropic helpers across multi-
-// turn conversations. Both ordinary seeds and ephemeral cache-control anchors
-// produce identical keys and stay invariant as later turns append history.
+// raw JSON byte derivation stability across multi-turn conversations and parity
+// with Anthropic cache-control anchor hashing.
 func TestDerivePromptCacheKeyBytes_MatchesTypedHelpersAndPreservesStability(t *testing.T) {
 	chatTurn1 := []byte(`{` +
 		`"model":"gpt-5.4",` +
@@ -233,10 +174,8 @@ func TestDerivePromptCacheKeyBytes_MatchesTypedHelpersAndPreservesStability(t *t
 		`"messages":[{"role":"system","content":"You are helpful."},{"role":"user","content":"Hello"},{"role":"assistant","content":"Hi"},{"role":"user","content":"Next"}]` +
 		`}`)
 
-	var typedChat protocolopenai.ChatCompletionsRequest
-	require.NoError(t, json.Unmarshal(chatTurn1, &typedChat))
-	expectedChatKey := DeriveCompatPromptCacheKey(&typedChat, "gpt-5.4")
-	require.Equal(t, expectedChatKey, DeriveCompatPromptCacheKeyBytes(chatTurn1, "gpt-5.4"))
+	expectedChatKey := DeriveCompatPromptCacheKeyBytes(chatTurn1, "gpt-5.4")
+	require.NotEmpty(t, expectedChatKey)
 	require.Equal(t, expectedChatKey, DeriveCompatPromptCacheKeyBytes(chatTurn2, "gpt-5.4"))
 
 	anthropicAnchored := []byte(`{` +
@@ -248,12 +187,18 @@ func TestDerivePromptCacheKeyBytes_MatchesTypedHelpersAndPreservesStability(t *t
 		`{"role":"user","content":[{"type":"text","text":"ignored second user","cache_control":{"type":"ephemeral"}}]}` +
 		`]` +
 		`}`)
-	var typedAnthropic protocolanthropic.AnthropicRequest
-	require.NoError(t, json.Unmarshal(anthropicAnchored, &typedAnthropic))
-	expectedAnchorKey := DeriveAnthropicCacheControlPromptCacheKey(&typedAnthropic)
-	require.NotEmpty(t, expectedAnchorKey)
+	anthropicAnchoredTurn1 := []byte(`{` +
+		`"model":"claude-sonnet-4-5",` +
+		`"system":[{"type":"text","text":"project instructions","cache_control":{"type":"ephemeral"},"extra":9007199254740993}],` +
+		`"messages":[` +
+		`{"role":"user","content":[{"type":"text","text":"repo anchor","cache_control":{"type":"ephemeral"}}]},` +
+		`{"role":"assistant","content":[{"type":"text","text":"cached reply","cache_control":{"type":"ephemeral"}}]}` +
+		`]` +
+		`}`)
+	sum := sha256.Sum256([]byte("anthropic-cache:system:project instructions\nassistant:cached reply\nuser_anchor:repo anchor"))
+	expectedAnchorKey := fmt.Sprintf("anthropic-cache-%x", sum[:16])
+	require.Equal(t, expectedAnchorKey, DeriveAnthropicCacheControlPromptCacheKeyBytes(anthropicAnchoredTurn1))
 	require.Equal(t, expectedAnchorKey, DeriveAnthropicCacheControlPromptCacheKeyBytes(anthropicAnchored))
-	require.Equal(t, expectedAnchorKey, DeriveAnthropicCompatPromptCacheKeyBytes(anthropicAnchored, "gpt-5.4"))
 }
 
 // TestDeriveGeminiCompatPromptCacheKeyBytes_StabilityAndEmptyGuards exercises

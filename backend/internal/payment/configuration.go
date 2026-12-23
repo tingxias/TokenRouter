@@ -11,6 +11,7 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/billing"
 	infraerrors "github.com/TokenFlux/TokenRouter/internal/pkg/apperror"
 	"github.com/TokenFlux/TokenRouter/internal/pkg/locale"
+	settingscore "github.com/TokenFlux/TokenRouter/internal/settings"
 )
 
 // configuration.go translates stored payment settings into checkout
@@ -39,8 +40,6 @@ import (
 // parser/draft defaults when configured duration or count is absent or
 // unusable.
 const (
-	// checkout system enable setting.
-	SettingPaymentEnabled = "payment_enabled"
 	// minimum balance principal setting.
 	SettingMinRechargeAmount = "MIN_RECHARGE_AMOUNT"
 	// maximum balance principal setting.
@@ -434,7 +433,7 @@ type ProviderDraftTestResult struct {
 // GetByID reads a plan and localizes its display using the request context
 // language. It returns the plan read error with the localized observation;
 // subscription checkout separately requires a nonnil for-sale result.
-func (s *ConfigService) GetByID(ctx context.Context, id int64) (*SubscriptionPlan, error) {
+func (s *ConfigService) GetByID(ctx context.Context, id int64) (*billing.SubscriptionPlan, error) {
 	plan, err := s.plans.GetPlan(ctx, id)
 	return billing.LocalizePlan(plan, locale.FromContext(ctx)), err
 }
@@ -452,7 +451,7 @@ func (s *ConfigService) GetByID(ctx context.Context, id int64) (*SubscriptionPla
 // its stored normalized list.
 func (s *ConfigService) GetPaymentConfig(ctx context.Context) (*PaymentConfig, error) {
 	keys := []string{
-		SettingPaymentEnabled, SettingMinRechargeAmount, SettingMaxRechargeAmount,
+		settingscore.SettingKeyPaymentEnabled, SettingMinRechargeAmount, SettingMaxRechargeAmount,
 		SettingDailyRechargeLimit, SettingOrderTimeoutMinutes, SettingMaxPendingOrders,
 		SettingEnabledPaymentTypes, SettingBalancePayDisabled, SettingBalanceRechargeMult,
 		SettingPaymentBaseCurrency, SettingPaymentExchangeRates, SettingSubscriptionUSDToCNYRate,
@@ -507,7 +506,7 @@ func (s *ConfigService) ConfigParsePaymentConfig(vals map[string]string) *Paymen
 		exchangeRates = ConfigParseExchangeRateSettings(rawExchangeRates, baseCurrency)
 	}
 	cfg := &PaymentConfig{
-		Enabled:                   vals[SettingPaymentEnabled] == "true",
+		Enabled:                   vals[settingscore.SettingKeyPaymentEnabled] == "true",
 		MinAmount:                 ConfigPcParseFloat(vals[SettingMinRechargeAmount], 1),
 		MaxAmount:                 ConfigPcParseFloat(vals[SettingMaxRechargeAmount], 0),
 		DailyLimit:                ConfigPcParseFloat(vals[SettingDailyRechargeLimit], 0),
@@ -890,14 +889,6 @@ func (s *ConfigService) UpdatePaymentConfig(ctx context.Context, req UpdatePayme
 	return s.settingRepo.SetMultiple(ctx, values)
 }
 
-// PreparePaymentConfig validates selected numeric/fee inputs and builds a new
-// partial string-setting map without prior stored context. Callers holding
-// current setting observations should call PreparePaymentConfigWithCurrent so
-// base-currency changes and partial exchange-rate updates stay synchronized.
-func PreparePaymentConfig(req UpdatePaymentConfigRequest) (map[string]string, error) {
-	return PreparePaymentConfigWithCurrent(req, nil)
-}
-
 // PreparePaymentConfigWithCurrent validates selected numeric/fee inputs and
 // builds a partial string-setting map reconciled with current stored currency
 // settings. Nil pointers/maps/slices omit their keys unless base-currency
@@ -960,7 +951,7 @@ func PreparePaymentConfigWithCurrent(req UpdatePaymentConfigRequest, current map
 	}
 	m := make(map[string]string)
 	if req.Enabled != nil {
-		m[SettingPaymentEnabled] = ConfigFormatBoolOrEmpty(req.Enabled)
+		m[settingscore.SettingKeyPaymentEnabled] = ConfigFormatBoolOrEmpty(req.Enabled)
 	}
 	if req.MinAmount != nil {
 		m[SettingMinRechargeAmount] = configFormatPositiveCurrencyAmount(req.MinAmount, effectiveBase)
@@ -1221,105 +1212,4 @@ func ConfigPcParseInt(s string, defaultVal int) int {
 		return defaultVal
 	}
 	return v
-}
-
-// ConfigBuildVisibleMethodSourceAvailability reports configured
-// official/EasyPay source support from supplied nonnil instances. It does not
-// inspect enabled flags; callers provide the eligible collection before using
-// this map for exposure.
-//
-// Official blank support implies its own visible method, and recognized
-// support aliases also count. EasyPay source flags require listed normalized
-// Alipay/WeChat labels. The result records whether each source appears, rather
-// than selecting one instance or validating current credentials. This helper
-// is independent of ConfigParsePaymentConfig's stored EnabledTypes behavior.
-func ConfigBuildVisibleMethodSourceAvailability(instances []*ProviderInstance) map[string]bool {
-	available := make(map[string]bool, 4)
-	for _, inst := range instances {
-		switch inst.ProviderKey {
-		case TypeAlipay:
-			if inst.SupportedTypes == "" || InstanceSupportsType(inst.SupportedTypes, TypeAlipay) || InstanceSupportsType(inst.SupportedTypes, TypeAlipayDirect) {
-				available[VisibleMethodSourceOfficialAlipay] = true
-			}
-		case TypeWxpay:
-			if inst.SupportedTypes == "" || InstanceSupportsType(inst.SupportedTypes, TypeWxpay) || InstanceSupportsType(inst.SupportedTypes, TypeWxpayDirect) {
-				available[VisibleMethodSourceOfficialWechat] = true
-			}
-		case TypeEasyPay:
-			for _, supportedType := range ConfigSplitTypes(inst.SupportedTypes) {
-				switch NormalizeVisibleMethod(supportedType) {
-				case TypeAlipay:
-					available[VisibleMethodSourceEasyPayAlipay] = true
-				case TypeWxpay:
-					available[VisibleMethodSourceEasyPayWechat] = true
-				}
-			}
-		}
-	}
-	return available
-}
-
-// ConfigApplyVisibleMethodRoutingToEnabledTypes returns normalized first-seen
-// labels after applying the supplied exposure/source availability rules for
-// Alipay/WeChat. Caller inputs are read without mutation and unrelated method
-// labels retain their normalized order.
-//
-// Canonical visible methods are removed when their exact true exposure and
-// recognized available source do not qualify. Qualified Alipay/WeChat are
-// appended even when absent from base, with deduplication preventing repeats.
-// Empty input can therefore gain those methods. This is a callable routing
-// calculation; GetPaymentConfig does not invoke it when parsing the stored
-// method list.
-func ConfigApplyVisibleMethodRoutingToEnabledTypes(base []string, vals map[string]string, available map[string]bool) []string {
-	shouldExpose := map[string]bool{
-		TypeAlipay: ConfigVisibleMethodShouldBeExposed(TypeAlipay, vals, available),
-		TypeWxpay:  ConfigVisibleMethodShouldBeExposed(TypeWxpay, vals, available),
-	}
-
-	seen := make(map[string]struct{}, len(base)+2)
-	out := make([]string, 0, len(base)+2)
-	appendType := func(paymentType string) {
-		paymentType = NormalizeVisibleMethod(paymentType)
-		if paymentType == "" {
-			return
-		}
-		if _, ok := seen[paymentType]; ok {
-			return
-		}
-		seen[paymentType] = struct{}{}
-		out = append(out, paymentType)
-	}
-
-	for _, paymentType := range base {
-		visibleMethod := NormalizeVisibleMethod(paymentType)
-		switch visibleMethod {
-		case TypeAlipay, TypeWxpay:
-			if shouldExpose[visibleMethod] {
-				appendType(visibleMethod)
-			}
-		default:
-			appendType(visibleMethod)
-		}
-	}
-
-	for _, visibleMethod := range []string{TypeAlipay, TypeWxpay} {
-		if shouldExpose[visibleMethod] {
-			appendType(visibleMethod)
-		}
-	}
-	return out
-}
-
-// ConfigVisibleMethodShouldBeExposed reports exact true exposure with a
-// recognized nonempty source marked available for normalized Alipay/WeChat.
-// Unsupported methods, missing flags/source or absent availability return
-// false; this helper does not query or validate instances itself.
-func ConfigVisibleMethodShouldBeExposed(method string, vals map[string]string, available map[string]bool) bool {
-	enabledKey := ResumeVisibleMethodEnabledSettingKey(method)
-	sourceKey := ResumeVisibleMethodSourceSettingKey(method)
-	if enabledKey == "" || sourceKey == "" || vals[enabledKey] != "true" {
-		return false
-	}
-	source := NormalizeVisibleMethodSource(method, vals[sourceKey])
-	return source != "" && available[source]
 }

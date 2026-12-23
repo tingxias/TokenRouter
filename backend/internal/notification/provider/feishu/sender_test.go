@@ -156,3 +156,14 @@ func TestSender_RejectsProviderFailures(t *testing.T) {
 		))
 	}
 }
+
+// TestNewSenderBuildsDefaultExecutor verifies nil injection uses the shared bounded HTTP client.
+// The returned executor must remain available for requests without an application-specific binding.
+func TestNewSenderBuildsDefaultExecutor(t *testing.T) {
+	sender := NewSender(nil)
+	require.NotNil(t, sender.client)
+	client, ok := sender.client.(*http.Client)
+	require.True(t, ok)
+	require.Equal(t, webhookRequestTimeout, client.Timeout)
+	require.ErrorIs(t, client.CheckRedirect(nil, nil), http.ErrUseLastResponse)
+}

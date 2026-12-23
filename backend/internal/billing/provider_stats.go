@@ -2,6 +2,7 @@ package billing
 
 import (
 	"context"
+	"math"
 	"strings"
 	"time"
 
@@ -17,12 +18,12 @@ import (
 // base is selected, so it is not part of these returned costs.
 //
 // Resolution requires the statistics source to return a configuration,
-// then tries configured rules before catalog token calculation. Video rules
-// receive completed output dimensions for per-second cost cards. Source errors
-// or a missing configuration return nil immediately; catalog lookup is reached
-// when loaded rules supply no override. For request-name preference, ordered
-// requested, group-mapped, and upstream candidates keep a provider's public
-// model identity available without discarding its later mapping names.
+// then tries configured rules before catalog token calculation. Source
+// errors or a missing configuration return nil immediately; catalog
+// lookup is reached when loaded rules supply no override. For
+// request-name preference, ordered requested, group-mapped, and
+// upstream candidates keep a provider's public model identity available
+// without discarding its later mapping names.
 
 // ProviderStatsPricingConfig retains loaded model-cost rules for provider statistics.
 type ProviderStatsPricingConfig struct {
@@ -65,16 +66,22 @@ type ProviderStatsCostInput struct {
 	// client, and group-mapped identities. ProviderStatsRuleModels
 	// selects their rule lookup order, while the default catalog path
 	// receives the upstream model directly.
-	UpstreamModel, RequestedModel, MappedModel string      // UpstreamModel: execution model name; RequestedModel: client model name; MappedModel: group-mapped model name
-	Tokens                                     UsageTokens // observed token category counts
-	// RequestCount is forwarded to custom statistics cards. Catalog token
-	// fallback computes token buckets directly through
+	UpstreamModel, RequestedModel, MappedModel string                  // UpstreamModel: execution model name; RequestedModel: client model name; MappedModel: group-mapped model name
+	Tokens                                     purepricing.UsageTokens // observed token category counts
+	// RequestCount is forwarded to custom statistics cards when UsageUnits is
+	// nonpositive. Catalog token fallback computes token buckets directly through
 	// modelFileStatsCostAtWithCatalogTime, so operation count does not affect it.
 	RequestCount int // observed priced operation count
-	// VideoCount, VideoDurationSeconds, and VideoResolution describe completed
-	// media output for independently configured provider video cost cards.
-	VideoCount, VideoDurationSeconds int // observed video quantity and duration in seconds
-	VideoResolution                  string
+	// UsageUnits replaces RequestCount when positive in per-request, image, or
+	// video provider-statistics cards (for example video seconds or GIF frames).
+	UsageUnits float64 // continuous billable unit quantity
+	// SizeTier selects labeled tiers on per-request, image, or video
+	// provider-statistics cards. When empty, ImageUsage.Resolution is used if
+	// present.
+	SizeTier string // requested price tier label
+	// DefaultCacheWriteFamily supplies the protocol fallback cache-write TTL pair
+	// for both custom statistics cards and catalog token fallback.
+	DefaultCacheWriteFamily purepricing.CacheWriteFamily // protocol fallback cache-write TTL family
 	// ServiceTier and ReasoningEffort describe the final forwarded
 	// modifiers used by catalog cost calculation. Direct custom statistics cards
 	// use their own independent prices, while time-pricing-only cards inherit
@@ -120,7 +127,7 @@ func (r *PriceResolver) ResolveProviderStatsWithMode(ctx context.Context, input 
 	if err != nil || configPricing == nil {
 		return nil, ""
 	}
-	loadLocation := time.LoadLocation
+	loadLocation := purepricing.LoadPricingLocation
 	if r.calculator != nil && r.calculator.options.LoadLocation != nil {
 		loadLocation = r.calculator.options.LoadLocation
 	}
@@ -137,6 +144,7 @@ func (r *PriceResolver) ResolveProviderStatsWithMode(ctx context.Context, input 
 					input.Tokens,
 					input.ServiceTier,
 					input.ReasoningEffort,
+					input.DefaultCacheWriteFamily,
 					input.PricingAt,
 					false,
 				)
@@ -145,19 +153,23 @@ func (r *PriceResolver) ResolveProviderStatsWithMode(ctx context.Context, input 
 			return cachedCost
 		}
 	}
+	sizeTier := strings.TrimSpace(input.SizeTier)
+	if sizeTier == "" && input.ImageUsage != nil {
+		sizeTier = input.ImageUsage.Resolution
+	}
 	if cost, mode := purepricing.ResolveProviderStatsOverrideWithMode(purepricing.ProviderStatsInput{
-		Rules:                configPricing.Rules,
-		ProviderID:           input.ProviderID,
-		GroupID:              input.GroupID,
-		Models:               ProviderStatsRuleModels(input.PreferRequestedModel, input.UpstreamModel, input.RequestedModel, input.MappedModel),
-		Tokens:               input.Tokens,
-		RequestCount:         input.RequestCount,
-		VideoCount:           input.VideoCount,
-		VideoDurationSeconds: input.VideoDurationSeconds,
-		VideoResolution:      input.VideoResolution,
-		PricingAt:            input.PricingAt,
-		LoadLocation:         loadLocation,
-		CatalogBaseCost:      catalogBase,
+		Rules:                   configPricing.Rules,
+		ProviderID:              input.ProviderID,
+		GroupID:                 input.GroupID,
+		Models:                  ProviderStatsRuleModels(input.PreferRequestedModel, input.UpstreamModel, input.RequestedModel, input.MappedModel),
+		Tokens:                  input.Tokens,
+		RequestCount:            input.RequestCount,
+		UsageUnits:              input.UsageUnits,
+		SizeTier:                sizeTier,
+		DefaultCacheWriteFamily: input.DefaultCacheWriteFamily,
+		PricingAt:               input.PricingAt,
+		LoadLocation:            loadLocation,
+		CatalogBaseCost:         catalogBase,
 	}); cost != nil {
 		return cost, mode
 	}
@@ -173,42 +185,37 @@ func (r *PriceResolver) ResolveProviderStatsWithMode(ctx context.Context, input 
 	// Loaded configuration supplied no custom cost. Catalog calculation
 	// uses the upstream identity and forwarded modifiers as the
 	// remaining source for this provider base.
-	return r.calculator.modelFileStatsCostAtWithCatalogTime(
+	cost := r.calculator.modelFileStatsCostAtWithCatalogTime(
 		input.UpstreamModel,
 		input.Tokens,
 		input.ServiceTier,
 		input.ReasoningEffort,
+		input.DefaultCacheWriteFamily,
 		input.PricingAt,
 		true,
-	), purepricing.BillingModeToken
-}
-
-// ModelFileStatsCost calculates catalog token cost at unit user rate using
-// normalized service tier and the supplied final effort. Its calculation uses
-// direct catalog token rates regardless of operation counts. Errors, absent
-// breakdowns, and totals at or below zero return nil; the custom-rule path can
-// represent explicit zero.
-func (s *Calculator) ModelFileStatsCost(model string, tokens UsageTokens, serviceTier, effort string) *float64 {
-	return s.modelFileStatsCostAtWithCatalogTime(model, tokens, serviceTier, effort, time.Time{}, true)
+	)
+	if cost == nil {
+		return nil, ""
+	}
+	return cost, purepricing.BillingModeToken
 }
 
 // modelFileStatsCostAtWithCatalogTime computes catalog token provider cost at
 // the supplied instant, optionally applying catalog built-in time pricing. A
 // zero instant delegates to the calculator clock for catalog calendar and
-// schedule checks. Only usable positive catalog amounts produce a provider cost
-// pointer, matching the established fallback.
-//
-// Keeping catalog time pricing optional lets ordinary fallback preserve built-in
-// catalog schedules while time-pricing-only provider stats cards suppress them
-// and apply their own schedule as a single layer.
+// schedule checks. Missing prices, empty token usage, and negative or nonfinite
+// totals return nil; an explicitly priced free catalog model with positive
+// usage returns a non-nil zero pointer so settlement does not fall back to the
+// user-facing charge.
 func (s *Calculator) modelFileStatsCostAtWithCatalogTime(
 	model string,
-	tokens UsageTokens,
+	tokens purepricing.UsageTokens,
 	serviceTier, effort string,
+	defaultFamily purepricing.CacheWriteFamily,
 	at time.Time,
 	applyCatalogTime bool,
 ) *float64 {
-	if s == nil {
+	if s == nil || !purepricing.HasAnyStatsTokenUsage(tokens) {
 		return nil
 	}
 	price, err := s.GetModelPricing(model)
@@ -230,20 +237,20 @@ func (s *Calculator) modelFileStatsCostAtWithCatalogTime(
 		purepricing.NormalizeBillingServiceTier(serviceTier),
 		true,
 		catalogAt,
-		"",
+		defaultFamily,
 	)
 	if breakdown == nil {
 		return nil
 	}
-	applyCostBreakdownMultiplier(breakdown, maxReasoningEffortBillingMultiplier(model, effort, price))
-	// Catalog lookup cannot represent an explicit free-cost override
-	// through this helper. An unavailable or nonpositive result leaves
-	// provider-cost selection to the usage consumer's existing nil
-	// handling.
-	if breakdown.TotalCost <= 0 {
+	purepricing.ApplyCostBreakdownMultiplier(breakdown, purepricing.MaxReasoningEffortBillingMultiplier(model, effort, price))
+	if math.IsNaN(breakdown.TotalCost) || math.IsInf(breakdown.TotalCost, 0) || breakdown.TotalCost < 0 {
 		return nil
 	}
-	return &breakdown.TotalCost
+	if breakdown.TotalCost == 0 && !purepricing.HasAnyDisplayTokenPricing(price) {
+		return nil
+	}
+	total := breakdown.TotalCost
+	return &total
 }
 
 // ProviderStatsRuleModels returns trimmed identities in the order

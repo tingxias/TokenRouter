@@ -499,136 +499,140 @@ func init() {
 	creativerunDescOperation := creativerunFields[15].Descriptor()
 	// creativerun.OperationValidator is a validator for the "operation" field. It is called by the builders before save.
 	creativerun.OperationValidator = creativerunDescOperation.Validators[0].(func(string) error)
+	// creativerunDescInputCount is the schema descriptor for input_count field.
+	creativerunDescInputCount := creativerunFields[16].Descriptor()
+	// creativerun.DefaultInputCount holds the default value on creation for the input_count field.
+	creativerun.DefaultInputCount = creativerunDescInputCount.Default.(int)
 	// creativerunDescRequestedOutputCount is the schema descriptor for requested_output_count field.
-	creativerunDescRequestedOutputCount := creativerunFields[16].Descriptor()
+	creativerunDescRequestedOutputCount := creativerunFields[17].Descriptor()
 	// creativerun.DefaultRequestedOutputCount holds the default value on creation for the requested_output_count field.
 	creativerun.DefaultRequestedOutputCount = creativerunDescRequestedOutputCount.Default.(int)
 	// creativerunDescImageSize is the schema descriptor for image_size field.
-	creativerunDescImageSize := creativerunFields[18].Descriptor()
+	creativerunDescImageSize := creativerunFields[19].Descriptor()
 	// creativerun.DefaultImageSize holds the default value on creation for the image_size field.
 	creativerun.DefaultImageSize = creativerunDescImageSize.Default.(string)
 	// creativerun.ImageSizeValidator is a validator for the "image_size" field. It is called by the builders before save.
 	creativerun.ImageSizeValidator = creativerunDescImageSize.Validators[0].(func(string) error)
 	// creativerunDescAspectRatio is the schema descriptor for aspect_ratio field.
-	creativerunDescAspectRatio := creativerunFields[19].Descriptor()
+	creativerunDescAspectRatio := creativerunFields[20].Descriptor()
 	// creativerun.DefaultAspectRatio holds the default value on creation for the aspect_ratio field.
 	creativerun.DefaultAspectRatio = creativerunDescAspectRatio.Default.(string)
 	// creativerun.AspectRatioValidator is a validator for the "aspect_ratio" field. It is called by the builders before save.
 	creativerun.AspectRatioValidator = creativerunDescAspectRatio.Validators[0].(func(string) error)
 	// creativerunDescResponseMimeType is the schema descriptor for response_mime_type field.
-	creativerunDescResponseMimeType := creativerunFields[20].Descriptor()
+	creativerunDescResponseMimeType := creativerunFields[21].Descriptor()
 	// creativerun.DefaultResponseMimeType holds the default value on creation for the response_mime_type field.
 	creativerun.DefaultResponseMimeType = creativerunDescResponseMimeType.Default.(string)
 	// creativerun.ResponseMimeTypeValidator is a validator for the "response_mime_type" field. It is called by the builders before save.
 	creativerun.ResponseMimeTypeValidator = creativerunDescResponseMimeType.Validators[0].(func(string) error)
 	// creativerunDescPromptHash is the schema descriptor for prompt_hash field.
-	creativerunDescPromptHash := creativerunFields[21].Descriptor()
+	creativerunDescPromptHash := creativerunFields[22].Descriptor()
 	// creativerun.PromptHashValidator is a validator for the "prompt_hash" field. It is called by the builders before save.
 	creativerun.PromptHashValidator = creativerunDescPromptHash.Validators[0].(func(string) error)
 	// creativerunDescRequestFingerprint is the schema descriptor for request_fingerprint field.
-	creativerunDescRequestFingerprint := creativerunFields[22].Descriptor()
+	creativerunDescRequestFingerprint := creativerunFields[23].Descriptor()
 	// creativerun.RequestFingerprintValidator is a validator for the "request_fingerprint" field. It is called by the builders before save.
 	creativerun.RequestFingerprintValidator = creativerunDescRequestFingerprint.Validators[0].(func(string) error)
 	// creativerunDescIdempotencyKey is the schema descriptor for idempotency_key field.
-	creativerunDescIdempotencyKey := creativerunFields[23].Descriptor()
+	creativerunDescIdempotencyKey := creativerunFields[24].Descriptor()
 	// creativerun.IdempotencyKeyValidator is a validator for the "idempotency_key" field. It is called by the builders before save.
 	creativerun.IdempotencyKeyValidator = creativerunDescIdempotencyKey.Validators[0].(func(string) error)
 	// creativerunDescStatus is the schema descriptor for status field.
-	creativerunDescStatus := creativerunFields[24].Descriptor()
+	creativerunDescStatus := creativerunFields[25].Descriptor()
 	// creativerun.DefaultStatus holds the default value on creation for the status field.
 	creativerun.DefaultStatus = creativerunDescStatus.Default.(string)
 	// creativerun.StatusValidator is a validator for the "status" field. It is called by the builders before save.
 	creativerun.StatusValidator = creativerunDescStatus.Validators[0].(func(string) error)
 	// creativerunDescEstimatedCost is the schema descriptor for estimated_cost field.
-	creativerunDescEstimatedCost := creativerunFields[25].Descriptor()
+	creativerunDescEstimatedCost := creativerunFields[26].Descriptor()
 	// creativerun.DefaultEstimatedCost holds the default value on creation for the estimated_cost field.
 	creativerun.DefaultEstimatedCost = creativerunDescEstimatedCost.Default.(float64)
 	// creativerunDescBalanceHoldAmount is the schema descriptor for balance_hold_amount field.
-	creativerunDescBalanceHoldAmount := creativerunFields[28].Descriptor()
+	creativerunDescBalanceHoldAmount := creativerunFields[29].Descriptor()
 	// creativerun.DefaultBalanceHoldAmount holds the default value on creation for the balance_hold_amount field.
 	creativerun.DefaultBalanceHoldAmount = creativerunDescBalanceHoldAmount.Default.(float64)
 	// creativerunDescSubscriptionHoldAllocations is the schema descriptor for subscription_hold_allocations field.
-	creativerunDescSubscriptionHoldAllocations := creativerunFields[29].Descriptor()
+	creativerunDescSubscriptionHoldAllocations := creativerunFields[30].Descriptor()
 	// creativerun.DefaultSubscriptionHoldAllocations holds the default value on creation for the subscription_hold_allocations field.
 	creativerun.DefaultSubscriptionHoldAllocations = creativerunDescSubscriptionHoldAllocations.Default.(func() []billing.BillingAllocation)
 	// creativerunDescBaseUnitPrice is the schema descriptor for base_unit_price field.
-	creativerunDescBaseUnitPrice := creativerunFields[30].Descriptor()
+	creativerunDescBaseUnitPrice := creativerunFields[31].Descriptor()
 	// creativerun.DefaultBaseUnitPrice holds the default value on creation for the base_unit_price field.
 	creativerun.DefaultBaseUnitPrice = creativerunDescBaseUnitPrice.Default.(float64)
 	// creativerunDescSubscriptionRateMultiplier is the schema descriptor for subscription_rate_multiplier field.
-	creativerunDescSubscriptionRateMultiplier := creativerunFields[31].Descriptor()
+	creativerunDescSubscriptionRateMultiplier := creativerunFields[32].Descriptor()
 	// creativerun.DefaultSubscriptionRateMultiplier holds the default value on creation for the subscription_rate_multiplier field.
 	creativerun.DefaultSubscriptionRateMultiplier = creativerunDescSubscriptionRateMultiplier.Default.(float64)
 	// creativerunDescBalanceRateMultiplier is the schema descriptor for balance_rate_multiplier field.
-	creativerunDescBalanceRateMultiplier := creativerunFields[32].Descriptor()
+	creativerunDescBalanceRateMultiplier := creativerunFields[33].Descriptor()
 	// creativerun.DefaultBalanceRateMultiplier holds the default value on creation for the balance_rate_multiplier field.
 	creativerun.DefaultBalanceRateMultiplier = creativerunDescBalanceRateMultiplier.Default.(float64)
 	// creativerunDescPlanGroupRateMultiplierEnabled is the schema descriptor for plan_group_rate_multiplier_enabled field.
-	creativerunDescPlanGroupRateMultiplierEnabled := creativerunFields[33].Descriptor()
+	creativerunDescPlanGroupRateMultiplierEnabled := creativerunFields[34].Descriptor()
 	// creativerun.DefaultPlanGroupRateMultiplierEnabled holds the default value on creation for the plan_group_rate_multiplier_enabled field.
 	creativerun.DefaultPlanGroupRateMultiplierEnabled = creativerunDescPlanGroupRateMultiplierEnabled.Default.(bool)
 	// creativerunDescUsageSource is the schema descriptor for usage_source field.
-	creativerunDescUsageSource := creativerunFields[34].Descriptor()
+	creativerunDescUsageSource := creativerunFields[35].Descriptor()
 	// creativerun.UsageSourceValidator is a validator for the "usage_source" field. It is called by the builders before save.
 	creativerun.UsageSourceValidator = creativerunDescUsageSource.Validators[0].(func(string) error)
 	// creativerunDescInputTokens is the schema descriptor for input_tokens field.
-	creativerunDescInputTokens := creativerunFields[35].Descriptor()
+	creativerunDescInputTokens := creativerunFields[36].Descriptor()
 	// creativerun.DefaultInputTokens holds the default value on creation for the input_tokens field.
 	creativerun.DefaultInputTokens = creativerunDescInputTokens.Default.(int)
 	// creativerunDescOutputTokens is the schema descriptor for output_tokens field.
-	creativerunDescOutputTokens := creativerunFields[36].Descriptor()
+	creativerunDescOutputTokens := creativerunFields[37].Descriptor()
 	// creativerun.DefaultOutputTokens holds the default value on creation for the output_tokens field.
 	creativerun.DefaultOutputTokens = creativerunDescOutputTokens.Default.(int)
 	// creativerunDescCacheReadTokens is the schema descriptor for cache_read_tokens field.
-	creativerunDescCacheReadTokens := creativerunFields[37].Descriptor()
+	creativerunDescCacheReadTokens := creativerunFields[38].Descriptor()
 	// creativerun.DefaultCacheReadTokens holds the default value on creation for the cache_read_tokens field.
 	creativerun.DefaultCacheReadTokens = creativerunDescCacheReadTokens.Default.(int)
 	// creativerunDescImageInputTokens is the schema descriptor for image_input_tokens field.
-	creativerunDescImageInputTokens := creativerunFields[38].Descriptor()
+	creativerunDescImageInputTokens := creativerunFields[39].Descriptor()
 	// creativerun.DefaultImageInputTokens holds the default value on creation for the image_input_tokens field.
 	creativerun.DefaultImageInputTokens = creativerunDescImageInputTokens.Default.(int)
 	// creativerunDescImageOutputTokens is the schema descriptor for image_output_tokens field.
-	creativerunDescImageOutputTokens := creativerunFields[39].Descriptor()
+	creativerunDescImageOutputTokens := creativerunFields[40].Descriptor()
 	// creativerun.DefaultImageOutputTokens holds the default value on creation for the image_output_tokens field.
 	creativerun.DefaultImageOutputTokens = creativerunDescImageOutputTokens.Default.(int)
 	// creativerunDescImageCacheReadTokens is the schema descriptor for image_cache_read_tokens field.
-	creativerunDescImageCacheReadTokens := creativerunFields[40].Descriptor()
+	creativerunDescImageCacheReadTokens := creativerunFields[41].Descriptor()
 	// creativerun.DefaultImageCacheReadTokens holds the default value on creation for the image_cache_read_tokens field.
 	creativerun.DefaultImageCacheReadTokens = creativerunDescImageCacheReadTokens.Default.(int)
 	// creativerunDescErrorCode is the schema descriptor for error_code field.
-	creativerunDescErrorCode := creativerunFields[42].Descriptor()
+	creativerunDescErrorCode := creativerunFields[43].Descriptor()
 	// creativerun.ErrorCodeValidator is a validator for the "error_code" field. It is called by the builders before save.
 	creativerun.ErrorCodeValidator = creativerunDescErrorCode.Validators[0].(func(string) error)
 	// creativerunDescReleaseTargetStatus is the schema descriptor for release_target_status field.
-	creativerunDescReleaseTargetStatus := creativerunFields[44].Descriptor()
+	creativerunDescReleaseTargetStatus := creativerunFields[45].Descriptor()
 	// creativerun.DefaultReleaseTargetStatus holds the default value on creation for the release_target_status field.
 	creativerun.DefaultReleaseTargetStatus = creativerunDescReleaseTargetStatus.Default.(string)
 	// creativerun.ReleaseTargetStatusValidator is a validator for the "release_target_status" field. It is called by the builders before save.
 	creativerun.ReleaseTargetStatusValidator = creativerunDescReleaseTargetStatus.Validators[0].(func(string) error)
 	// creativerunDescAttemptCount is the schema descriptor for attempt_count field.
-	creativerunDescAttemptCount := creativerunFields[45].Descriptor()
+	creativerunDescAttemptCount := creativerunFields[46].Descriptor()
 	// creativerun.DefaultAttemptCount holds the default value on creation for the attempt_count field.
 	creativerun.DefaultAttemptCount = creativerunDescAttemptCount.Default.(int)
 	// creativerunDescAllowanceReserved is the schema descriptor for allowance_reserved field.
-	creativerunDescAllowanceReserved := creativerunFields[46].Descriptor()
+	creativerunDescAllowanceReserved := creativerunFields[47].Descriptor()
 	// creativerun.DefaultAllowanceReserved holds the default value on creation for the allowance_reserved field.
 	creativerun.DefaultAllowanceReserved = creativerunDescAllowanceReserved.Default.(bool)
 	// creativerunDescProvisioningPhase is the schema descriptor for provisioning_phase field.
-	creativerunDescProvisioningPhase := creativerunFields[47].Descriptor()
+	creativerunDescProvisioningPhase := creativerunFields[48].Descriptor()
 	// creativerun.DefaultProvisioningPhase holds the default value on creation for the provisioning_phase field.
 	creativerun.DefaultProvisioningPhase = creativerunDescProvisioningPhase.Default.(string)
 	// creativerun.ProvisioningPhaseValidator is a validator for the "provisioning_phase" field. It is called by the builders before save.
 	creativerun.ProvisioningPhaseValidator = creativerunDescProvisioningPhase.Validators[0].(func(string) error)
 	// creativerunDescSettlementAttemptCount is the schema descriptor for settlement_attempt_count field.
-	creativerunDescSettlementAttemptCount := creativerunFields[49].Descriptor()
+	creativerunDescSettlementAttemptCount := creativerunFields[50].Descriptor()
 	// creativerun.DefaultSettlementAttemptCount holds the default value on creation for the settlement_attempt_count field.
 	creativerun.DefaultSettlementAttemptCount = creativerunDescSettlementAttemptCount.Default.(int)
 	// creativerunDescReleaseAttemptCount is the schema descriptor for release_attempt_count field.
-	creativerunDescReleaseAttemptCount := creativerunFields[50].Descriptor()
+	creativerunDescReleaseAttemptCount := creativerunFields[51].Descriptor()
 	// creativerun.DefaultReleaseAttemptCount holds the default value on creation for the release_attempt_count field.
 	creativerun.DefaultReleaseAttemptCount = creativerunDescReleaseAttemptCount.Default.(int)
 	// creativerunDescVersion is the schema descriptor for version field.
-	creativerunDescVersion := creativerunFields[53].Descriptor()
+	creativerunDescVersion := creativerunFields[54].Descriptor()
 	// creativerun.DefaultVersion holds the default value on creation for the version field.
 	creativerun.DefaultVersion = creativerunDescVersion.Default.(int64)
 	creativerunoutboxFields := schema.CreativeRunOutbox{}.Fields()
@@ -861,141 +865,137 @@ func init() {
 	// group.DefaultClaudeCodeAllowedClients holds the default value on creation for the claude_code_allowed_clients field.
 	group.DefaultClaudeCodeAllowedClients = groupDescClaudeCodeAllowedClients.Default.([]protocol.ClaudeCodeClientType)
 	// groupDescModelRoutingEnabled is the schema descriptor for model_routing_enabled field.
-	groupDescModelRoutingEnabled := groupFields[18].Descriptor()
+	groupDescModelRoutingEnabled := groupFields[17].Descriptor()
 	// group.DefaultModelRoutingEnabled holds the default value on creation for the model_routing_enabled field.
 	group.DefaultModelRoutingEnabled = groupDescModelRoutingEnabled.Default.(bool)
 	// groupDescMcpXMLInject is the schema descriptor for mcp_xml_inject field.
-	groupDescMcpXMLInject := groupFields[19].Descriptor()
+	groupDescMcpXMLInject := groupFields[18].Descriptor()
 	// group.DefaultMcpXMLInject holds the default value on creation for the mcp_xml_inject field.
 	group.DefaultMcpXMLInject = groupDescMcpXMLInject.Default.(bool)
 	// groupDescSupportedModelScopes is the schema descriptor for supported_model_scopes field.
-	groupDescSupportedModelScopes := groupFields[20].Descriptor()
+	groupDescSupportedModelScopes := groupFields[19].Descriptor()
 	// group.DefaultSupportedModelScopes holds the default value on creation for the supported_model_scopes field.
 	group.DefaultSupportedModelScopes = groupDescSupportedModelScopes.Default.([]string)
 	// groupDescSortOrder is the schema descriptor for sort_order field.
-	groupDescSortOrder := groupFields[21].Descriptor()
+	groupDescSortOrder := groupFields[20].Descriptor()
 	// group.DefaultSortOrder holds the default value on creation for the sort_order field.
 	group.DefaultSortOrder = groupDescSortOrder.Default.(int)
 	// groupDescAllowMessagesDispatch is the schema descriptor for allow_messages_dispatch field.
-	groupDescAllowMessagesDispatch := groupFields[22].Descriptor()
+	groupDescAllowMessagesDispatch := groupFields[21].Descriptor()
 	// group.DefaultAllowMessagesDispatch holds the default value on creation for the allow_messages_dispatch field.
 	group.DefaultAllowMessagesDispatch = groupDescAllowMessagesDispatch.Default.(bool)
 	// groupDescAllowedProtocols is the schema descriptor for allowed_protocols field.
-	groupDescAllowedProtocols := groupFields[23].Descriptor()
+	groupDescAllowedProtocols := groupFields[22].Descriptor()
 	// group.DefaultAllowedProtocols holds the default value on creation for the allowed_protocols field.
 	group.DefaultAllowedProtocols = groupDescAllowedProtocols.Default.([]protocol.ProtocolID)
 	// groupDescProtocolFallbacks is the schema descriptor for protocol_fallbacks field.
-	groupDescProtocolFallbacks := groupFields[24].Descriptor()
+	groupDescProtocolFallbacks := groupFields[23].Descriptor()
 	// group.DefaultProtocolFallbacks holds the default value on creation for the protocol_fallbacks field.
 	group.DefaultProtocolFallbacks = groupDescProtocolFallbacks.Default.(map[protocol.ProtocolID][]protocol.ProtocolID)
 	// groupDescResponsesImagePolicy is the schema descriptor for responses_image_policy field.
-	groupDescResponsesImagePolicy := groupFields[25].Descriptor()
+	groupDescResponsesImagePolicy := groupFields[24].Descriptor()
 	// group.DefaultResponsesImagePolicy holds the default value on creation for the responses_image_policy field.
 	group.DefaultResponsesImagePolicy = groupDescResponsesImagePolicy.Default.(string)
 	// groupDescDefaultImageModel is the schema descriptor for default_image_model field.
-	groupDescDefaultImageModel := groupFields[26].Descriptor()
+	groupDescDefaultImageModel := groupFields[25].Descriptor()
 	// group.DefaultDefaultImageModel holds the default value on creation for the default_image_model field.
 	group.DefaultDefaultImageModel = groupDescDefaultImageModel.Default.(string)
-	// groupDescAllowLive is the schema descriptor for allow_live field.
-	groupDescAllowLive := groupFields[27].Descriptor()
-	// group.DefaultAllowLive holds the default value on creation for the allow_live field.
-	group.DefaultAllowLive = groupDescAllowLive.Default.(bool)
 	// groupDescOpenaiFastPolicy is the schema descriptor for openai_fast_policy field.
-	groupDescOpenaiFastPolicy := groupFields[28].Descriptor()
+	groupDescOpenaiFastPolicy := groupFields[26].Descriptor()
 	// group.DefaultOpenaiFastPolicy holds the default value on creation for the openai_fast_policy field.
 	group.DefaultOpenaiFastPolicy = groupDescOpenaiFastPolicy.Default.(string)
 	// groupDescOpenaiFastAllowedTiers is the schema descriptor for openai_fast_allowed_tiers field.
-	groupDescOpenaiFastAllowedTiers := groupFields[29].Descriptor()
+	groupDescOpenaiFastAllowedTiers := groupFields[27].Descriptor()
 	// group.DefaultOpenaiFastAllowedTiers holds the default value on creation for the openai_fast_allowed_tiers field.
 	group.DefaultOpenaiFastAllowedTiers = groupDescOpenaiFastAllowedTiers.Default.([]string)
 	// groupDescOpenaiFastDisallowedAction is the schema descriptor for openai_fast_disallowed_action field.
-	groupDescOpenaiFastDisallowedAction := groupFields[30].Descriptor()
+	groupDescOpenaiFastDisallowedAction := groupFields[28].Descriptor()
 	// group.DefaultOpenaiFastDisallowedAction holds the default value on creation for the openai_fast_disallowed_action field.
 	group.DefaultOpenaiFastDisallowedAction = groupDescOpenaiFastDisallowedAction.Default.(string)
 	// group.OpenaiFastDisallowedActionValidator is a validator for the "openai_fast_disallowed_action" field. It is called by the builders before save.
 	group.OpenaiFastDisallowedActionValidator = groupDescOpenaiFastDisallowedAction.Validators[0].(func(string) error)
 	// groupDescAnthropicFastPolicy is the schema descriptor for anthropic_fast_policy field.
-	groupDescAnthropicFastPolicy := groupFields[31].Descriptor()
+	groupDescAnthropicFastPolicy := groupFields[29].Descriptor()
 	// group.DefaultAnthropicFastPolicy holds the default value on creation for the anthropic_fast_policy field.
 	group.DefaultAnthropicFastPolicy = groupDescAnthropicFastPolicy.Default.(string)
 	// group.AnthropicFastPolicyValidator is a validator for the "anthropic_fast_policy" field. It is called by the builders before save.
 	group.AnthropicFastPolicyValidator = groupDescAnthropicFastPolicy.Validators[0].(func(string) error)
 	// groupDescAnthropicContext1mPolicy is the schema descriptor for anthropic_context_1m_policy field.
-	groupDescAnthropicContext1mPolicy := groupFields[32].Descriptor()
+	groupDescAnthropicContext1mPolicy := groupFields[30].Descriptor()
 	// group.DefaultAnthropicContext1mPolicy holds the default value on creation for the anthropic_context_1m_policy field.
 	group.DefaultAnthropicContext1mPolicy = groupDescAnthropicContext1mPolicy.Default.(string)
 	// group.AnthropicContext1mPolicyValidator is a validator for the "anthropic_context_1m_policy" field. It is called by the builders before save.
 	group.AnthropicContext1mPolicyValidator = groupDescAnthropicContext1mPolicy.Validators[0].(func(string) error)
 	// groupDescAnthropicCacheBreakpointPolicy is the schema descriptor for anthropic_cache_breakpoint_policy field.
-	groupDescAnthropicCacheBreakpointPolicy := groupFields[33].Descriptor()
+	groupDescAnthropicCacheBreakpointPolicy := groupFields[31].Descriptor()
 	// group.DefaultAnthropicCacheBreakpointPolicy holds the default value on creation for the anthropic_cache_breakpoint_policy field.
 	group.DefaultAnthropicCacheBreakpointPolicy = groupDescAnthropicCacheBreakpointPolicy.Default.(string)
 	// group.AnthropicCacheBreakpointPolicyValidator is a validator for the "anthropic_cache_breakpoint_policy" field. It is called by the builders before save.
 	group.AnthropicCacheBreakpointPolicyValidator = groupDescAnthropicCacheBreakpointPolicy.Validators[0].(func(string) error)
 	// groupDescAnthropicCacheBreakpointMode is the schema descriptor for anthropic_cache_breakpoint_mode field.
-	groupDescAnthropicCacheBreakpointMode := groupFields[34].Descriptor()
+	groupDescAnthropicCacheBreakpointMode := groupFields[32].Descriptor()
 	// group.DefaultAnthropicCacheBreakpointMode holds the default value on creation for the anthropic_cache_breakpoint_mode field.
 	group.DefaultAnthropicCacheBreakpointMode = groupDescAnthropicCacheBreakpointMode.Default.(string)
 	// group.AnthropicCacheBreakpointModeValidator is a validator for the "anthropic_cache_breakpoint_mode" field. It is called by the builders before save.
 	group.AnthropicCacheBreakpointModeValidator = groupDescAnthropicCacheBreakpointMode.Validators[0].(func(string) error)
 	// groupDescAnthropicCacheTTLPolicy is the schema descriptor for anthropic_cache_ttl_policy field.
-	groupDescAnthropicCacheTTLPolicy := groupFields[35].Descriptor()
+	groupDescAnthropicCacheTTLPolicy := groupFields[33].Descriptor()
 	// group.DefaultAnthropicCacheTTLPolicy holds the default value on creation for the anthropic_cache_ttl_policy field.
 	group.DefaultAnthropicCacheTTLPolicy = groupDescAnthropicCacheTTLPolicy.Default.(string)
 	// group.AnthropicCacheTTLPolicyValidator is a validator for the "anthropic_cache_ttl_policy" field. It is called by the builders before save.
 	group.AnthropicCacheTTLPolicyValidator = groupDescAnthropicCacheTTLPolicy.Validators[0].(func(string) error)
 	// groupDescForceOpenaiFast is the schema descriptor for force_openai_fast field.
-	groupDescForceOpenaiFast := groupFields[36].Descriptor()
+	groupDescForceOpenaiFast := groupFields[34].Descriptor()
 	// group.DefaultForceOpenaiFast holds the default value on creation for the force_openai_fast field.
 	group.DefaultForceOpenaiFast = groupDescForceOpenaiFast.Default.(bool)
 	// groupDescRequireOauthOnly is the schema descriptor for require_oauth_only field.
-	groupDescRequireOauthOnly := groupFields[37].Descriptor()
+	groupDescRequireOauthOnly := groupFields[35].Descriptor()
 	// group.DefaultRequireOauthOnly holds the default value on creation for the require_oauth_only field.
 	group.DefaultRequireOauthOnly = groupDescRequireOauthOnly.Default.(bool)
 	// groupDescRequirePrivacySet is the schema descriptor for require_privacy_set field.
-	groupDescRequirePrivacySet := groupFields[38].Descriptor()
+	groupDescRequirePrivacySet := groupFields[36].Descriptor()
 	// group.DefaultRequirePrivacySet holds the default value on creation for the require_privacy_set field.
 	group.DefaultRequirePrivacySet = groupDescRequirePrivacySet.Default.(bool)
 	// groupDescDefaultMappedModel is the schema descriptor for default_mapped_model field.
-	groupDescDefaultMappedModel := groupFields[39].Descriptor()
+	groupDescDefaultMappedModel := groupFields[37].Descriptor()
 	// group.DefaultDefaultMappedModel holds the default value on creation for the default_mapped_model field.
 	group.DefaultDefaultMappedModel = groupDescDefaultMappedModel.Default.(string)
 	// group.DefaultMappedModelValidator is a validator for the "default_mapped_model" field. It is called by the builders before save.
 	group.DefaultMappedModelValidator = groupDescDefaultMappedModel.Validators[0].(func(string) error)
 	// groupDescModelsListConfig is the schema descriptor for models_list_config field.
-	groupDescModelsListConfig := groupFields[40].Descriptor()
+	groupDescModelsListConfig := groupFields[38].Descriptor()
 	// group.DefaultModelsListConfig holds the default value on creation for the models_list_config field.
 	group.DefaultModelsListConfig = groupDescModelsListConfig.Default.(accessview.GroupModelsListConfig)
 	// groupDescAvailabilityProbeConfig is the schema descriptor for availability_probe_config field.
-	groupDescAvailabilityProbeConfig := groupFields[41].Descriptor()
+	groupDescAvailabilityProbeConfig := groupFields[39].Descriptor()
 	// group.DefaultAvailabilityProbeConfig holds the default value on creation for the availability_probe_config field.
 	group.DefaultAvailabilityProbeConfig = groupDescAvailabilityProbeConfig.Default.(accessview.GroupAvailabilityProbeConfig)
 	// groupDescRpmLimit is the schema descriptor for rpm_limit field.
-	groupDescRpmLimit := groupFields[42].Descriptor()
+	groupDescRpmLimit := groupFields[40].Descriptor()
 	// group.DefaultRpmLimit holds the default value on creation for the rpm_limit field.
 	group.DefaultRpmLimit = groupDescRpmLimit.Default.(int)
 	// groupDescOpenaiPersistentEnabled is the schema descriptor for openai_persistent_enabled field.
-	groupDescOpenaiPersistentEnabled := groupFields[43].Descriptor()
+	groupDescOpenaiPersistentEnabled := groupFields[41].Descriptor()
 	// group.DefaultOpenaiPersistentEnabled holds the default value on creation for the openai_persistent_enabled field.
 	group.DefaultOpenaiPersistentEnabled = groupDescOpenaiPersistentEnabled.Default.(bool)
 	// groupDescMaxReasoningEffort is the schema descriptor for max_reasoning_effort field.
-	groupDescMaxReasoningEffort := groupFields[44].Descriptor()
+	groupDescMaxReasoningEffort := groupFields[42].Descriptor()
 	// group.DefaultMaxReasoningEffort holds the default value on creation for the max_reasoning_effort field.
 	group.DefaultMaxReasoningEffort = groupDescMaxReasoningEffort.Default.(string)
 	// group.MaxReasoningEffortValidator is a validator for the "max_reasoning_effort" field. It is called by the builders before save.
 	group.MaxReasoningEffortValidator = groupDescMaxReasoningEffort.Validators[0].(func(string) error)
 	// groupDescMaxReasoningEffortOverLimit is the schema descriptor for max_reasoning_effort_over_limit field.
-	groupDescMaxReasoningEffortOverLimit := groupFields[45].Descriptor()
+	groupDescMaxReasoningEffortOverLimit := groupFields[43].Descriptor()
 	// group.DefaultMaxReasoningEffortOverLimit holds the default value on creation for the max_reasoning_effort_over_limit field.
 	group.DefaultMaxReasoningEffortOverLimit = groupDescMaxReasoningEffortOverLimit.Default.(string)
 	// group.MaxReasoningEffortOverLimitValidator is a validator for the "max_reasoning_effort_over_limit" field. It is called by the builders before save.
 	group.MaxReasoningEffortOverLimitValidator = groupDescMaxReasoningEffortOverLimit.Validators[0].(func(string) error)
 	// groupDescReasoningEffortMappings is the schema descriptor for reasoning_effort_mappings field.
-	groupDescReasoningEffortMappings := groupFields[46].Descriptor()
+	groupDescReasoningEffortMappings := groupFields[44].Descriptor()
 	// group.DefaultReasoningEffortMappings holds the default value on creation for the reasoning_effort_mappings field.
 	group.DefaultReasoningEffortMappings = groupDescReasoningEffortMappings.Default.([]accessview.ReasoningEffortMapping)
 	// groupDescSessionIsolationEnabled is the schema descriptor for session_isolation_enabled field.
-	groupDescSessionIsolationEnabled := groupFields[47].Descriptor()
+	groupDescSessionIsolationEnabled := groupFields[45].Descriptor()
 	// group.DefaultSessionIsolationEnabled holds the default value on creation for the session_isolation_enabled field.
 	group.DefaultSessionIsolationEnabled = groupDescSessionIsolationEnabled.Default.(bool)
 	idempotencyrecordMixin := schema.IdempotencyRecord{}.Mixin()
@@ -1530,6 +1530,10 @@ func init() {
 	providerDescSessionWindowStatus := providerFields[25].Descriptor()
 	// provider.SessionWindowStatusValidator is a validator for the "session_window_status" field. It is called by the builders before save.
 	provider.SessionWindowStatusValidator = providerDescSessionWindowStatus.Validators[0].(func(string) error)
+	// providerDescVersion is the schema descriptor for version field.
+	providerDescVersion := providerFields[26].Descriptor()
+	// provider.DefaultVersion holds the default value on creation for the version field.
+	provider.DefaultVersion = providerDescVersion.Default.(int64)
 	providergroupFields := schema.ProviderGroup{}.Fields()
 	_ = providergroupFields
 	// providergroupDescCreatedAt is the schema descriptor for created_at field.

@@ -1,5 +1,10 @@
 import type { Provider } from '@/api/admin/providers.types'
-import type { ProtocolID } from '@/api/protocols.types'
+import { nativeProtocolOptions, protocolCatalog } from '@/api/admin/protocolCapabilities'
+import {
+  DEEPSEEK_TOOL_PROTOCOLS,
+  type DeepSeekToolProtocol,
+  type ProtocolID,
+} from '@/api/protocols.types'
 
 /**
  * providerTestProtocols.ts builds endpoint choices and initial protocol selection for provider
@@ -17,16 +22,10 @@ import type { ProtocolID } from '@/api/protocols.types'
  */
 
 /**
- * DeepSeekToolTestProtocol enumerates the five standalone DeepSeek tool endpoint selectors.
- */
-export type DeepSeekToolTestProtocol =
-  'deepseek_search' | 'deepseek_fetch' | 'deepseek_ocr' | 'deepseek_tts' | 'deepseek_asr'
-
-/**
  * ProviderTestProtocol names explicit endpoint selectors accepted by the provider-test request.
  */
 export type ProviderTestProtocol =
-  'responses' | 'chat_completions' | 'anthropic' | 'systemone' | 'gemini' | DeepSeekToolTestProtocol
+  'responses' | 'chat_completions' | 'anthropic' | 'systemone' | 'gemini' | DeepSeekToolProtocol
 
 /**
  * ProviderTestProtocolOption pairs a request selector with its human-readable endpoint display.
@@ -96,10 +95,19 @@ const ENABLED_PROTOCOL_PLATFORMS: Partial<Record<string, EnabledProtocolPlatform
   minimax: { legacy: legacyCNProtocols },
   opencode: {
     auto: option('native', 'Auto', 'OpenCode'),
-    legacy: () =>
-      ENABLED_PROTOCOLS.filter((item) => !isDeepSeekToolTestProtocol(item.value)).map(
+    legacy: (provider) => {
+      const catalogProtocols = protocolCatalog.value
+        ? nativeProtocolOptions(provider.platform, provider.type)
+        : []
+      if (catalogProtocols.length > 0) {
+        return ENABLED_PROTOCOLS.filter((item) => catalogProtocols.includes(item.id)).map(
+          (item) => item.value,
+        )
+      }
+      return ENABLED_PROTOCOLS.filter((item) => !isDeepSeekToolTestProtocol(item.value)).map(
         (item) => item.value,
-      ),
+      )
+    },
   },
 }
 
@@ -182,14 +190,8 @@ function protocolOption(value: ProviderTestProtocol, platform: string) {
  */
 export function isDeepSeekToolTestProtocol(
   value: string | undefined,
-): value is DeepSeekToolTestProtocol {
-  return (
-    value === 'deepseek_search' ||
-    value === 'deepseek_fetch' ||
-    value === 'deepseek_ocr' ||
-    value === 'deepseek_tts' ||
-    value === 'deepseek_asr'
-  )
+): value is DeepSeekToolProtocol {
+  return typeof value === 'string' && (DEEPSEEK_TOOL_PROTOCOLS as readonly string[]).includes(value)
 }
 
 /**
@@ -217,7 +219,13 @@ function enabledProtocols(provider: Provider): ProtocolID[] | null {
  */
 function legacyCNProtocols(provider: Provider): ProviderTestProtocol[] {
   const legacy = provider.credentials?.api_protocol
-  const nativeResponses = provider.platform !== 'zhipu'
+  const catalogProtocols = protocolCatalog.value
+    ? nativeProtocolOptions(provider.platform, provider.type)
+    : []
+  const nativeResponses =
+    catalogProtocols.length > 0
+      ? catalogProtocols.includes('openai_responses')
+      : provider.platform !== 'zhipu'
   if (legacy === 'adaptive') {
     return nativeResponses
       ? ['chat_completions', 'anthropic', 'responses']

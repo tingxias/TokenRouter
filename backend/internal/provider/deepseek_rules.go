@@ -1,8 +1,9 @@
 package provider
 
 import (
-	"github.com/TokenFlux/TokenRouter/internal/pkg/apperror"
 	"github.com/TokenFlux/TokenRouter/internal/protocol/openai"
+	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
+	"github.com/TokenFlux/TokenRouter/internal/upstream/usageview"
 )
 
 // deepseek_rules.go declares DeepSeek protocol roots, wallet queries, per-user
@@ -27,7 +28,7 @@ const (
 // true so existing and newly created DeepSeek API Key providers isolate users
 // without a storage backfill.
 func (r *Record) IsDeepSeekUserIDEnabled() bool {
-	if r == nil || r.Platform != PlatformDeepseek || r.Type != ProviderTypeAPIKey {
+	if r == nil || r.Platform != capability.PlatformDeepseek || r.Type != capability.ProviderTypeAPIKey {
 		return false
 	}
 	if value, present := r.Extra[DeepSeekUserIDEnabledExtraKey]; present {
@@ -35,33 +36,6 @@ func (r *Record) IsDeepSeekUserIDEnabled() bool {
 		return valid && enabled
 	}
 	return true
-}
-
-// validateDeepSeekSettings checks DeepSeek-specific Extra capabilities before
-// provider persistence. Present values require a boolean on a DeepSeek API Key
-// record; absent keys retain the default-enabled policy.
-func validateDeepSeekSettings(r *Record) error {
-	if r == nil {
-		return nil
-	}
-	if value, exists := r.Extra[DeepSeekUserIDEnabledExtraKey]; exists {
-		if _, valid := value.(bool); !valid || r.Platform != PlatformDeepseek || r.Type != ProviderTypeAPIKey {
-			return apperror.BadRequest("DEEPSEEK_USER_ID_SETTING_INVALID", "deepseek_user_id_enabled must be a boolean on a DeepSeek API key provider")
-		}
-	}
-	return nil
-}
-
-// validateDeepSeekExtraPatch validates DeepSeekUserIDEnabledExtraKey value
-// representation inside an administrative Extra patch before target lookup.
-// Omitted keys succeed without mutation, while non-boolean values fail fast.
-func validateDeepSeekExtraPatch(extra map[string]any) error {
-	if value, present := extra[DeepSeekUserIDEnabledExtraKey]; present {
-		if _, valid := value.(bool); !valid {
-			return apperror.BadRequest("DEEPSEEK_USER_ID_SETTING_INVALID", "deepseek_user_id_enabled must be a boolean on a DeepSeek API key provider")
-		}
-	}
-	return nil
 }
 
 // deepseekRules declares DeepSeek's wallet format and independently selected provider policies.
@@ -77,7 +51,7 @@ func deepseekRules() platformRules {
 					chatBase:      DefaultDeepseekBaseURL,
 					messagesBase:  DefaultDeepseekAnthropicBaseURL,
 					responsesBase: DefaultDeepseekBaseURL,
-					usageAdapter:  UpstreamUsageAdapterDeepseekBalance,
+					usageAdapter:  usageview.UpstreamUsageAdapterDeepseekBalance,
 				},
 				ProviderModeCoding: {
 					chatBase:         DefaultDeepseekBaseURL,

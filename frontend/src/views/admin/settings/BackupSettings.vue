@@ -271,7 +271,7 @@
         <tr
           v-for="record in backups"
           :key="record.id"
-          class="border-b border-gray-100 align-top dark:border-dark-700"
+          class="border-b border-black/6 align-top dark:border-dark-700"
         >
           <td class="py-3 pr-4 font-mono text-xs">{{ record.id }}</td>
           <td class="py-3 pr-4">
@@ -441,7 +441,7 @@
                   <tr
                     v-for="(row, i) in r2ConfigRows"
                     :key="i"
-                    class="border-b border-gray-100 dark:border-dark-700 last:border-0"
+                    class="border-b border-black/6 dark:border-dark-700 last:border-0"
                   >
                     <td
                       class="whitespace-nowrap bg-surface px-3 py-2 font-medium text-gray-700 dark:text-gray-300"
@@ -526,8 +526,8 @@
 import MotionTransition from '@/components/common/MotionTransition.vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { adminAPI } from '@/api'
-import { useAppStore } from '@/stores'
+import { adminAPI } from '@/api/admin'
+import { useAppStore } from '@/stores/app'
 import type {
   BackupContentConfig,
   BackupDownloadPart,
@@ -665,12 +665,13 @@ type BackupContentOptionKey = keyof Pick<
   'include_usage_records' | 'include_ops_logs' | 'include_audit_logs' | 'include_runtime_data'
 >
 // Content labels and pattern counts translate the four inclusion switches
-// into the displayed number of excluded table patterns.
+// into the displayed number of excluded table patterns, mirroring
+// backupContentTableDataGroups in backend/internal/backup/backup.go (51 total).
 const contentTablePatternCounts: Record<BackupContentOptionKey, number> = {
-  include_usage_records: 10,
-  include_ops_logs: 9,
-  include_audit_logs: 5,
-  include_runtime_data: 6,
+  include_usage_records: 16,
+  include_ops_logs: 12,
+  include_audit_logs: 14,
+  include_runtime_data: 9,
 }
 const contentOptions = computed<
   Array<{

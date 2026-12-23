@@ -6,7 +6,8 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/modelcatalog"
 	"github.com/TokenFlux/TokenRouter/internal/pkg/locale"
 	"github.com/TokenFlux/TokenRouter/internal/protocol"
-	"github.com/TokenFlux/TokenRouter/internal/routing"
+	"github.com/TokenFlux/TokenRouter/internal/routing/accessview"
+	"github.com/TokenFlux/TokenRouter/internal/scheduler/policy"
 )
 
 // group.go defines user and administrator group response structures for the
@@ -56,10 +57,7 @@ type Group struct {
 	ClaudeCodeOnly           bool                            `json:"claude_code_only"`            // Claude Code client restriction
 	ClaudeCodeAllowedClients []protocol.ClaudeCodeClientType `json:"claude_code_allowed_clients"` // permitted Claude Code client surfaces
 	FallbackGroupID          *int64                          `json:"fallback_group_id"`           // client restriction fallback group
-	// FallbackGroupIDOnInvalidRequest supplies the alternate group for
-	// qualifying invalid Anthropic requests; nil leaves that recovery selection
-	// unconfigured.
-	FallbackGroupIDOnInvalidRequest *int64 `json:"fallback_group_id_on_invalid_request"` // invalid Anthropic request fallback
+
 	// UnavailableFallbackGroupID supplies the preferred API-key alternate when
 	// this group is unavailable; nil leaves that preference unconfigured.
 	UnavailableFallbackGroupID *int64 `json:"unavailable_fallback_group_id"` // unavailable group fallback preference
@@ -72,14 +70,6 @@ type Group struct {
 	// restricted conversion choices.
 	ProtocolFallbacks    map[protocol.ProtocolID][]protocol.ProtocolID `json:"protocol_fallbacks"`     // ordered per-entry conversion restrictions
 	ResponsesImagePolicy string                                        `json:"responses_image_policy"` // Responses image tool policy
-	// AllowMessagesDispatch reflects membership of Messages in AllowedProtocols
-	// for internal compatibility consumers and is excluded from serialized Group
-	// responses.
-	AllowMessagesDispatch bool `json:"-"` // derived Messages permission mirror
-	// AllowLive mirrors the normalized Live protocol permission for internal
-	// consumers; serialized Group responses expose that admission through
-	// AllowedProtocols instead.
-	AllowLive bool `json:"-"` // derived Live permission mirror
 
 	// RequireOAuthOnly admits runtime candidates with OAuth or Setup Token
 	// credentials; other credential types fail the group qualification check.
@@ -94,15 +84,15 @@ type Group struct {
 	// group gate, while scheduler.RPMAdmission still checks a positive user-wide
 	// allowance.
 	RPMLimit int `json:"rpm_limit"` // group requests per minute
-	// MaxReasoningEffort caps effort from supported OpenAI or Anthropic request
-	// fields; an empty value leaves requested effort uncapped by this group.
+	// MaxReasoningEffort caps explicit effort across all group providers.
+	// Blank leaves the ceiling unconfigured.
 	MaxReasoningEffort string `json:"max_reasoning_effort"` // requested reasoning effort ceiling
 	// MaxReasoningEffortOverLimit selects downgrade or deny when requested
 	// effort exceeds the cap; downgrade is the default action.
 	MaxReasoningEffortOverLimit string `json:"max_reasoning_effort_over_limit"` // effort ceiling excess action
 	// ReasoningEffortMappings rewrites requested effort before the cap; rules
 	// can apply generally or match exact, prefix, and suffix model names.
-	ReasoningEffortMappings []routing.ReasoningEffortMapping `json:"reasoning_effort_mappings"` // model-scoped effort rewrite rules
+	ReasoningEffortMappings []accessview.ReasoningEffortMapping `json:"reasoning_effort_mappings"` // model-scoped effort rewrite rules
 
 	CreatedAt time.Time `json:"created_at"` // stored group creation time
 	UpdatedAt time.Time `json:"updated_at"` // stored group update time
@@ -124,10 +114,10 @@ type GroupCapacity struct {
 // administrator settings include internal provider selection and scheduling
 // information.
 type AdminGroup[A any] struct {
-	DefaultImageModel       string                    `json:"default_image_model"` // Empty inherits the default image model.
-	Localization            routing.GroupLocalization `json:"localization"`        // editable localized group content
-	Group                                             // user-visible shared group fields
-	OpenAIPersistentEnabled bool                      `json:"openai_persistent_enabled"` // independent persistent reasoning permission
+	DefaultImageModel       string                       `json:"default_image_model"` // Empty inherits the default image model.
+	Localization            accessview.GroupLocalization `json:"localization"`        // editable localized group content
+	Group                                                // user-visible shared group fields
+	OpenAIPersistentEnabled bool                         `json:"openai_persistent_enabled"` // independent persistent reasoning permission
 	// ForceOpenAIFast mirrors the legacy forced-priority setting. The effective
 	// OpenAIFastPolicy expresses the complete administrator acceleration
 	// selection including the newer fast tiers.
@@ -152,8 +142,8 @@ type AdminGroup[A any] struct {
 	// AdvancedSchedulerOverrides contains optional advanced scheduling values;
 	// fields absent from the configuration inherit the corresponding gateway
 	// settings.
-	AdvancedSchedulerOverrides routing.GroupAdvancedSchedulerOverrides `json:"advanced_scheduler_overrides"` // per-group advanced scheduler settings
-	RoutingPolicy              routing.GroupRoutingPolicy              `json:"routing_policy"`               // group model and feature rules
+	AdvancedSchedulerOverrides policy.GroupAdvancedSchedulerOverrides `json:"advanced_scheduler_overrides"` // per-group advanced scheduler settings
+	RoutingPolicy              accessview.GroupRoutingPolicy          `json:"routing_policy"`               // group model and feature rules
 
 	// ModelRouting and ModelRoutingEnabled define optional preferred-provider
 	// selection. Enabled rules map request model patterns to ordered provider
@@ -163,9 +153,9 @@ type AdminGroup[A any] struct {
 
 	MCPXMLInject bool `json:"mcp_xml_inject"` // legacy Antigravity XML setting
 
-	DefaultMappedModel      string                               `json:"default_mapped_model"`      // configured default mapped model
-	ModelsListConfig        routing.GroupModelsListConfig        `json:"models_list_config"`        // custom request-model catalog settings
-	AvailabilityProbeConfig routing.GroupAvailabilityProbeConfig `json:"availability_probe_config"` // active availability probe settings
+	DefaultMappedModel      string                                  `json:"default_mapped_model"`      // configured default mapped model
+	ModelsListConfig        accessview.GroupModelsListConfig        `json:"models_list_config"`        // custom request-model catalog settings
+	AvailabilityProbeConfig accessview.GroupAvailabilityProbeConfig `json:"availability_probe_config"` // active availability probe settings
 
 	SupportedModelScopes     []string `json:"supported_model_scopes"`                // legacy Antigravity family metadata
 	ProviderGroups           []A      `json:"provider_groups,omitempty"`             // optional linked provider details

@@ -118,7 +118,8 @@ export default {
       },
       auditLogs: {
         title: '审计与风控历史',
-        description: '包含支付审计、内容风控记录、公告已读记录和迁移报告等历史追踪数据。',
+        description:
+          '包含系统审计日志、内容风控记录与媒体、公告已读记录和迁移归档等历史追踪数据。支付审计日志属于核心业务数据，始终会备份。',
       },
       runtimeData: {
         title: '运行时任务与临时数据',
@@ -652,6 +653,9 @@ export default {
       billingAndStatus: '计费与状态',
       marketplace: '模型广场展示',
       showMaxDiscount: '显示「最高优惠」标签',
+      codexModelCatalog: 'Codex 模型清单',
+      codexModelCatalogHint:
+        '让 Codex 自动发现本组可用的编码模型、推理档位和上下文窗口。关闭后仍可手动指定模型。',
       showMaxDiscountHint: '在模型广场的分组标题处显示最高优惠，有有效折扣时展示。',
       showRateMultiplier: '向用户显示倍率',
       showRateMultiplierHint:
@@ -770,17 +774,17 @@ export default {
       maxReasoningEffortUnlimited: '不限制（跟随请求）',
       openaiPersistent: '允许 Persistent 模式',
       openaiPersistentHint:
-        '持续推理可跨多次工具调用，可能消耗更多 token。此模式独立于推理强度上限，关闭后直接拒绝请求。',
+        '仅对 OpenAI 平台的原生 Responses 路线生效。Persistent 可跨多次工具调用持续推理，可能消耗更多 token。它独立于固定档位的映射和上限，关闭后会拒绝持续推理请求。',
       maxReasoningEffortHint:
-        '仅限制客户端主动请求的 OpenAI 或 Anthropic reasoning effort；不会为缺省请求主动开启推理。上限优先级高于推理强度映射。',
+        '适用于分组内所有提供商。只限制客户端明确指定的推理档位，先映射，再检查上限。未指定档位时保留模型默认行为。',
       maxReasoningEffortOverLimit: '超限访问控制',
       maxReasoningEffortOverLimitDowngrade: '超过上限时自动降档',
       maxReasoningEffortOverLimitDeny: '拒绝访问',
       maxReasoningEffortOverLimitHint:
-        '设置上限后生效。自动降档会将超过上限的请求改写为上限值后转发；拒绝访问则直接返回错误。',
+        '映射后的档位超过上限时，可自动降到上限，或在选择提供商前拒绝请求。',
       reasoningEffortMappings: '推理强度映射',
       reasoningEffortMappingsHint:
-        '类型和模型均可留空，表示匹配全部模型。同一类型和模型下可添加多条请求值映射，例如前缀 gpt 同时将 high、xhigh 转到 medium。精确优先于前后缀，更长前后缀优先。',
+        '按分组模型映射后的名称匹配，对所有提供商生效。类型和模型留空可匹配全部模型。精确匹配优先，其次选最长前缀或后缀。每个档位只映射一次。',
       addReasoningEffortMapping: '添加映射',
       reasoningEffortMappingIndex: '映射 #{index}',
       reasoningEffortMappingsEmpty: '未配置推理强度映射',
@@ -1130,15 +1134,6 @@ export default {
         gemini_generate_content: 'Gemini GenerateContent',
       },
     },
-    openaiLive: {
-      title: 'OpenAI Live',
-      allow: '允许访问 Live',
-      hint: '启用后，此 OpenAI 分组的 API Key 可以创建并控制 Live 语音会话。默认关闭。运行 TokenRouter 的服务端必须是 Apple Silicon Mac，并安装官方 ChatGPT App；客户端平台不受限制。',
-      unsupportedTitle: '当前服务端不支持 Live',
-      unsupportedMessage:
-        '当前 TokenRouter 服务端无法生成 Live 所需的设备证明，即使开启也不能使用。是否仍然开启？',
-      enableAnyway: '仍然开启',
-    },
     openaiFast: {
       title: 'OpenAI Fast',
       policy: '请求加速策略',
@@ -1193,11 +1188,6 @@ export default {
       cacheTTLFollowRequest: '跟随请求（默认）',
       cacheTTL5m: '强制 5m',
       cacheTTL1h: '强制 1h',
-    },
-    invalidRequestFallback: {
-      title: '无效请求兜底分组',
-      hint: '仅当上游明确返回 prompt too long 时才会触发，留空表示不兜底',
-      noFallback: '不兜底',
     },
     copyProviders: {
       title: '从分组复制提供商',

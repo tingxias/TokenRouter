@@ -29,7 +29,7 @@ import {
   reconcileGroupOpenAIFastAllowedTiers,
 } from '@/components/admin/group/groupsOpenAIFast'
 import {
-  normalizeReasoningEffortForPlatform,
+  normalizeGroupEffortLimit,
   normalizeReasoningEffortOverLimit,
   reasoningEffortMappingsToAPI,
   reasoningEffortMappingsToRows,
@@ -57,7 +57,6 @@ import {
 // normalized away when building create and update API requests.
 export interface GroupFormDraft extends GroupSettingsDraft {
   allow_image_generation: boolean // Legacy image-capability compatibility flag.
-  allow_live: boolean // Legacy Live-protocol compatibility flag.
 }
 
 // GroupTranslationFn translates an i18n key with optional interpolation parameters.
@@ -190,9 +189,7 @@ export function createGroupFormDraft(): GroupFormDraft {
     claude_code_only: false,
     claude_code_allowed_clients: [...ALL_CLAUDE_CODE_CLIENT_TYPES],
     fallback_group_id: null,
-    fallback_group_id_on_invalid_request: null,
     unavailable_fallback_group_id: null,
-    allow_live: false,
     openai_fast_policy: 'follow_request',
     openai_fast_allowed_tiers: defaultGroupOpenAIFastAllowedTiers(),
     openai_fast_disallowed_action: 'downgrade',
@@ -278,13 +275,11 @@ export function hydrateGroupFormDraft(form: GroupFormDraft, group: AdminGroup) {
       ? hydratedClaudeCodeClients
       : [...ALL_CLAUDE_CODE_CLIENT_TYPES]
   form.fallback_group_id = group.fallback_group_id
-  form.fallback_group_id_on_invalid_request = group.fallback_group_id_on_invalid_request
   form.unavailable_fallback_group_id = group.unavailable_fallback_group_id
   form.allowed_protocols = effectiveGroupClientProtocols(group.allowed_protocols)
   form.protocol_fallbacks = sanitizeGroupProtocolFallbacks(group.protocol_fallbacks)
   form.default_image_model = group.default_image_model ?? ''
   form.responses_image_policy = group.responses_image_policy ?? 'inherit'
-  form.allow_live = group.allowed_protocols?.includes('openai_live') ?? false
   const fastPolicy = normalizeGroupOpenAIFastPolicy(
     group.openai_fast_policy ?? (group.force_openai_fast ? 'force_priority' : 'follow_request'),
   )
@@ -317,7 +312,7 @@ export function hydrateGroupFormDraft(form: GroupFormDraft, group: AdminGroup) {
   form.copy_providers_from_group_ids = []
   form.rpm_limit = group.rpm_limit ?? 0
   form.openai_persistent_enabled = group.openai_persistent_enabled ?? true
-  form.max_reasoning_effort = normalizeReasoningEffortForPlatform(group.max_reasoning_effort)
+  form.max_reasoning_effort = normalizeGroupEffortLimit(group.max_reasoning_effort)
   form.max_reasoning_effort_over_limit = normalizeReasoningEffortOverLimit(
     group.max_reasoning_effort_over_limit,
   )
@@ -444,14 +439,6 @@ export function buildGroupFormGroupOptions(
       .filter((group) => group.status === 'active')
       .map((group) => ({ value: group.id, label: group.name })),
   ]
-  const invalidRequestFallback = [
-    { value: null, label: t('admin.groups.invalidRequestFallback.noFallback') },
-    ...candidates
-      .filter(
-        (group) => group.status === 'active' && group.fallback_group_id_on_invalid_request === null,
-      )
-      .map((group) => ({ value: group.id, label: group.name })),
-  ]
   const copyProviders = candidates
     .filter((group) => (group.provider_count || 0) > 0)
     .map((group) => ({
@@ -465,7 +452,6 @@ export function buildGroupFormGroupOptions(
   return {
     copyProviders,
     unavailableFallback,
-    invalidRequestFallback,
     clientFallback,
   }
 }
@@ -568,7 +554,6 @@ export function buildCreateGroupRequest(
     ...form,
     status: undefined,
     allow_image_generation: undefined,
-    allow_live: undefined,
     claude_code_allowed_clients: claudeCodeAllowedClients,
     allowed_protocols: effectiveGroupClientProtocols(form.allowed_protocols),
     protocol_fallbacks: sanitizeGroupProtocolFallbacks(form.protocol_fallbacks),
@@ -626,7 +611,6 @@ export function buildUpdateGroupRequest(
   const payload = {
     ...form,
     allow_image_generation: undefined,
-    allow_live: undefined,
     claude_code_allowed_clients: claudeCodeAllowedClients,
     allowed_protocols: effectiveGroupClientProtocols(form.allowed_protocols),
     protocol_fallbacks: sanitizeGroupProtocolFallbacks(form.protocol_fallbacks),
@@ -635,10 +619,6 @@ export function buildUpdateGroupRequest(
     display_brand: normalizeDisplayBrand(form.display_brand),
     routing_policy: form.routing_policy,
     fallback_group_id: form.fallback_group_id === null ? 0 : form.fallback_group_id,
-    fallback_group_id_on_invalid_request:
-      form.fallback_group_id_on_invalid_request === null
-        ? 0
-        : form.fallback_group_id_on_invalid_request,
     unavailable_fallback_group_id:
       form.unavailable_fallback_group_id === null ? 0 : form.unavailable_fallback_group_id,
     model_routing: serializeRoutingRulesToApi(routingRules),

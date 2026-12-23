@@ -109,13 +109,13 @@ import MotionTransition from '@/components/common/MotionTransition.vue'
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import { useAppStore } from '@/stores'
+import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
 import { useAdminSettingsStore } from '@/stores/adminSettings'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import Icon from '@/components/icons/Icon.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
-import { buildApiUrl } from '@/api/client'
+import { buildApiUrl } from '@/api/url'
 import { fetchPageMarkdown } from '@/api/pages'
 import { COPY_FEEDBACK_MS } from '@/constants/ui'
 import { buildEmbeddedUrl, detectTheme } from '@/utils/embedded-url'
@@ -554,7 +554,11 @@ onUnmounted(() => {
 }
 
 .toc-header {
-  @apply flex items-center justify-between px-4 py-3 border-b border-gray-200 dark:border-dark-600;
+  @apply mx-4 flex items-center justify-between border-b border-black/6 py-3;
+}
+
+.dark .toc-header {
+  @apply border-dark-700;
 }
 
 .toc-title {

@@ -37,14 +37,6 @@ const (
 	OpenAICompatClaudeCodeTodoGuardText = OpenAICompatClaudeCodeTodoGuardMarker + "\nWhen using Claude Code todo or task tracking tools, keep the visible task list consistent. Do not send final or summary text while any item remains in_progress. Before finishing, asking the user to choose, or reporting a blocker, update the todo list so completed work is completed and deferred work is pending/open; leave an item in_progress only when active work will continue in the same turn.\n</tokenrouter-claude-code-todo-guard>"
 )
 
-// ApplyCodexOAuthTransform mutates a decoded request through the upstream
-// Codex transformer using CLI and Compact flags. The returned result carries
-// modification, model, cache-key, and possible error observations; callers
-// inspect it before forwarding.
-func ApplyCodexOAuthTransform(reqBody map[string]any, isCodexCLI bool, isCompact bool) openai.CodexTransformResult {
-	return ApplyCodexOAuthTransformWithOptions(reqBody, openai.CodexOAuthTransformOptions{IsCodexCLI: isCodexCLI, IsCompact: isCompact})
-}
-
 // ApplyCodexOAuthTransformWithOptions installs the gateway Messages-bridge
 // detector and delegates request transformation with the remaining supplied
 // options. reqBody is mutable and may retain partial transformation before the
@@ -68,22 +60,6 @@ func StripOpenAIImageGenerationToolsFromRawPayload(payload []byte) ([]byte, bool
 // returned boolean reports modification.
 func EnsureOpenAIResponsesImageGenerationTool(reqBody map[string]any) bool {
 	return openai.EnsureOpenAIResponsesImageGenerationTool(reqBody) != nil
-}
-
-// EnsureOpenAIResponsesImageGenerationToolChoiceAuto adds auto selection for a
-// hosted image tool when tool_choice is absent. Client image functions,
-// and existing choices retain their configuration; the request map is mutated
-// on success.
-func EnsureOpenAIResponsesImageGenerationToolChoiceAuto(reqBody map[string]any) bool {
-	return openai.EnsureOpenAIResponsesImageGenerationToolChoiceAuto(reqBody)
-}
-
-// ApplyCodexImageGenerationBridgeInstructions adds hosted-image guidance to
-// eligible requests and reports modification. Existing bridge
-// markers, client image functions, or absent image tools retain current
-// instructions.
-func ApplyCodexImageGenerationBridgeInstructions(reqBody map[string]any) bool {
-	return openai.ApplyCodexImageGenerationBridgeInstructions(reqBody)
 }
 
 // ApplyCodexClientMetadata fills missing installation metadata from the
@@ -132,69 +108,6 @@ func IsOpenAICompatMessagesBridgePromptCacheKey(key string) bool {
 	return strings.HasPrefix(key, "anthropic-metadata-") ||
 		strings.HasPrefix(key, "anthropic-cache-") ||
 		strings.HasPrefix(key, "anthropic-digest-")
-}
-
-// AppendOpenAICompatClaudeCodeTodoGuard inserts guard guidance after leading
-// developer messages in typed Responses input. Nil requests, missing or
-// malformed input, existing current/legacy markers, and encoding errors return
-// false.
-//
-// Insertion keeps the order of all existing items and publishes req.Input only
-// after serialization succeeds. The guard uses a developer message so its task
-// guidance sits beside the initial developer instructions before other
-// history. Parsing through typed ResponsesInputItem follows that type's
-// encoding rules; callers should not infer byte-for-byte retention of
-// arbitrary unknown input fields.
-func AppendOpenAICompatClaudeCodeTodoGuard(req *protocolopenai.ResponsesRequest) bool {
-	if req == nil || len(req.Input) == 0 {
-		return false
-	}
-
-	// A failed typed input decode leaves the existing request intact. Skip guard
-	// injection when the input cannot be rebuilt through the typed Responses representation.
-	var items []protocolopenai.ResponsesInputItem
-	if err := json.Unmarshal(req.Input, &items); err != nil {
-		return false
-	}
-	if len(items) == 0 || (ResponsesInputItemsContainText(items, OpenAICompatClaudeCodeTodoGuardMarker) || ResponsesInputItemsContainText(items, legacyClaudeCodeTodoGuardMarker)) {
-		return false
-	}
-
-	// Keep guard encoding temporary before the input list changes. An encoding
-	// failure leaves req.Input untouched and reports no adopted guidance injection.
-	content, err := json.Marshal([]protocolopenai.ResponsesContentPart{{
-		Type: "input_text",
-		Text: OpenAICompatClaudeCodeTodoGuardText,
-	}})
-	if err != nil {
-		return false
-	}
-
-	guard := protocolopenai.ResponsesInputItem{
-		Type:    "message",
-		Role:    "developer",
-		Content: content,
-	}
-
-	// Keep leading developer instructions ahead of the guard and retain later history
-	// in its existing order so task guidance joins the initial instruction segment.
-	insertAt := 0
-	for insertAt < len(items) && items[insertAt].Type == "message" && items[insertAt].Role == "developer" {
-		insertAt++
-	}
-
-	items = append(items, protocolopenai.ResponsesInputItem{})
-	copy(items[insertAt+1:], items[insertAt:])
-	items[insertAt] = guard
-
-	// Serialization publishes the ordered typed input only when it succeeds;
-	// a failed rebuild leaves the caller's original request input available for forwarding decisions.
-	input, err := json.Marshal(items)
-	if err != nil {
-		return false
-	}
-	req.Input = input
-	return true
 }
 
 // AppendOpenAICompatClaudeCodeTodoGuardBytes inserts Claude Code task-tracking
@@ -258,23 +171,6 @@ func AppendOpenAICompatClaudeCodeTodoGuardToRequestBody(reqBody map[string]any) 
 	input[insertAt] = guard
 	reqBody["input"] = input
 	return true
-}
-
-// ResponsesInputItemsContainText finds trimmed nonblank needle text in each
-// typed item's raw content bytes. Empty needles return false; substring
-// matching reads serialized content rather than decoding individual text
-// parts.
-func ResponsesInputItemsContainText(items []protocolopenai.ResponsesInputItem, needle string) bool {
-	needle = strings.TrimSpace(needle)
-	if needle == "" {
-		return false
-	}
-	for _, item := range items {
-		if strings.Contains(string(item.Content), needle) {
-			return true
-		}
-	}
-	return false
 }
 
 // InputContainsText finds a nonblank trimmed substring in JSON-encoded decoded

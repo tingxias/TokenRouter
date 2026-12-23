@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"github.com/TokenFlux/TokenRouter/internal/pkg/oauthpkce"
-	wire "github.com/TokenFlux/TokenRouter/internal/protocol/anthropic"
 )
 
 // oauth.go builds Claude authorization URLs and generates OAuth state and
@@ -35,18 +34,6 @@ const (
 	ScopeAPI = "user:profile user:inference user:sessions:claude_code user:mcp_servers user:file_upload"
 	// ScopeInference limits setup tokens to inference.
 	ScopeInference = "user:inference"
-)
-
-// Protocol aliases expose the token response and its optional organization and
-// account information to authorization and refresh callers.
-type (
-	// TokenResponse aliases credential and identity data decoded from token
-	// exchange.
-	TokenResponse = wire.OAuthTokenResponse
-	// OrgInfo aliases organization metadata returned with a Claude token response.
-	OrgInfo = wire.OAuthOrgInfo
-	// ProviderInfo aliases account metadata returned with a Claude token response.
-	ProviderInfo = wire.OAuthProviderInfo
 )
 
 // GenerateState returns unpadded base64url text from thirty-two random bytes

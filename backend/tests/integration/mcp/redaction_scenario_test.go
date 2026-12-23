@@ -32,6 +32,7 @@ import (
 	providerdto "github.com/TokenFlux/TokenRouter/internal/provider/httpapi/dto"
 	"github.com/TokenFlux/TokenRouter/internal/provider/qodermodel"
 	"github.com/TokenFlux/TokenRouter/internal/routing"
+	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 	routinghttp "github.com/TokenFlux/TokenRouter/internal/routing/httpapi"
 	routingdto "github.com/TokenFlux/TokenRouter/internal/routing/httpapi/dto"
 	schedulerhttp "github.com/TokenFlux/TokenRouter/internal/scheduler/httpapi"
@@ -87,6 +88,14 @@ type tokenRepository struct {
 // userReader supplies the active administrator owning the fixture token.
 type userReader struct{}
 
+// allowAllLimiter admits every MCP request during redaction integration tests.
+type allowAllLimiter struct{}
+
+// Allow always admits the request with the configured limit remaining.
+func (allowAllLimiter) Allow(_ context.Context, _ string, limit int, _ time.Duration) (bool, int64, time.Duration, error) {
+	return true, int64(limit), 0, nil
+}
+
 // GetByID returns the fixture configuration without changing its stored values.
 func (r pricingRepository) GetByID(context.Context, int64) (*routing.PricingConfig, error) {
 	return r.config, nil
@@ -131,7 +140,7 @@ func TestMCPMetadataAcrossHandlers(t *testing.T) {
 	limit, zero := 256000, 0.0
 	row := &routing.PricingConfig{
 		ID: 1, Name: "fixture", Status: "active",
-		ModelPricing: []routing.ModelPricingEntry{{Models: []string{"fixture-model"}, Intervals: []routing.PricingInterval{
+		ModelPricing: []pricing.ModelPricingEntry{{Models: []string{"fixture-model"}, Intervals: []pricing.PricingInterval{
 			{MinTokens: 0, MaxTokens: &limit}, {MinTokens: limit, MaxTokens: nil},
 		}}},
 	}
@@ -152,7 +161,7 @@ func TestMCPMetadataAcrossHandlers(t *testing.T) {
 	auditHandler := audithttp.NewAuditLogHandler(auditService, nil)
 	providerRecord := &provider.Record{
 		Now: time.Now, LoadLocation: time.LoadLocation,
-		ID: 1, Platform: provider.PlatformAntigravity, Type: provider.ProviderTypeOAuth,
+		ID: 1, Platform: capability.PlatformAntigravity, Type: capability.ProviderTypeOAuth,
 		Credentials: map[string]any{"refresh_token": "private"},
 		Extra: map[string]any{
 			"session_token_present":                       true,
@@ -169,7 +178,7 @@ func TestMCPMetadataAcrossHandlers(t *testing.T) {
 		digest: identity.MCPTokenDigest(credential),
 	}
 	tokens := identity.NewMCPTokenService(repository, userReader{}, nil)
-	handler := mcphttp.NewHandler(tokens, nil, nil, userReader{}, nil, mcphttp.Options{})
+	handler := mcphttp.NewHandler(tokens, nil, nil, userReader{}, nil, mcphttp.Options{Limiter: allowAllLimiter{}})
 	router := gin.New()
 	admin := identityhttp.MCPAdminAuth(tokens, func(c *gin.Context) { c.AbortWithStatus(http.StatusUnauthorized) })
 	group := router.Group("/api/v1/admin", admin)
@@ -394,7 +403,7 @@ func TestMCPResponseDTOSensitiveKeysClassified(t *testing.T) {
 		digest: identity.MCPTokenDigest(credential),
 	}
 	tokens := identity.NewMCPTokenService(repository, userReader{}, nil)
-	handler := mcphttp.NewHandler(tokens, nil, nil, userReader{}, nil, mcphttp.Options{})
+	handler := mcphttp.NewHandler(tokens, nil, nil, userReader{}, nil, mcphttp.Options{Limiter: allowAllLimiter{}})
 	router := gin.New()
 	admin := identityhttp.MCPAdminAuth(tokens, func(c *gin.Context) { c.AbortWithStatus(http.StatusUnauthorized) })
 	group := router.Group("/api/v1/admin", admin)

@@ -164,15 +164,11 @@
             class="overflow-hidden rounded-surface border border-gray-200 bg-surface dark:border-dark-700"
             aria-hidden="true"
           >
-            <div class="border-b border-gray-200 px-8 py-5 dark:border-dark-700">
+            <div class="card-header mx-8 py-5">
               <Skeleton :width="128" :height="16" />
             </div>
-            <div class="divide-y divide-gray-100 dark:divide-dark-800">
-              <div
-                v-for="row in 4"
-                :key="row"
-                class="flex items-center justify-between gap-4 px-8 py-4"
-              >
+            <div class="divide-y divide-black/6 px-8 dark:divide-dark-700">
+              <div v-for="row in 4" :key="row" class="flex items-center justify-between gap-4 py-4">
                 <div class="flex min-w-0 items-center gap-3">
                   <Skeleton :width="32" :height="32" class="shrink-0 rounded-control" />
                   <Skeleton :width="88" :height="14" class="min-w-0" />
@@ -304,18 +300,18 @@
             v-if="detailRows.length > 0"
             class="fade-up fade-up-delay-3 rounded-surface border border-gray-200 bg-surface/90 backdrop-blur-sm overflow-hidden dark:border-dark-700"
           >
-            <div class="px-8 py-5 border-b border-gray-200 dark:border-dark-700">
+            <div class="card-header mx-8 py-5">
               <h3
                 class="text-sm font-semibold uppercase tracking-wider text-gray-500 dark:text-dark-400"
               >
                 {{ t('keyUsage.detailInfo') }}
               </h3>
             </div>
-            <div class="divide-y divide-gray-100 dark:divide-dark-800">
+            <div class="divide-y divide-black/6 px-8 dark:divide-dark-700">
               <div
                 v-for="(row, i) in detailRows"
                 :key="i"
-                class="px-8 py-4 flex items-center justify-between"
+                class="flex items-center justify-between py-4"
               >
                 <div class="flex items-center gap-3">
                   <div
@@ -353,7 +349,7 @@
             v-if="usageStatCells.length > 0"
             class="fade-up fade-up-delay-3 rounded-surface border border-gray-200 bg-surface/90 backdrop-blur-sm overflow-hidden dark:border-dark-700"
           >
-            <div class="px-8 py-5 border-b border-gray-200 dark:border-dark-700">
+            <div class="border-b border-black/6 px-8 py-5 dark:border-dark-700">
               <h3
                 class="text-sm font-semibold uppercase tracking-wider text-gray-500 dark:text-dark-400"
               >
@@ -376,7 +372,7 @@
             class="fade-up fade-up-delay-4 rounded-surface border border-gray-200 bg-surface/90 backdrop-blur-sm overflow-hidden dark:border-dark-700"
           >
             <div
-              class="flex flex-col gap-3 px-8 py-5 border-b border-gray-200 dark:border-dark-700 sm:flex-row sm:items-center sm:justify-between"
+              class="flex flex-col gap-3 border-b border-black/6 px-8 py-5 dark:border-dark-700 sm:flex-row sm:items-center sm:justify-between"
             >
               <h3
                 class="text-sm font-semibold uppercase tracking-wider text-gray-500 dark:text-dark-400"
@@ -399,7 +395,7 @@
             <div v-if="dailyUsageRows.length > 0" class="overflow-x-auto">
               <table class="w-full">
                 <thead>
-                  <tr class="border-b border-gray-200 bg-surface dark:border-dark-700">
+                  <tr class="border-b border-black/6 bg-surface dark:border-dark-700">
                     <th
                       class="px-4 py-3 text-left text-xs font-semibold tracking-wider text-gray-500 dark:text-dark-400"
                     >
@@ -441,7 +437,7 @@
                   <tr
                     v-for="row in dailyUsageRows"
                     :key="row.date"
-                    class="border-b border-gray-100 last:border-b-0 dark:border-dark-800"
+                    class="border-b border-black/6 last:border-b-0 dark:border-dark-700"
                   >
                     <td
                       class="px-4 py-3 text-sm font-medium whitespace-nowrap text-gray-900 dark:text-white"
@@ -496,7 +492,7 @@
             v-if="modelStats.length > 0"
             class="fade-up fade-up-delay-4 rounded-surface border border-gray-200 bg-surface/90 backdrop-blur-sm overflow-hidden dark:border-dark-700"
           >
-            <div class="px-8 py-5 border-b border-gray-200 dark:border-dark-700">
+            <div class="border-b border-black/6 px-8 py-5 dark:border-dark-700">
               <h3
                 class="text-sm font-semibold uppercase tracking-wider text-gray-500 dark:text-dark-400"
               >
@@ -506,7 +502,7 @@
             <div class="overflow-x-auto">
               <table class="w-full">
                 <thead>
-                  <tr class="border-b border-gray-200 bg-surface dark:border-dark-700">
+                  <tr class="border-b border-black/6 bg-surface dark:border-dark-700">
                     <th
                       class="px-4 py-3 text-left text-xs font-semibold tracking-wider text-gray-500 dark:text-dark-400"
                     >
@@ -553,7 +549,7 @@
                   <tr
                     v-for="(m, i) in modelStats"
                     :key="i"
-                    class="border-b border-gray-100 last:border-b-0 dark:border-dark-800"
+                    class="border-b border-black/6 last:border-b-0 dark:border-dark-700"
                   >
                     <td
                       class="px-4 py-3 text-sm font-medium whitespace-nowrap text-gray-900 dark:text-white"
@@ -639,7 +635,7 @@ import { vSegmented } from '@/directives/segmented'
 import { useRoute as useMotionRoute } from 'vue-router'
 import { ref, computed, onMounted, onUnmounted, nextTick } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { useAppStore } from '@/stores'
+import { useAppStore } from '@/stores/app'
 import BalanceIcon from '@/components/common/BalanceIcon.vue'
 import LocaleSwitcher from '@/components/common/LocaleSwitcher.vue'
 import { useBalanceDisplay } from '@/composables/useBalanceDisplay'
@@ -648,6 +644,7 @@ import Icon from '@/components/icons/Icon.vue'
 import { useTheme } from '@/composables/useTheme'
 import { fetchGatewayKeyUsage } from '@/api/usage'
 import { formatDateLocalInput } from '@/utils/format'
+import { getBrowserTimezone } from '@/utils/timezone'
 import { sanitizeUrl } from '@/utils/url'
 
 // KeyUsageView.vue queries API-key usage and displays quota, billing availability, reset
@@ -915,6 +912,8 @@ const statusInfo = computed(() => {
     const isValid = data.isValid !== false
     const statusMap: Record<string, string> = {
       active: 'Active',
+      inactive: 'Inactive',
+      disabled: 'Disabled',
       quota_exhausted: 'Quota Exhausted',
       expired: 'Expired',
     }
@@ -1391,19 +1390,6 @@ function formatDate(iso: string | null | undefined): string {
   const d = new Date(iso)
   const loc = locale.value
   return d.toLocaleDateString(loc, { year: 'numeric', month: 'long', day: 'numeric' })
-}
-
-// getBrowserTimezone reads the browser's IANA timezone with UTC as its default. Empty
-// timezone results and Intl failures both use UTC so every key query carries a timezone
-// value.
-function getBrowserTimezone(): string {
-  try {
-    return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
-  } catch {
-    // Use UTC if timezone discovery fails so the date query still supplies an
-    // interpretation for calendar-based usage buckets.
-    return 'UTC'
-  }
 }
 
 // fetchUsage requests key usage with bearer authorization, selected date parameters, and

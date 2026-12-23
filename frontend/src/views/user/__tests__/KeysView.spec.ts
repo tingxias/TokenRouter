@@ -136,7 +136,7 @@ const messages: Record<string, string> = {
   'team.scopeSwitch': 'Switch key scope',
 }
 
-vi.mock('@/api', () => ({
+vi.mock('@/api/keys', () => ({
   keysAPI: {
     list: listKeys,
     create: vi.fn(),
@@ -147,12 +147,21 @@ vi.mock('@/api', () => ({
     toggleStatus,
     getBillingOptions,
   },
+}))
+
+vi.mock('@/api/auth', () => ({
   authAPI: {
     getPublicSettings,
   },
+}))
+
+vi.mock('@/api/usage', () => ({
   usageAPI: {
     getDashboardApiKeysUsage,
   },
+}))
+
+vi.mock('@/api/groups', () => ({
   userGroupsAPI: {
     getAvailable: getAvailableGroups,
     getUserGroupRates,

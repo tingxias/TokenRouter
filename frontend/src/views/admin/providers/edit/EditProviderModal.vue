@@ -115,10 +115,7 @@
                 />
                 <p class="input-hint">{{ geminiProviderTypeHint }}</p>
               </div>
-              <div
-                v-if="!isCNApiKeyProvider || editApiProtocol !== 'adaptive'"
-                data-provider-field="base-url"
-              >
+              <div v-if="!isCNApiKeyProvider" data-provider-field="base-url">
                 <label for="edit-provider-base-url" class="input-label">{{
                   t('admin.providers.baseUrl')
                 }}</label>
@@ -135,15 +132,6 @@
                   v-if="provider.platform === 'grok'"
                   class="mt-2"
                   @select="editBaseUrl = $event"
-                />
-                <CnBaseUrlPresets
-                  v-if="isCNApiKeyProvider"
-                  class="mt-2"
-                  :platform="cnPresetPlatform"
-                  :mode="editProviderMode"
-                  :protocol="editApiProtocol"
-                  :current-url="editBaseUrl"
-                  @select="onCnPresetSelect"
                 />
               </div>
               <div class="grid gap-4 md:grid-cols-2">
@@ -693,6 +681,17 @@
             "
           />
 
+          <SettingsSection v-if="provider.platform === 'gemini'">
+            <SettingToggleRow
+              id="edit-provider-gemini-mixed-tools"
+              v-model="geminiMixedToolsEnabled"
+              :label="t('admin.providers.gemini.mixedTools.title')"
+              :hint="t('admin.providers.gemini.mixedTools.hint')"
+              setting="gemini_mixed_tools_enabled"
+              testid="edit-provider-gemini-mixed-tools-toggle"
+            />
+          </SettingsSection>
+
           <SettingsSection
             v-if="showCredentialsSection && provider.type === 'apikey' && endpointSlots.length > 0"
             :title="t('admin.providers.cnProviders.apiProtocol.endpoints')"
@@ -709,11 +708,7 @@
                 :placeholder="item.placeholder"
               />
               <CnBaseUrlPresets
-                v-if="
-                  isCNApiKeyProvider &&
-                  editApiProtocol === 'adaptive' &&
-                  isCnNativeApiProtocol(item.slot)
-                "
+                v-if="isCNApiKeyProvider && isCnNativeApiProtocol(item.slot)"
                 class="mt-2"
                 :platform="cnPresetPlatform"
                 :mode="editProviderMode"
@@ -1067,11 +1062,7 @@
 </template>
 
 <script setup lang="ts">
-import {
-  hydrateProviderEditDraft,
-  supportsTLSFingerprint,
-  supportsProviderSchedulingThresholdOverridePlatform,
-} from '../form-model/providerFormHydration'
+import { hydrateProviderEditDraft } from '../form-model/providerFormHydration'
 import {
   buildProviderBasePatch,
   applyProviderProtocolPatch,
@@ -1084,7 +1075,6 @@ import {
   applyTempUnschedCredentials,
   applyUpstreamUsageCredentials,
   applyProviderSchedulingThresholdCredentials,
-  type ProviderEditPatch,
 } from '../form-model/providerFormCredentials'
 import {
   applyClaudeCodeClientRestrictionExtra,
@@ -1096,6 +1086,8 @@ import {
   GROK_CLIENT_TOOL_CACHE_EXTRA_KEY,
   createProviderEditDraft,
   supportsClaudeCodeClientRestriction,
+  supportsProviderSchedulingThresholdOverridePlatform,
+  supportsTLSFingerprint,
 } from '../form-model/providerFormDraft'
 import Collapse from '@/components/common/Collapse.vue'
 
@@ -1114,7 +1106,12 @@ import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
 import { adminAPI } from '@/api/admin'
 import { useQuotaNotifyState } from '@/composables/useQuotaNotifyState'
-import type { Provider, OllamaCloudUsageState } from '@/api/admin/providers.types'
+import type {
+  Provider,
+  OllamaCloudUsageState,
+  SyncUpstreamModelsResult,
+  UpdateProviderRequest,
+} from '@/api/admin/providers.types'
 import type { Proxy } from '@/api/admin/proxies.types'
 import type { AdminGroup } from '@/api/groups.types'
 import BaseDialog from '@/components/common/BaseDialog.vue'
@@ -1176,9 +1173,7 @@ import {
   isCnNativeApiProtocol,
   isCnProviderPlatform,
   providerModeChoices,
-  type CnProviderMode,
   type CnProviderPlatform,
-  type CnApiProtocol,
   type CnBaseUrlPreset,
   type CnNativeApiProtocol,
 } from '@/components/provider/form/providerEndpoints'
@@ -1186,8 +1181,8 @@ import { formatDateTimeLocalInput, parseDateTimeLocalInput } from '@/utils/forma
 import { VERTEX_LOCATION_OPTIONS, groupedProviderSelectOptions } from '@/constants/provider'
 import { supportsUpstreamBalanceAlert } from '@/utils/upstreamBalanceAlert'
 import { resolveUpstreamUsageConfig } from '@/utils/upstreamUsage'
-import type { SyncUpstreamModelsResult } from '@/api/admin/providers'
-import { firstModelMappingRowError, type QoderSite } from '@/composables/useModelWhitelist'
+import type { QoderSite } from '@/api/admin/qoder'
+import { firstModelMappingRowError } from '@/composables/useModelWhitelist'
 
 // EditProviderModal.vue presents provider settings, validates draft fields, and submits
 // administration updates. Authentication type and platform determine the visible controls
@@ -1216,8 +1211,8 @@ const {
   upstreamUsageWalletAccessToken,
   upstreamUsageWalletUserId,
   geminiProviderType,
+  geminiMixedToolsEnabled,
   geminiAIStudioTier,
-  editApiProtocol,
   editProviderMode,
   editZhipuOrganization,
   editZhipuProject,
@@ -1477,44 +1472,17 @@ const editAdaptiveProtocolOptions = computed<CNProtocolOption[]>(() => {
 // adaptive mode edits every native slot prefilled from presets; root-derived platforms
 // edit optional overrides whose placeholders follow the entered or official root.
 const endpointSlots = computed(() => {
-  const slots =
-    isCNApiKeyProvider.value && editApiProtocol.value === 'adaptive'
-      ? editAdaptiveProtocolOptions.value.map(({ value }) => ({ slot: value, placeholder: '' }))
-      : derivedEndpointSlots(
-          props.provider?.type === 'apikey' ? props.provider.platform : '',
-          editBaseUrl.value,
-          editProviderMode.value,
-        )
+  const slots = isCNApiKeyProvider.value
+    ? editAdaptiveProtocolOptions.value.map(({ value }) => ({ slot: value, placeholder: '' }))
+    : derivedEndpointSlots(
+        props.provider?.type === 'apikey' ? props.provider.platform : '',
+        editBaseUrl.value,
+        editProviderMode.value,
+      )
   return slots.map((item) => ({
     ...item,
     label: protocolName(ENDPOINT_SLOT_PROTOCOLS[item.slot]),
   }))
-})
-// Protocol changes translate the current endpoint into the adaptive map so changing editor
-// mode does not discard an administrator-entered relay address.
-watch(editApiProtocol, (protocol, previousProtocol) => {
-  if (!isCNApiKeyProvider.value || syncingForm.value) return
-  if (protocol === 'adaptive') {
-    const defaults = defaultCNAdaptiveBaseUrls(cnPresetPlatform.value, editProviderMode.value)
-    for (const item of editAdaptiveProtocolOptions.value) {
-      if (!editAdaptiveBaseUrls.value[item.value])
-        editAdaptiveBaseUrls.value[item.value] = defaults[item.value]
-    }
-    if (previousProtocol !== 'adaptive' && editBaseUrl.value.trim()) {
-      editAdaptiveBaseUrls.value[previousProtocol] = editBaseUrl.value.trim()
-    }
-    editBaseUrl.value = editAdaptiveBaseUrls.value.chat_completions
-    return
-  }
-  // Leaving adaptive mode selects the stored endpoint for the target protocol, using its
-  // platform preset only when that entry is empty.
-  if (previousProtocol === 'adaptive') {
-    editBaseUrl.value =
-      editAdaptiveBaseUrls.value[protocol] ||
-      defaultCNBaseUrl(props.provider!.platform, editProviderMode.value, protocol)
-    return
-  }
-  editBaseUrl.value = defaultCNBaseUrl(props.provider!.platform, editProviderMode.value, protocol)
 })
 // Billing-mode changes replace blank or previous-default adaptive endpoints while
 // retaining custom entries; the hydration guard prevents this policy from rewriting saved
@@ -1528,36 +1496,18 @@ watch(editProviderMode, (mode, previousMode) => {
     editProviderMode.value = effectiveMode
     return
   }
-  if (editApiProtocol.value === 'adaptive') {
-    const previousDefaults = defaultCNAdaptiveBaseUrls(cnPresetPlatform.value, previousMode)
-    const nextDefaults = defaultCNAdaptiveBaseUrls(cnPresetPlatform.value, mode)
-    for (const item of editAdaptiveProtocolOptions.value) {
-      if (
-        !editAdaptiveBaseUrls.value[item.value] ||
-        editAdaptiveBaseUrls.value[item.value] === previousDefaults[item.value]
-      ) {
-        editAdaptiveBaseUrls.value[item.value] = nextDefaults[item.value]
-      }
+  const previousDefaults = defaultCNAdaptiveBaseUrls(cnPresetPlatform.value, previousMode)
+  const nextDefaults = defaultCNAdaptiveBaseUrls(cnPresetPlatform.value, mode)
+  for (const item of editAdaptiveProtocolOptions.value) {
+    if (
+      !editAdaptiveBaseUrls.value[item.value] ||
+      editAdaptiveBaseUrls.value[item.value] === previousDefaults[item.value]
+    ) {
+      editAdaptiveBaseUrls.value[item.value] = nextDefaults[item.value]
     }
-    editBaseUrl.value = editAdaptiveBaseUrls.value.chat_completions
-    return
   }
-  editBaseUrl.value = defaultCNBaseUrl(props.provider!.platform, mode, editApiProtocol.value)
-})
-
-// onCnPresetSelect applies a CN preset to billing mode and endpoint drafts. The editor
-// switches to adaptive mode, copies the selected native endpoint, and uses its chat
-// endpoint for the shared base URL.
-function onCnPresetSelect(preset: {
-  mode: CnProviderMode // Selected CN billing mode.
-  protocol: CnApiProtocol // Preset native protocol selection.
-  url: string // Preset forwarding endpoint URL.
-}) {
-  editProviderMode.value = preset.mode
-  editApiProtocol.value = 'adaptive'
-  if (preset.protocol !== 'adaptive') editAdaptiveBaseUrls.value[preset.protocol] = preset.url
   editBaseUrl.value = editAdaptiveBaseUrls.value.chat_completions
-}
+})
 
 // onCnAdaptiveSlotPresetSelect applies a regional or official endpoint preset inside the
 // adaptive request tab without altering editProviderMode. Untouched sibling slots follow
@@ -1891,7 +1841,7 @@ const openAIOAuthClientPolicyOptions = useOpenAIOAuthClientPolicyOptions()
 // from selecting the Anthropic fallback; other platforms use their preset.
 const defaultBaseUrl = computed(() => {
   if (isCnProviderPlatform(props.provider?.platform)) {
-    return defaultCNBaseUrl(props.provider.platform, editProviderMode.value, editApiProtocol.value)
+    return defaultCNBaseUrl(props.provider.platform, editProviderMode.value, 'adaptive')
   }
   return platformApiKeyPreset.value.defaultBaseUrl
 })
@@ -1946,7 +1896,6 @@ const connectionFingerprint = computed(() =>
   JSON.stringify([
     editBaseUrl.value.trim(),
     editProviderMode.value,
-    editApiProtocol.value,
     editAdaptiveBaseUrls.value,
     geminiProviderType.value,
   ]),
@@ -2106,7 +2055,7 @@ const handleClose = () => {
 // the updated provider before requesting closure. API failures show an error and leave the
 // dialog open. The submitting flag covers catalog loading and persistence and is reset in
 // finally for either outcome.
-const submitUpdateProvider = async (providerID: number, updatePayload: ProviderEditPatch) => {
+const submitUpdateProvider = async (providerID: number, updatePayload: UpdateProviderRequest) => {
   submitting.value = true
   try {
     if (props.provider) {
@@ -2244,20 +2193,15 @@ const handleSubmit = async () => {
       // The endpoint map and shared URL represent the same CN forwarding settings;
       // update both from the edited native slots before serializing credentials.
       if (isCNApiKeyProvider.value) {
-        newCredentials.api_protocol = editApiProtocol.value
-        if (editApiProtocol.value === 'adaptive') {
-          const defaults = defaultCNAdaptiveBaseUrls(cnPresetPlatform.value, editProviderMode.value)
-          const protocolBaseUrls: Record<string, string> = {}
-          for (const item of editAdaptiveProtocolOptions.value) {
-            protocolBaseUrls[item.value] = (
-              editAdaptiveBaseUrls.value[item.value] || defaults[item.value]
-            ).trim()
-          }
-          newCredentials.api_base_urls = protocolBaseUrls
-          newCredentials.base_url = protocolBaseUrls.chat_completions
-        } else {
-          delete newCredentials.api_base_urls
+        const defaults = defaultCNAdaptiveBaseUrls(cnPresetPlatform.value, editProviderMode.value)
+        const protocolBaseUrls: Record<string, string> = {}
+        for (const item of editAdaptiveProtocolOptions.value) {
+          protocolBaseUrls[item.value] = (
+            editAdaptiveBaseUrls.value[item.value] || defaults[item.value]
+          ).trim()
         }
+        newCredentials.api_base_urls = protocolBaseUrls
+        newCredentials.base_url = protocolBaseUrls.chat_completions
         if (props.provider.platform === 'zhipu') {
           const organization = editZhipuOrganization.value.trim()
           const project = editZhipuProject.value.trim()

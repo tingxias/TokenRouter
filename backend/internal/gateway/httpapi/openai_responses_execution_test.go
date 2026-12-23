@@ -27,11 +27,12 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/egress"
 	egressadapter "github.com/TokenFlux/TokenRouter/internal/egress/provider"
 	"github.com/TokenFlux/TokenRouter/internal/gateway"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/clientmeta"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/compact"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/errorpolicy"
-	forwardcore "github.com/TokenFlux/TokenRouter/internal/gateway/forward"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/failover"
 	httptestkit "github.com/TokenFlux/TokenRouter/internal/gateway/httpapi/testkit"
-	"github.com/TokenFlux/TokenRouter/internal/gateway/media"
+	gatewayimage "github.com/TokenFlux/TokenRouter/internal/gateway/image"
 	gatewayprovider "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/requeststate"
 	gatewaytestkit "github.com/TokenFlux/TokenRouter/internal/gateway/testkit"
@@ -42,6 +43,7 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/protocol/testkit"
 	providercore "github.com/TokenFlux/TokenRouter/internal/provider"
 	"github.com/TokenFlux/TokenRouter/internal/routing"
+	"github.com/TokenFlux/TokenRouter/internal/routing/accessview"
 	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 	upstreamcore "github.com/TokenFlux/TokenRouter/internal/upstream"
 	openaicore "github.com/TokenFlux/TokenRouter/internal/upstream/openai"
@@ -506,7 +508,7 @@ func TestOpenAIAgentIdentityTaskInvalidRetriesExactlyOnce(t *testing.T) {
 			Schedulable: true,
 			Concurrency: 1,
 			Credentials: map[string]any{
-				"auth_mode":          providercore.OpenAIAuthModeAgentIdentity,
+				"auth_mode":          capability.OpenAIAuthModeAgentIdentity,
 				"agent_runtime_id":   key.RuntimeID,
 				"agent_private_key":  privateKey,
 				"task_id":            "task-old",
@@ -673,7 +675,7 @@ func TestOpenAIGatewayForwardRetriesExplicitNativeCompactHTTPFailureOnce(t *test
 			c.Request.Body = io.NopCloser(bytes.NewReader(body))
 			c.Request.Header.Set("Content-Type", "application/json")
 			if tc.lite {
-				c.Request.Header.Set(media.ResponsesLiteHeader, "true")
+				c.Request.Header.Set(gatewayimage.ResponsesLiteHeader, "true")
 			}
 			MarkOpenAINativeCompactionV2(c)
 
@@ -1215,7 +1217,7 @@ func TestOpenAIGatewayService_Forward_FailoverReparsesCachedBodyForNextProvider(
 
 			_, err := svc.Forward(context.Background(), c, firstProvider, body)
 			require.Error(t, err)
-			var failoverErr *forwardcore.UpstreamFailoverError
+			var failoverErr *failover.UpstreamFailoverError
 			require.True(t, errors.As(err, &failoverErr))
 			require.Len(t, upstream.bodies, 1)
 			require.Equal(t, tt.wantFirst, gjson.GetBytes(upstream.bodies[0], "model").String())
@@ -1312,7 +1314,7 @@ func TestOpenAIForwardFirstOutputTimeoutIncludesResponseHeaderWait(t *testing.T)
 	_, err := svc.Forward(context.Background(), c, provider, body)
 
 	require.Error(t, err)
-	var failoverErr *forwardcore.UpstreamFailoverError
+	var failoverErr *failover.UpstreamFailoverError
 	require.ErrorAs(t, err, &failoverErr)
 	require.Equal(t, http.StatusGatewayTimeout, failoverErr.StatusCode)
 	require.Contains(t, string(failoverErr.ResponseBody), "first_output_timeout")
@@ -2255,10 +2257,10 @@ func TestOpenAIResponsesEmptyCompletedFailsOver(t *testing.T) {
 			result, err := svc.Forward(context.Background(), c, provider, []byte(`{"model":"gpt-5.6-sol","stream":true,"input":"continue"}`))
 
 			require.Nil(t, result)
-			var failoverErr *forwardcore.UpstreamFailoverError
+			var failoverErr *failover.UpstreamFailoverError
 			require.ErrorAs(t, err, &failoverErr)
 			require.Equal(t, http.StatusBadGateway, failoverErr.StatusCode)
-			require.True(t, forwardcore.IsOpenAISilentRefusalErrorBody(failoverErr.ResponseBody))
+			require.True(t, failover.IsOpenAISilentRefusalErrorBody(failoverErr.ResponseBody))
 			require.Equal(t, "rid-empty-completed", http.Header(failoverErr.ResponseHeaders).Get("x-request-id"))
 			require.Empty(t, recorder.Body.String(), "空成功流不能写给客户端")
 		})
@@ -2440,7 +2442,7 @@ func TestOpenAIGatewayService_Forward_TransientProcessingErrorTriggersFailover(t
 	_, err := svc.Forward(context.Background(), c, provider, body)
 	require.Error(t, err)
 
-	var failoverErr *forwardcore.UpstreamFailoverError
+	var failoverErr *failover.UpstreamFailoverError
 	require.ErrorAs(t, err, &failoverErr)
 	require.Equal(t, http.StatusBadRequest, failoverErr.StatusCode)
 	require.Contains(t, string(failoverErr.ResponseBody), "An error occurred while processing your request")
@@ -2533,12 +2535,12 @@ func TestOpenAIGatewayService_Forward_AstraReasoningEffortUsesGroupMapping(t *te
 			SetOpenAIClientTransport(c, OpenAIClientTransportHTTP)
 
 			body := []byte(`{"model":"client-model","stream":false,"reasoning":{"effort":"` + effort + `"},"input":"hi"}`)
-			mappedBody, changed, err := requeststate.ApplyOpenAIReasoningEffortPolicy(body, "", []routing.ReasoningEffortMapping{{
+			mappedBody, changed, err := requeststate.ApplyReasoningEffortPolicy(t.Context(), body, "openai_responses", "client-model", routing.ReasoningEffortPolicy{Mappings: []accessview.ReasoningEffortMapping{{
 				From:      effort,
 				To:        "low",
 				MatchType: "exact",
 				Model:     "client-model",
-			}}, "")
+			}}})
 			require.NoError(t, err)
 			require.True(t, changed)
 
@@ -3693,7 +3695,7 @@ func TestOpenAIGatewayServiceForward_CodexImageInjectionRespectsGroupCapability(
 			svc.ImageBridge.DefaultEnabled = tt.bridgeEnabled
 			c, _ := newOpenAIImageGenerationControlTestContext(tt.allowImages, "codex_cli_rs/0.98.0")
 			if tt.responsesLite {
-				c.Request.Header.Set(media.ResponsesLiteHeader, "true")
+				c.Request.Header.Set(gatewayimage.ResponsesLiteHeader, "true")
 			}
 			provider := newOpenAIImageGenerationControlTestProvider()
 
@@ -3713,7 +3715,7 @@ func TestOpenAIGatewayServiceForward_CodexImageInjectionRespectsGroupCapability(
 			if tt.responsesLite {
 				expectedLiteHeader = "true"
 			}
-			require.Equal(t, expectedLiteHeader, upstream.lastReq.Header.Get(media.ResponsesLiteHeader))
+			require.Equal(t, expectedLiteHeader, upstream.lastReq.Header.Get(gatewayimage.ResponsesLiteHeader))
 			instructions := gjson.GetBytes(upstream.lastBody, "instructions").String()
 			require.Equal(t, tt.wantInjected, strings.Contains(instructions, "image_generation"))
 		})
@@ -4687,7 +4689,7 @@ func TestOpenAIGatewayService_OAuthPassthrough_CompactUsesJSONAndKeepsNonStreami
 	require.Equal(t, "compact me", gjson.GetBytes(upstream.lastBody, "input.0.text").String())
 	require.Equal(t, "local-test-instructions", strings.TrimSpace(gjson.GetBytes(upstream.lastBody, "instructions").String()))
 	require.Equal(t, "application/json", upstream.lastReq.Header.Get("Accept"))
-	require.Equal(t, openaicore.CodexCLIVersion, upstream.lastReq.Header.Get("Version"))
+	require.Equal(t, clientmeta.CodexCLIVersion, upstream.lastReq.Header.Get("Version"))
 	require.NotEmpty(t, upstream.lastReq.Header.Get("Session_Id"))
 	require.Equal(t, "chatgpt.com", upstream.lastReq.Host)
 	require.Equal(t, "chatgpt-acc", upstream.lastReq.Header.Get("chatgpt-account-id"))
@@ -4799,7 +4801,7 @@ func TestOpenAIGatewayService_OAuthDefaultInstructions(t *testing.T) {
 
 			body := map[string]any{"model": tc.model, "stream": !tc.compact, "store": true, "input": "hi"}
 			if tc.liteInput != "" {
-				c.Request.Header.Set(media.ResponsesLiteHeader, "true")
+				c.Request.Header.Set(gatewayimage.ResponsesLiteHeader, "true")
 				body["input"] = json.RawMessage(tc.liteInput)
 			}
 			if tc.instructions != "" {
@@ -4993,7 +4995,7 @@ func TestOpenAIGatewayService_OAuthLegacy_CompositeCodexUAUsesCodexOriginator(t 
 	require.NoError(t, err)
 	require.NotNil(t, upstream.lastReq)
 	// The outgoing user agent and originator describe the same fixture client.
-	require.Equal(t, gateway.DefaultOpenAICodexUserAgent, upstream.lastReq.Header.Get("User-Agent"))
+	require.Equal(t, clientmeta.CodexBrowserUserAgent, upstream.lastReq.Header.Get("User-Agent"))
 	require.Equal(t, "codex-tui", upstream.lastReq.Header.Get("originator"))
 	require.NotEqual(t, "opencode", upstream.lastReq.Header.Get("originator"))
 }
@@ -5466,7 +5468,7 @@ func TestOpenAIGatewayService_OpenAIPassthrough_429And529TriggerFailover(t *test
 			_, err := svc.Forward(context.Background(), c, provider, originalBody)
 			require.Error(t, err)
 
-			var failoverErr *forwardcore.UpstreamFailoverError
+			var failoverErr *failover.UpstreamFailoverError
 			require.ErrorAs(t, err, &failoverErr)
 			require.Equal(t, tc.statusCode, failoverErr.StatusCode)
 			require.False(t, c.Writer.Written(), "429/529 passthrough 应返回 failover 错误给上层换号，而不是直接向客户端写响应")
@@ -5536,7 +5538,7 @@ func TestOpenAIGatewayService_APIKeyPassthrough_Transient5xxTriggersFailover(t *
 			result, err := svc.Forward(context.Background(), c, provider, requestBody)
 
 			require.Nil(t, result, "failed attempts must not report usage or success metadata")
-			var failoverErr *forwardcore.UpstreamFailoverError
+			var failoverErr *failover.UpstreamFailoverError
 			require.ErrorAs(t, err, &failoverErr)
 			require.Equal(t, statusCode, failoverErr.StatusCode)
 			require.JSONEq(t, upstreamBody, string(failoverErr.ResponseBody))
@@ -5584,7 +5586,7 @@ func TestOpenAIGatewayService_APIKeyPassthrough_ContextWindow502DoesNotFailover(
 
 	require.Nil(t, result)
 	require.Error(t, err)
-	var failoverErr *forwardcore.UpstreamFailoverError
+	var failoverErr *failover.UpstreamFailoverError
 	require.False(t, errors.As(err, &failoverErr), "context-window errors are deterministic request failures")
 	require.True(t, c.Writer.Written())
 	require.Equal(t, http.StatusBadGateway, rec.Code)
@@ -5621,7 +5623,7 @@ func TestOpenAIGatewayService_APIKeyPassthrough_PoolModeConfigured5xxRetriesSame
 
 	_, err := svc.Forward(context.Background(), c, provider, []byte(`{"model":"gpt-5.2","input":"hello"}`))
 
-	var failoverErr *forwardcore.UpstreamFailoverError
+	var failoverErr *failover.UpstreamFailoverError
 	require.ErrorAs(t, err, &failoverErr)
 	require.True(t, failoverErr.RetryableOnSameProvider)
 	require.False(t, c.Writer.Written())
@@ -5685,7 +5687,7 @@ func TestOpenAIGatewayService_OpenAIPassthrough_CompactNetworkErrorsTriggerFailo
 
 			_, err := svc.Forward(context.Background(), c, provider, body)
 			require.Error(t, err)
-			var failoverErr *forwardcore.UpstreamFailoverError
+			var failoverErr *failover.UpstreamFailoverError
 			if tt.expectFailover {
 				require.ErrorAs(t, err, &failoverErr)
 				require.Equal(t, http.StatusBadGateway, failoverErr.StatusCode)
@@ -5740,7 +5742,7 @@ func TestOpenAIGatewayService_OAuthPassthrough_NonCodexUAFallbackToCodexUA(t *te
 	require.NoError(t, err)
 	require.Equal(t, false, gjson.GetBytes(upstream.lastBody, "store").Bool())
 	require.Equal(t, true, gjson.GetBytes(upstream.lastBody, "stream").Bool())
-	require.Equal(t, openaicore.CodexCLIUserAgent, upstream.lastReq.Header.Get("User-Agent"))
+	require.Equal(t, clientmeta.CodexCLIUserAgent, upstream.lastReq.Header.Get("User-Agent"))
 }
 
 // TestOpenAIGatewayService_OAuthPassthrough_BrowserUAUsesConfiguredCodexUA
@@ -6421,12 +6423,12 @@ func TestOpenAIRequestBodyLimitFailover_HTTP413SwitchesProvidersBeforeWrite(t *t
 			result, err := svc.Forward(context.Background(), c, provider, requestBody)
 
 			require.Nil(t, result)
-			var failoverErr *forwardcore.UpstreamFailoverError
+			var failoverErr *failover.UpstreamFailoverError
 			require.ErrorAs(t, err, &failoverErr)
 			require.Equal(t, http.StatusRequestEntityTooLarge, failoverErr.StatusCode)
-			require.Equal(t, forwardcore.GatewayFailureScopeProvider, failoverErr.Scope)
-			require.Equal(t, forwardcore.GatewayFailureReason("openai_request_body_too_large"), failoverErr.Reason)
-			require.Equal(t, forwardcore.NextProviderRetry, failoverErr.NextProviderAction)
+			require.Equal(t, failover.GatewayFailureScopeProvider, failoverErr.Scope)
+			require.Equal(t, failover.GatewayFailureReason("openai_request_body_too_large"), failoverErr.Reason)
+			require.Equal(t, failover.NextProviderRetry, failoverErr.NextProviderAction)
 			require.Equal(t, http.StatusRequestEntityTooLarge, failoverErr.ClientStatusCode)
 			require.Equal(t, "Request payload is too large", failoverErr.ClientMessage)
 			require.False(t, failoverErr.RetryableOnSameProvider, "a body limit requires another provider, not another attempt on the same provider")
@@ -6478,7 +6480,7 @@ func TestOpenAIRequestBodyLimitFailover_ContextWindow413DoesNotSwitchProviders(t
 
 			require.Nil(t, result)
 			require.Error(t, err)
-			var failoverErr *forwardcore.UpstreamFailoverError
+			var failoverErr *failover.UpstreamFailoverError
 			require.False(t, errors.As(err, &failoverErr), "context-window failures are deterministic request errors")
 			require.True(t, c.Writer.Written())
 			require.Contains(t, rec.Body.String(), "exceeds the context window")
@@ -6553,7 +6555,7 @@ func TestOpenAIGatewayServiceForward_NormalizesResponsesLiteToolsForOAuth(t *tes
 			c, _ := gin.CreateTestContext(rec)
 			c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewReader(nil))
 			c.Request.Header.Set("User-Agent", "codex_cli_rs/0.144.1")
-			c.Request.Header.Set(media.ResponsesLiteHeader, "true")
+			c.Request.Header.Set(gatewayimage.ResponsesLiteHeader, "true")
 			upstream := &auxiliaryHTTPRecorder{resp: &http.Response{
 				StatusCode: http.StatusOK,
 				Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
@@ -6589,7 +6591,7 @@ func TestOpenAIGatewayServiceForward_NormalizesResponsesLiteToolsForOAuth(t *tes
 
 			require.NoError(t, err)
 			require.NotNil(t, result)
-			require.Equal(t, "true", upstream.lastReq.Header.Get(media.ResponsesLiteHeader))
+			require.Equal(t, "true", upstream.lastReq.Header.Get(gatewayimage.ResponsesLiteHeader))
 			require.True(t, gjson.GetBytes(upstream.lastBody, "parallel_tool_calls").Exists())
 			require.False(t, gjson.GetBytes(upstream.lastBody, "parallel_tool_calls").Bool())
 			require.Equal(t, "high", gjson.GetBytes(upstream.lastBody, "reasoning.effort").String())
@@ -6605,7 +6607,7 @@ func TestOpenAIGatewayServiceForward_NormalizesResponsesLiteToolsForOAuth(t *tes
 			badRec := httptest.NewRecorder()
 			badCtx, _ := gin.CreateTestContext(badRec)
 			badCtx.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewReader(nil))
-			badCtx.Request.Header.Set(media.ResponsesLiteHeader, "true")
+			badCtx.Request.Header.Set(gatewayimage.ResponsesLiteHeader, "true")
 			badUpstream := &auxiliaryHTTPRecorder{}
 			svc.Requests.Transport = badUpstream
 
@@ -6629,7 +6631,7 @@ func TestOpenAIGatewayServiceForward_NormalizesResponsesLiteToolsForOAuth(t *tes
 				rec := httptest.NewRecorder()
 				requestCtx, _ := gin.CreateTestContext(rec)
 				requestCtx.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewReader(nil))
-				requestCtx.Request.Header.Set(media.ResponsesLiteHeader, "true")
+				requestCtx.Request.Header.Set(gatewayimage.ResponsesLiteHeader, "true")
 
 				result, err = svc.Forward(context.Background(), requestCtx, provider, []byte(malformed.body))
 
@@ -6656,7 +6658,7 @@ func TestOpenAIGatewayServiceForward_DisablesResponsesLiteParallelToolCallsForAP
 			rec := httptest.NewRecorder()
 			c, _ := gin.CreateTestContext(rec)
 			c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewReader(nil))
-			c.Request.Header.Set(media.ResponsesLiteHeader, "true")
+			c.Request.Header.Set(gatewayimage.ResponsesLiteHeader, "true")
 			SetOpenAIClientTransport(c, OpenAIClientTransportHTTP)
 			upstream := &auxiliaryHTTPRecorder{resp: &http.Response{
 				StatusCode: http.StatusOK,
@@ -6690,7 +6692,7 @@ func TestOpenAIGatewayServiceForward_DisablesResponsesLiteParallelToolCallsForAP
 
 			require.NoError(t, err)
 			require.NotNil(t, result)
-			require.Equal(t, "true", upstream.lastReq.Header.Get(media.ResponsesLiteHeader))
+			require.Equal(t, "true", upstream.lastReq.Header.Get(gatewayimage.ResponsesLiteHeader))
 			require.True(t, gjson.GetBytes(upstream.lastBody, "parallel_tool_calls").Exists())
 			require.False(t, gjson.GetBytes(upstream.lastBody, "parallel_tool_calls").Bool())
 			require.Equal(t, "current_turn", gjson.GetBytes(upstream.lastBody, "reasoning.context").String())
@@ -7758,7 +7760,7 @@ func TestOpenAIResponsesForward_DeepSeekPreludeIRClientToolsAndLocalRejection(t 
 		require.Error(t, fErr)
 		require.Nil(t, res)
 		require.True(t, routing.IsModelAttributeError(fErr))
-		var failoverErr *forwardcore.UpstreamFailoverError
+		var failoverErr *failover.UpstreamFailoverError
 		require.False(t, errors.As(fErr, &failoverErr))
 		require.True(t, IsResponseCommitted(c))
 		require.Equal(t, http.StatusBadRequest, rec.Code)

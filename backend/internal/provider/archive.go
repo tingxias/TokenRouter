@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/TokenFlux/TokenRouter/internal/egress"
+	"github.com/TokenFlux/TokenRouter/internal/protocol"
 	"github.com/TokenFlux/TokenRouter/internal/provider/transfer"
 	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 )
@@ -179,7 +180,7 @@ func (h *Archive) Export(ctx context.Context, query ArchiveExportQuery) (transfe
 	}
 
 	proxyKeyByID := make(map[int64]string, len(proxies))
-	dataProxies := make([]transfer.DataProxy, 0, len(proxies))
+	dataProxies := make([]egress.TransferProxy, 0, len(proxies))
 	for i := range proxies {
 		p := proxies[i]
 		// Transfer keys attach provider selections to proxies across
@@ -198,7 +199,7 @@ func (h *Archive) Export(ctx context.Context, query ArchiveExportQuery) (transfe
 		if p.BackupProxyID != nil {
 			backupProxyName = proxyNameByID[*p.BackupProxyID]
 		}
-		dataProxies = append(dataProxies, transfer.DataProxy{
+		dataProxies = append(dataProxies, egress.TransferProxy{
 			ProxyKey:        key,
 			Name:            p.Name,
 			Protocol:        p.Protocol,
@@ -296,7 +297,7 @@ func (h *Archive) Import(ctx context.Context, req transfer.DataImportRequest) (t
 		item := cloneArchiveItem(dataPayload.Providers[i])
 		if err := ValidateArchiveProvider(item); err != nil {
 			result.ProviderFailed++
-			result.Errors = append(result.Errors, transfer.DataImportError{
+			result.Errors = append(result.Errors, egress.TransferError{
 				Kind:    "provider",
 				Name:    item.Name,
 				Message: err.Error(),
@@ -310,7 +311,7 @@ func (h *Archive) Import(ctx context.Context, req transfer.DataImportRequest) (t
 				proxyID = &id
 			} else {
 				result.ProviderFailed++
-				result.Errors = append(result.Errors, transfer.DataImportError{
+				result.Errors = append(result.Errors, egress.TransferError{
 					Kind:     "provider",
 					Name:     item.Name,
 					ProxyKey: *item.ProxyKey,
@@ -342,7 +343,7 @@ func (h *Archive) Import(ctx context.Context, req transfer.DataImportRequest) (t
 		created, err := h.providers.CreateProvider(ctx, providerInput)
 		if err != nil {
 			result.ProviderFailed++
-			result.Errors = append(result.Errors, transfer.DataImportError{
+			result.Errors = append(result.Errors, egress.TransferError{
 				Kind:    "provider",
 				Name:    item.Name,
 				Message: err.Error(),
@@ -352,7 +353,7 @@ func (h *Archive) Import(ctx context.Context, req transfer.DataImportRequest) (t
 		// Collect OAuth copies for privacy after the full import loop. Count each
 		// completed creation separately so later privacy observations do not
 		// redefine these per-entry results.
-		if created.Platform == PlatformAntigravity && created.Type == ProviderTypeOAuth {
+		if created.Platform == capability.PlatformAntigravity && created.Type == capability.ProviderTypeOAuth {
 			privacyProviders = append(privacyProviders, CloneRecord(created))
 		}
 		if h.options.Probe != nil {
@@ -480,10 +481,11 @@ func (h *Archive) enrichIdentity(item *transfer.DataProvider) {
 	FillArchiveIdentity(item, hints)
 }
 
-// pruneRetiredArchiveProtocols removes the single retired batch protocol that
-// pre-338 exports recorded on Gemini API-key and Vertex service-account
-// entries. Malformed arrays, duplicates, and cross-type or cross-platform
-// mismatches stay intact so NormalizeProviderProtocols still rejects them.
+// pruneRetiredArchiveProtocols removes the single retired protocol that
+// historical exports recorded on Gemini API-key, Vertex service-account
+// (pre-338), or OpenAI OAuth (pre-350) entries. Malformed arrays, duplicates,
+// and cross-type or cross-platform mismatches stay intact so
+// NormalizeProviderProtocols still rejects them.
 func pruneRetiredArchiveProtocols(item *transfer.DataProvider) {
 	if item == nil || len(item.Credentials) == 0 {
 		return
@@ -492,15 +494,16 @@ func pruneRetiredArchiveProtocols(item *transfer.DataProvider) {
 	if !exists {
 		return
 	}
-	if !strings.EqualFold(strings.TrimSpace(item.Platform), PlatformGemini) {
-		return
-	}
-	var retired capability.ProtocolID
-	switch strings.TrimSpace(item.Type) {
-	case ProviderTypeAPIKey:
+	var retired protocol.ProtocolID
+	platform := strings.TrimSpace(item.Platform)
+	providerType := strings.TrimSpace(item.Type)
+	switch {
+	case strings.EqualFold(platform, capability.PlatformGemini) && providerType == capability.ProviderTypeAPIKey:
 		retired = "gemini_batch_generate_content"
-	case ProviderTypeServiceAccount:
+	case strings.EqualFold(platform, capability.PlatformGemini) && providerType == capability.ProviderTypeServiceAccount:
 		retired = "vertex_batch_prediction"
+	case strings.EqualFold(platform, capability.PlatformOpenAI) && providerType == capability.ProviderTypeOAuth:
+		retired = "openai_live"
 	default:
 		return
 	}
@@ -517,7 +520,7 @@ func pruneRetiredArchiveProtocols(item *transfer.DataProvider) {
 	if matches != 1 {
 		return
 	}
-	item.Credentials[UpstreamProtocolsKey] = slices.DeleteFunc(protocols, func(id capability.ProtocolID) bool {
+	item.Credentials[UpstreamProtocolsKey] = slices.DeleteFunc(protocols, func(id protocol.ProtocolID) bool {
 		return id == retired
 	})
 }

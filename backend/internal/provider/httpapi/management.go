@@ -79,14 +79,10 @@ type ProviderRuntimePresenter interface {
 	Present(context.Context, *providercore.Record) ProviderWithConcurrency
 }
 
-// ProviderRuntimePresenterFunc adapts a presentation callback to the management
-// handler dependency.
-type ProviderRuntimePresenterFunc func(context.Context, *providercore.Record) ProviderWithConcurrency
-
 // SupplierKeyModelPreviewResolver resolves saved supplier credentials for unsaved model discovery.
 type SupplierKeyModelPreviewResolver interface {
-	// ResolveForModelPreview returns the current saved connection as an unsaved API Key provider record.
-	// The method validates the scoped key and current endpoint before exposing credentials to model discovery.
+	// ResolveForModelPreview returns a saved connection as an unsaved API Key provider record.
+	// The resolver validates the scoped key and current endpoint before model discovery uses credentials.
 	ResolveForModelPreview(context.Context, string, providercore.SupplierKeyReference) (*providercore.Record, error)
 }
 
@@ -98,7 +94,7 @@ type ManagementHandler struct {
 	idempotencyhttp.Executor // administrator write idempotency binding
 
 	models                  *providercore.ModelSyncService                    // live upstream model queries
-	supplierPresets         *SupplierPresetsHandler                           // public supplier connection presets
+	supplierPresets         *SupplierPresetsHandler                           // supplier and key administration routes
 	supplierKeyModelPreview SupplierKeyModelPreviewResolver                   // saved-key resolution for temporary model discovery
 	reports                 ProviderReportOptions                             // local usage report callbacks
 	catalog                 *routing.AdminCatalog                             // administrator model eligibility catalogue
@@ -141,7 +137,7 @@ type ProviderCreationPrivacy interface {
 // references; their owners manage shutdown after the handlers finish using them.
 type ManagementOptions struct {
 	Models                  *providercore.ModelSyncService                    // live upstream model queries
-	SupplierPresets         *SupplierPresetsHandler                           // public supplier connection presets
+	SupplierPresets         *SupplierPresetsHandler                           // supplier and key administration routes
 	SupplierKeyModelPreview SupplierKeyModelPreviewResolver                   // saved-key resolution for temporary model discovery
 	Reports                 ProviderReportOptions                             // local usage report callbacks
 	Catalog                 *routing.AdminCatalog                             // administrator model eligibility catalogue
@@ -159,13 +155,6 @@ type ManagementOptions struct {
 	// response operation. Idempotent replay supplies nil, so callbacks handle that
 	// value before reading fields.
 	AfterCreate func(*providercore.Record) // optional successful response follow-up
-}
-
-// Present invokes the stored function to build a provider response. The
-// function and record follow the implementation supplied by the constructor; a
-// nil function panics when invoked.
-func (f ProviderRuntimePresenterFunc) Present(ctx context.Context, v *providercore.Record) ProviderWithConcurrency {
-	return f(ctx, v)
 }
 
 // NewManagementHandler borrows the administrator and supplied use cases for
@@ -194,9 +183,8 @@ func NewManagementHandler(admin ProviderManagement, options ManagementOptions) *
 	}
 }
 
-// SupplierPresets returns the provider-owned supplier handler for registration
-// under the application's protected administrator group. A nil receiver has
-// no supplier endpoint, as used by route fixtures mounting unrelated handlers.
+// SupplierPresets returns the configured supplier and saved-key route handler.
+// A nil result means supplier administration was not bound by the application.
 func (h *ManagementHandler) SupplierPresets() *SupplierPresetsHandler {
 	if h == nil {
 		return nil

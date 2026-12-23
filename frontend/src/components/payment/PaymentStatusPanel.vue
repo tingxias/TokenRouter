@@ -146,7 +146,7 @@
           </button>
         </div>
         <div
-          class="flex items-center justify-between gap-4 border-t border-gray-100 px-6 py-3 text-sm dark:border-dark-700"
+          class="mx-6 flex items-center justify-between gap-4 border-t border-black/6 py-3 text-sm dark:border-dark-700"
         >
           <span class="flex items-center gap-2 text-gray-500 dark:text-dark-400">
             <span
@@ -262,7 +262,7 @@
         </button>
       </div>
       <div
-        class="flex items-center justify-between gap-4 border-t border-gray-100 px-6 py-3 text-sm dark:border-dark-700"
+        class="mx-6 flex items-center justify-between gap-4 border-t border-black/6 py-3 text-sm dark:border-dark-700"
       >
         <span class="flex items-center gap-2 text-gray-500 dark:text-dark-400">
           <span class="h-2 w-2 animate-pulse rounded-full bg-primary-500" aria-hidden="true"></span>
@@ -275,7 +275,7 @@
           }}</span>
         </span>
       </div>
-      <div class="border-t border-gray-100 p-4 dark:border-dark-700">
+      <div class="mx-6 border-t border-black/6 py-4 dark:border-dark-700">
         <button class="btn btn-secondary w-full" :disabled="cancelling" @click="handleCancel">
           {{ cancelling ? t('common.processing') : t('payment.qr.cancelOrder') }}
         </button>
@@ -359,7 +359,7 @@
         </button>
       </div>
       <div
-        class="flex items-center justify-between gap-4 border-t border-gray-100 px-6 py-3 text-sm dark:border-dark-700"
+        class="mx-6 flex items-center justify-between gap-4 border-t border-black/6 py-3 text-sm dark:border-dark-700"
       >
         <span class="flex items-center gap-2 text-gray-500 dark:text-dark-400">
           <span class="h-2 w-2 animate-pulse rounded-full bg-primary-500" aria-hidden="true"></span>
@@ -369,7 +369,7 @@
           countdownDisplay
         }}</span>
       </div>
-      <div class="border-t border-gray-100 p-4 dark:border-dark-700">
+      <div class="mx-6 border-t border-black/6 py-4 dark:border-dark-700">
         <button class="btn btn-secondary w-full" :disabled="cancelling" @click="handleCancel">
           {{ cancelling ? t('common.processing') : t('payment.qr.cancelOrder') }}
         </button>
@@ -382,7 +382,7 @@
 import { ref, computed, watch, onMounted, onUnmounted, nextTick } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { usePaymentStore } from '@/stores/payment'
-import { useAppStore } from '@/stores'
+import { useAppStore } from '@/stores/app'
 import { paymentAPI } from '@/api/payment'
 import { extractI18nErrorMessage } from '@/utils/apiError'
 import { isMobileDevice } from '@/utils/device'

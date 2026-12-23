@@ -17,6 +17,7 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/audit"
 	"github.com/TokenFlux/TokenRouter/internal/identity/httpapi/authctx"
 	"github.com/TokenFlux/TokenRouter/internal/pkg/apperror"
+	"github.com/TokenFlux/TokenRouter/internal/pkg/logredact"
 )
 
 // partialErrorBody injects one read error after returning a captured prefix.
@@ -117,9 +118,6 @@ func (r *auditCaptureRepository) GetByID(context.Context, int64) (*audit.AuditLo
 
 // Count returns zero because event assertions inspect the captured slice directly.
 func (r *auditCaptureRepository) Count(context.Context) (int64, error) { return 0, nil }
-
-// TruncateAll succeeds without clearing the collection in these capture-only scenarios.
-func (r *auditCaptureRepository) TruncateAll(context.Context) error { return nil }
 
 // DeleteBefore returns zero so retention cannot modify middleware test event history.
 func (r *auditCaptureRepository) DeleteBefore(context.Context, time.Time, int) (int64, error) {
@@ -366,7 +364,7 @@ func TestAuditClearHTTPAuthorizationAndTrace(t *testing.T) {
 				if tc.user > 0 {
 					c.Set(string(authctx.ContextKeyUser), authctx.AuthSubject{UserID: tc.user})
 					c.Set("user_role", "admin")
-					c.Set(ContextKeyAuthEmail, "admin@example.test")
+					c.Set(authctx.ContextKeyAuthEmail, "admin@example.test")
 				}
 				c.Header("X-Request-ID", "test-clear")
 				h.Clear(c)
@@ -393,7 +391,7 @@ func TestAuditClearHTTPAuthorizationAndTrace(t *testing.T) {
 				require.Equal(t, "test-clear", repo.trace.RequestID)
 				require.Equal(t, audit.AuditActionAuditLogClear, repo.trace.Action)
 				require.Equal(t, audit.AuditAuthMethodJWT, repo.trace.AuthMethod)
-				require.Equal(t, "Bearer "+audit.MaskAuditCredential("test-contract-credential"), repo.trace.CredentialMasked)
+				require.Equal(t, "Bearer "+logredact.MaskCredential("test-contract-credential"), repo.trace.CredentialMasked)
 			}
 			require.Equal(t, tc.status == http.StatusOK, skipped)
 			if skipped {

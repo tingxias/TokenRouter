@@ -21,6 +21,7 @@
       @keydown.up.prevent="onTriggerKeyDown"
       @keydown.esc="isOpen && onDropdownKeyDown($event)"
     >
+      <slot v-if="hasValue" name="icon" :value="modelValue" :option="selectedOption" />
       <span class="select-value">
         <slot name="selected" :option="selectedOption">
           {{ selectedLabel }}
@@ -106,6 +107,7 @@
                   size="sm"
                   class="flex-shrink-0 text-gray-400"
                 />
+                <slot v-else name="icon" :value="getOptionValue(option)" :option="option" />
                 <span
                   class="select-option-label"
                   :class="option._creatable && 'italic text-gray-500 dark:text-dark-300'"
@@ -140,6 +142,7 @@ import { ref, computed, watch, onMounted, onUnmounted, nextTick } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Icon from '@/components/icons/Icon.vue'
 import { SELECT_PANEL_MAX_HEIGHT, Z_INDEX } from '@/constants/overlay'
+import type { SelectOption } from '@/types/ui'
 import { matchesOptionQuery } from './filterPanel'
 
 // Select.vue renders a controlled option picker with searching, keyboard navigation,
@@ -160,15 +163,6 @@ const { t } = useI18n()
 // instanceId labels this teleported menu so document clicks can distinguish its
 // options from another Select instance.
 const instanceId = `select-${Math.random().toString(36).substring(2, 9)}`
-
-// SelectOption represents a selectable value with its display label and metadata.
-export interface SelectOption {
-  value: string | number | boolean | null // Stored option selection value.
-  label: string // Visible field label text.
-  disabled?: boolean // Disables user control interaction.
-  // Additional caller-provided option metadata.
-  [key: string]: unknown
-}
 
 // Props describes the values and options supplied by the parent component.
 interface Props {

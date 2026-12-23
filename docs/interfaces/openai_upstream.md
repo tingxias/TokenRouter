@@ -79,8 +79,7 @@ Messages 转 OpenAI 的提示缓存摘要按提供商与 API Key 隔离命名空
 | Anthropic Messages、Gemini GenerateContent | 转换为 OpenAI Responses 或 Chat 请求，再将事件、工具、thinking 与 usage 转回原客户端格式 |
 | Embeddings | 仅限启用了 `embeddings` 能力的 OpenAI 提供商 |
 | Images | 同步生成与编辑生命周期 |
-| Seedance | OpenAI API Key 显式启用原生协议后，透传 Ark 创建、查询和删除异步任务 |
-| Realtime、Live、sideband、Alpha Search | 仅限 OpenAI 提供商，受分组开关、提供商类型与传输能力约束（Live 计费为零） |
+| Alpha Search | 仅限 OpenAI OAuth 提供商，受分组开关、提供商类型与认证模式约束 |
 
 路由与透传要点：
 
@@ -91,33 +90,13 @@ Messages 转 OpenAI 的提示缓存摘要按提供商与 API Key 隔离命名空
 <a id="openai_account_configuration"></a>
 ### 原生协议配置与工具约束
 
-- 提供商统一使用 `credentials.upstream_protocols` 声明原生能力，完整矩阵见[统一协议能力](protocol_capabilities.md#account_native_protocols)。API Key 可勾选 Responses、Chat、Embeddings、Images 生成/编辑、Seedance、Responses WS、Compact 和 Alpha Search。
-- OAuth 按 PAT 或 Agent Identity 收窄协议，不开放 Messages、Chat 和原生 Images。
-- 分组通过 `allowed_protocols` 控制客户端入口（新建分组默认开放 Messages、Responses、Chat），通过 `protocol_fallbacks` 指定单步转换目标；提供商具备原协议时直接转发。
-- `extra.openai_responses_continuation_supported` 与压缩开关独立管理，不计入文本协议集合；创建、更新、复制和批量编辑不会自动探测协议。OpenAI API Key 默认关闭该开关，显式设为 `true` 后才接受带 `previous_response_id` 的原生 HTTP Responses、Compact 和 input-tokens 请求。
-- OpenCode 原生 `openai_responses` 仅在显式设为 `false` 时拒绝续接，OpenAI OAuth HTTP 固定不支持。未开启或不支持的提供商返回 HTTP `400 invalid_request_error`（`CONTINUATION_UNSUPPORTED`），不切换凭据。
-- Chat 函数工具限制：Chat 请求携带普通 `function` 或旧式 `functions` 工具时，模型映射后跳过 `gpt-6.2-astra` 和 `gpt-6.2-sol` 的原厂 Chat 路线（同名中转支持时仍可选中；纯文本或仅含 `custom` 工具仍可走原厂 Chat）。跳过原厂不会隐式触发对该候选的协议转换；因工具不兼容耗尽候选时返回 `400 invalid_request_error`，提示改用 `/v1/responses`。
-
+- 原生协议声明：使用 `credentials.upstream_protocols`（见[统一协议能力](protocol_capabilities.md#account_native_protocols)）。
+- 认证类型协议范围：API Key 可选 Responses、Chat、Embeddings、Images、WS、Compact、Alpha Search；OAuth 受身份收窄且不开放 Messages、Chat 与原生 Images。
 - 分组由 `allowed_protocols` 控制入口、由 `protocol_fallbacks` 指定单步转换目标，提供商具备原协议时直接转发。
 - HTTP 续接开关（`extra.openai_responses_continuation_supported`，与压缩独立）：
   - API Key 默认关闭（仅显式 `true` 放行 HTTP `previous_response_id`），OpenCode 仅显式 `false` 拒绝，OAuth HTTP 固定不支持。
   - 不支持续接时直接返回 `400 CONTINUATION_UNSUPPORTED`，不触发换号。
 - Chat 函数工具限制：对已确认原厂 GPT-5.4 起的原生 Chat 路线，普通函数工具仅允许有效推理档位为 `none` 且型号支持该档。更严格的协议限制及显式管理员能力按[模型属性](model_catalog_and_marketplace.md#model_attributes)解析。缺省无法确认时跳过候选，耗尽返回 400 提示使用 Responses。保留自定义中继能力与 `custom` 工具，不隐式转换协议。
-
-<a id="seedance_tasks"></a>
-### Seedance 原生 Ark 任务
-
-Seedance 仅适用于显式启用 `seedance_tasks` 且配置了 `base_url` 的 OpenAI API Key。该地址指向 Ark 的根地址、`/api/v3` 或 `/v3` 均可；路由保留已有版本后缀，并将原生 `/contents/generations/tasks` 路径附加其后。创建时只改写 JSON 顶层 `model`，其余 Ark 内容块和扩展字段保持原样。
-
-| 操作 | 客户端路径 | 上游路径 |
-| --- | --- | --- |
-| 创建 | `POST /api/v3/contents/generations/tasks` | `POST {base_url}/api/v3/contents/generations/tasks` |
-| 查询 | `GET /api/v3/contents/generations/tasks/{task_id}` | `GET {base_url}/api/v3/contents/generations/tasks/{task_id}` |
-| 删除 | `DELETE /api/v3/contents/generations/tasks/{task_id}` | `DELETE {base_url}/api/v3/contents/generations/tasks/{task_id}` |
-
-- 任务创建需要 JSON 对象、非空 `model`、非空 `content` 数组和分组图片生成权限。上游任务 ID 绑定到创建时的用户、API Key、分组和提供商；查询和删除只回到原提供商。
-- 异步创建、查询和删除都不自动重试，避免超时或断连后重复创建、重复取消或访问其他提供商。成功查询以 `status=succeeded` 且正数 `usage.completion_tokens` 为结算条件，使用创建时保存的模型映射和普通输出 Token 价格，不使用 Grok 的按秒视频价格。
-- Redis 保存任务归属与创建时的模型快照，沿用媒体任务的 24 小时保留期。只有后续查询成功结果时才结算；失败、排队、运行中和缺少正用量的响应不扣费。
 
 ### 报文、流生命周期与 usage 兼容
 
@@ -229,11 +208,7 @@ API Key 提供商设置 `extra.images_url_to_b64_json=true`（默认关闭）后
 
 ### 推理档位上限
 
-分组可配置 `max_reasoning_effort` 与超限动作 `max_reasoning_effort_over_limit`（默认 `downgrade`，可选 `deny`）：
-
-- 仅作用于客户端显式传入的 `reasoning.effort`、`reasoning_effort`、Messages `output_config.effort` 或 Gemini `thinkingConfig.thinkingLevel`；跨协议转换补齐的默认 `medium` 不受影响。
-- 先执行分组模型范围映射，再按 `minimal < low < medium < high < xhigh < max` 比较（`none` 仅可用于映射，不参与上限排序）。
-- `downgrade` 将超限值压到上限；`deny` 在 HTTP 返回 403 `permission_error`，Messages 返回 `forbidden_error`，Responses WS 以 policy-violation 关闭。
+[分组固定推理档位](../domains/routing_and_billing.md#group_reasoning_effort)在选商前执行。Codex 的配置更新只处理当前生效的显式档位，保留根部缓存前缀与历史更新。WS 转 HTTP 桥在续轮切换提供商时，从客户端原始请求和补全的历史恢复当前档位，再按这一轮的模型和档位选商，避免再次映射已处理的值。持续推理按本平台的[独立开关](#responses_native_features)校验。
 
 ## 远程压缩协议
 
@@ -290,8 +265,8 @@ TokenRouter 同时支持原生 Remote Compaction V2 与旧版 `/responses/compac
 - TTFT 统计：HTTP/SSE、Chat/Messages/Gemini 转换和文本 WS 使用全局 `ttft_mode`（首包取首个非心跳事件，首字取首个有效内容），不影响 HTTP 提交、首输出超时与重试判定，也不为非流式、图片或纯 usage 终态补造时间。
 - 默认 `instructions` 按提供商映射和 Compact 覆盖后的最终型号选择。Compact 重试换模型时只替换网关补入的指令，保留客户端原文。匹配时忽略供应商路径前缀，识别有效日期、推理档位和 `-openai-compact` 后缀，出站模型 ID、计费与能力查询仍用完整名称。
 - GPT-6 与 5.6 提示词匹配：GPT-6.3 Astra、6.2 Astra/Sol、6.1 Sol/Terra 和 6 Astra/Sol/Luna 各自读专属模板（`gpt-6` 用初代 Astra）；GPT-5.6 Sol/Terra/Luna 共用模板。
-- 旧型号与未知回退：旧版 Codex 型号优先用 Codex 基础指令，GPT-5.1、GPT-5.2 用对应模板；未知型号或空模板回退 GPT-5.5。
-- OAuth 透传对 Codex 型号、上述 GPT-5.6 与 GPT-6 型号、兼容别名 `gpt-6-terra` 和其他数字小版本 `gpt-6.x` 校验指令。省略时可自动补齐，非空字符串原样保留，空白或非字符串在本地拒绝。新小版本沿用校验规则，只有明确登记的型号才使用专属模板。
+- [模型清单](model_catalog_and_marketplace.md#codex_model_catalog)、上游转发和连接测试共用一份型号表。规范化后精确匹配，已登记的旧版 Codex 型号共用编码模板，GPT-5.1、5.2、5.5 各有模板。未知型号或空模板使用中性编码指令，名称包含 `codex` 不代表已登记。
+- OAuth 透传是否校验指令由同表独立声明。已登记的 Codex、GPT-5.6 与 GPT-6 型号（含无模板的 `gpt-6-terra`）及尚未登记的数字小版本 `gpt-6.x` 要求校验。省略时可自动补齐，非空字符串原样保留，空白或非字符串在本地拒绝。
 - Responses Lite 识别：仅凭请求头 `X-OpenAI-Internal-Codex-Responses-Lite: true` 或 WS `client_metadata` 识别，强制 `parallel_tool_calls=false`。
 - Responses Lite OAuth 调整：OAuth 另设 `reasoning.context=all_turns`、将私有 namespace 工具移入 `input.additional_tools`，`input` 含 developer 指令时可省顶层 `instructions`。
 - 跨协议预检计数回退：`count_tokens` / `:countTokens` 调 Responses `input_tokens` 遇非官方地址、缺 scope、`404` 或代理 HTML `403` 时回退本地估算且不标错提供商。

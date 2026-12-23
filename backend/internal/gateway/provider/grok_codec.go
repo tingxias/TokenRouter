@@ -4,6 +4,8 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/TokenFlux/TokenRouter/internal/billing/pricing"
+	"github.com/TokenFlux/TokenRouter/internal/protocol"
+	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 	"github.com/TokenFlux/TokenRouter/internal/upstream"
 	"github.com/TokenFlux/TokenRouter/internal/upstream/grok"
 )
@@ -30,4 +32,27 @@ func GrokMediaCodec() grok.MediaCodec {
 		ClassifyImageBillingTier:                      pricing.ClassifyImageBillingTier,
 		ParseImageDimensions:                          pricing.ParseImageBillingDimensions,
 	}}
+}
+
+// GrokMediaPlan distinguishes existing resources from new jobs even when both
+// use the same provider capability. It does not grant admission to that endpoint.
+func GrokMediaPlan(endpoint grok.GrokMediaEndpoint) capability.ExecutionPlan {
+	var id protocol.ProtocolID
+	switch endpoint {
+	case grok.GrokMediaEndpointImagesGenerations:
+		id = protocol.ProtocolImagesGenerations
+	case grok.GrokMediaEndpointImagesEdits:
+		id = protocol.ProtocolImagesEdits
+	case grok.GrokMediaEndpointVideosGenerations:
+		id = protocol.ProtocolVideosGenerations
+	case grok.GrokMediaEndpointVideosEdits:
+		id = protocol.ProtocolVideosEdits
+	case grok.GrokMediaEndpointVideosExtensions:
+		id = protocol.ProtocolVideosExtensions
+	case grok.GrokMediaEndpointVideoStatus:
+		return capability.ExecutionPlan{Operation: capability.VideoStatus, UpstreamProtocol: protocol.ProtocolVideosGenerations}
+	case grok.GrokMediaEndpointVideoContent:
+		return capability.ExecutionPlan{Operation: capability.VideoContent, UpstreamProtocol: protocol.ProtocolVideosGenerations}
+	}
+	return capability.PlanExecution(id, id, protocol.ImageIntent{})
 }

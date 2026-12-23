@@ -8,10 +8,10 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	"github.com/TokenFlux/TokenRouter/internal/creative"
-	"github.com/TokenFlux/TokenRouter/internal/gateway/forward"
+	gatewayexecution "github.com/TokenFlux/TokenRouter/internal/gateway/execution"
+	gatewayimage "github.com/TokenFlux/TokenRouter/internal/gateway/image"
 	gatewayprovider "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
-	"github.com/TokenFlux/TokenRouter/internal/gateway/provider/imageforward"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/provider/images"
 	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry"
 	"github.com/TokenFlux/TokenRouter/internal/pkg/apperror"
 	"github.com/TokenFlux/TokenRouter/internal/protocol"
@@ -29,12 +29,12 @@ import (
 
 // ImageConversion executes a single image-producing provider attempt.
 type ImageConversion struct {
-	Dependencies imageforward.Dependencies
+	Dependencies images.Dependencies
 	Keepalive    time.Duration
 }
 
 // FromImages carries parsed multipart bytes straight to GenerateContent.
-func (s *ImageConversion) FromImages(ctx context.Context, c *gin.Context, target *gatewayprovider.ExecutionProvider, parsed *upstream.ImageRequest) (*forward.OpenAIResult, error) {
+func (s *ImageConversion) FromImages(ctx context.Context, c *gin.Context, target *gatewayprovider.ExecutionProvider, parsed *upstream.ImageRequest) (*gatewayexecution.Observation, error) {
 	selected, err := gatewayprovider.ProviderForProtocolAttempt(ctx, target)
 	if err != nil {
 		return nil, err
@@ -44,7 +44,7 @@ func (s *ImageConversion) FromImages(ctx context.Context, c *gin.Context, target
 
 // FromGemini decodes the original body after selection. The inference case
 // only reaches this boundary on a confirmed image-only model.
-func (s *ImageConversion) FromGemini(ctx context.Context, c *gin.Context, target *gatewayprovider.ExecutionProvider, body []byte, clientModel string, stream bool) (*forward.OpenAIResult, error) {
+func (s *ImageConversion) FromGemini(ctx context.Context, c *gin.Context, target *gatewayprovider.ExecutionProvider, body []byte, clientModel string, stream bool) (*gatewayexecution.Observation, error) {
 	req, err := generatecontent.DecodeImageRequest(body)
 	if err != nil {
 		WriteGoogleError(c, http.StatusBadRequest, "Invalid image generation request")
@@ -57,7 +57,7 @@ func (s *ImageConversion) FromGemini(ctx context.Context, c *gin.Context, target
 // execute invokes the resolved endpoint exactly once, then converts only
 // the response presentation. The caller decides whether to try another target.
 // @project-doc docs/architecture/protocol_conversion.md#image_conversion
-func (s *ImageConversion) execute(ctx context.Context, c *gin.Context, target *gatewayprovider.ExecutionProvider, req *ir.Request) (*forward.OpenAIResult, error) {
+func (s *ImageConversion) execute(ctx context.Context, c *gin.Context, target *gatewayprovider.ExecutionProvider, req *ir.Request) (*gatewayexecution.Observation, error) {
 	if s == nil {
 		return nil, errors.New("image conversion is unavailable")
 	}
@@ -97,7 +97,7 @@ func (s *ImageConversion) execute(ctx context.Context, c *gin.Context, target *g
 	if diag.FailoverErr != nil && diag.ObservedImages == 0 && diag.Response == nil {
 		return nil, diag.FailoverErr
 	}
-	var result *forward.OpenAIResult
+	var result *gatewayexecution.Observation
 	if diag.ObservedImages > 0 || diag.Response != nil {
 		result = imageCompletion(req, diag, model, endpoint)
 		result.ProtocolConversion = snapshot
@@ -120,7 +120,7 @@ func (s *ImageConversion) execute(ctx context.Context, c *gin.Context, target *g
 		remaining -= int64(len(p.Data))
 	}
 	if err != nil || remaining < 0 {
-		return result, writeImageFailure(c, client, &imageforward.AttemptDiagnostics{StatusCode: http.StatusBadGateway})
+		return result, writeImageFailure(c, client, &images.AttemptDiagnostics{StatusCode: http.StatusBadGateway})
 	}
 	if req.Stream {
 		c.Header("Content-Type", "text/event-stream")
@@ -146,16 +146,14 @@ func (s *ImageConversion) execute(ctx context.Context, c *gin.Context, target *g
 
 // imageCompletion projects disjoint billing counters and inclusive OpenAI
 // presentation counters from the same receipt, even after delivery failure.
-func imageCompletion(req *ir.Request, diag *imageforward.AttemptDiagnostics, model, endpoint string) *forward.OpenAIResult {
-	out := &forward.OpenAIResult{
-		Model: req.Model, UpstreamModel: model, UpstreamResponseModel: diag.ModelVersion,
-		UpstreamEndpoint: endpoint, Stream: req.Stream, RequestID: diag.RequestID,
-		UpstreamResponseServiceTier: diag.ServiceTier, ImageOperation: req.Image.Operation,
-		ImageQuality: diag.SentQuality, ServedImageQuality: diag.ServedImageQuality,
-		ImageInputCount: diag.InputImageCount, ImageCount: diag.ObservedImages, ImageFrameCount: diag.ImageFrameCount,
-		FixedImageTier:   diag.FixedImageTier,
-		ImageInputSize:   req.Image.Size,
-		ImageOutputSizes: diag.ImageOutputSizes,
+func imageCompletion(req *ir.Request, diag *images.AttemptDiagnostics, model, endpoint string) *gatewayexecution.Observation {
+	out := &gatewayexecution.Observation{
+		ModelIdentity:      gatewayexecution.ModelIdentity{Model: req.Model, UpstreamModel: model, UpstreamResponseModel: diag.ModelVersion},
+		UpstreamEndpoint:   endpoint,
+		Stream:             req.Stream,
+		RequestID:          diag.RequestID,
+		ConversationResult: gatewayexecution.ConversationResult{UpstreamResponseServiceTier: diag.ServiceTier},
+		ImageResult:        gatewayexecution.ImageResult{ImageOperation: req.Image.Operation, ImageQuality: diag.SentQuality, ServedImageQuality: diag.ServedImageQuality, ImageInputCount: diag.InputImageCount, ImageCount: diag.ObservedImages, ImageFrameCount: diag.ImageFrameCount, FixedImageTier: diag.FixedImageTier, ImageInputSize: req.Image.Size, ImageOutputSizes: diag.ImageOutputSizes},
 	}
 	if diag.Response != nil {
 		out.ImageCount = max(out.ImageCount, 1)
@@ -165,6 +163,8 @@ func imageCompletion(req *ir.Request, diag *imageforward.AttemptDiagnostics, mod
 	}
 	if usage := diag.Usage; usage != nil {
 		native := usage.ToTokenUsage()
+		out.Accounting = protocol.InputDisjoint
+		out.UsageState = protocol.UsageValid
 		out.NativeUsage = &native
 		out.Usage = openai.ForwardUsage{
 			InputTokens:              native.InputTokens + native.CacheReadInputTokens + native.CacheCreationInputTokens,
@@ -181,7 +181,7 @@ func imageCompletion(req *ir.Request, diag *imageforward.AttemptDiagnostics, mod
 
 // writeImageFailure presents a bounded public diagnosis without using a
 // provider body, signed URL or prompt as client-facing error text.
-func writeImageFailure(c *gin.Context, client protocol.ProtocolID, diag *imageforward.AttemptDiagnostics) error {
+func writeImageFailure(c *gin.Context, client protocol.ProtocolID, diag *images.AttemptDiagnostics) error {
 	status := http.StatusBadGateway
 	kind, code, message := "upstream_error", "image_generation_failed", "Image generation failed"
 	if diag.UserError {
@@ -190,24 +190,24 @@ func writeImageFailure(c *gin.Context, client protocol.ProtocolID, diag *imagefo
 		code = "invalid_image_request"
 		message = "Unsupported image request or content"
 	}
-	if classified, ok := errors.AsType[*creative.CreativeUpstreamError](diag.TerminalErr); ok && classified.Code != "" {
+	if classified, ok := errors.AsType[*gatewayimage.UpstreamError](diag.TerminalErr); ok && classified.Code != "" {
 		code = classified.Code
-		// A gateway request has no creative hold. Only use diagnoses that
-		// contain no claims about refunds or reserved funds.
+		// gatewayimage.DefaultErrorMessage returns neutral phrasing without
+		// Creative Studio hold or refund claims.
 		switch code {
-		case creative.CreativeErrorCodeImageDownloadFailed:
+		case upstream.ImageDownloadFailed:
 			message = "Unable to retrieve the generated image"
-		case creative.CreativeErrorCodeInvalidImageOutput:
+		case upstream.InvalidImageOutputCode:
 			message = "The upstream image is invalid"
-		case creative.CreativeErrorCodeRateLimited:
+		case upstream.ImageRateLimited:
 			status = http.StatusTooManyRequests
 			kind = "rate_limit_error"
 			message = "The image model is temporarily rate limited"
-		case creative.CreativeErrorCodeContentPolicyBlocked, creative.CreativeErrorCodeCopyrightBlocked,
-			creative.CreativeErrorCodeModelNoImage, creative.CreativeErrorCodeUnsupportedImage,
-			creative.CreativeErrorCodeInvalidParams, creative.CreativeErrorCodeImageResponseTooLarge,
-			creative.CreativeErrorCodeImageOutputTooLarge, creative.CreativeErrorCodeInvalidImageResponse:
-			message = creative.DefaultCreativeErrorMessage(code, status)
+		case upstream.ImageContentPolicyBlocked, upstream.ImageCopyrightBlocked,
+			upstream.ImageModelNoImageReturned, upstream.ImageUnsupportedInput,
+			upstream.ImageInvalidRequestParams, upstream.ImageResponseTooLarge,
+			upstream.ImageOutputTooLarge, upstream.InvalidImageResponseCode:
+			message = gatewayimage.DefaultErrorMessage(code, status)
 		}
 	}
 	if client == protocol.ProtocolGeminiGenerateContent {

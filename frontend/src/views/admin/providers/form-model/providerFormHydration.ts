@@ -1,10 +1,6 @@
 import { readImageStreamModes } from '@/components/provider/form/imageStreamModes'
-import {
-  ALL_CLAUDE_CODE_CLIENT_TYPES,
-  normalizeClaudeCodeClientTypes,
-  type Provider,
-  type OpenAIOAuthClientPolicy,
-} from '@/api/admin/providers.types'
+import { ALL_CLAUDE_CODE_CLIENT_TYPES, normalizeClaudeCodeClientTypes } from '@/api/groups.types'
+import type { Provider, OpenAIOAuthClientPolicy } from '@/api/admin/providers.types'
 import type { ProtocolID } from '@/api/protocols.types'
 import {
   GROK_CLIENT_TOOL_CACHE_EXTRA_KEY,
@@ -64,8 +60,6 @@ import {
 // whitelist. CN addresses restore protocol-specific slots before falling back
 // to the legacy forwarding URL, while the caller suppresses endpoint watchers
 // through the next Vue tick so custom URLs are not overwritten by presets.
-
-export { supportsTLSFingerprint, supportsProviderSchedulingThresholdOverridePlatform }
 
 // HydrationNotifications connects quota drafts owned by the notification composable.
 export interface HydrationNotifications {
@@ -182,7 +176,6 @@ export function hydrateProviderFormDraft(
     upstreamUsageWalletUserId,
     geminiProviderType,
     geminiAIStudioTier,
-    editApiProtocol,
     editProviderMode,
     editZhipuOrganization,
     editZhipuProject,
@@ -513,6 +506,8 @@ export function hydrateProviderFormDraft(
   autoPause7dDisabled.value = extra?.auto_pause_7d_disabled === true
   upstreamRequestIdHeader.value = readUpstreamRequestIdHeader(extra)
   claudeCodeOnlyEnabled.value = extra?.claude_code_only === true
+  draft.geminiMixedToolsEnabled.value =
+    newProvider.platform === 'gemini' ? extra?.gemini_mixed_tools_enabled !== false : true
   deepseekUserIdEnabled.value = extra?.[DEEPSEEK_USER_ID_ENABLED_EXTRA_KEY] !== false
   if (Array.isArray(extra?.claude_code_allowed_clients)) {
     const parsedClients = normalizeClaudeCodeClientTypes(
@@ -722,19 +717,12 @@ export function hydrateProviderFormDraft(
     if (isCnProviderPlatform(newProvider.platform)) {
       const storedProtocol =
         apiCreds.upstream_protocols !== undefined ? 'adaptive' : apiCreds.api_protocol
-      editApiProtocol.value =
-        storedProtocol === 'adaptive' ||
-        storedProtocol === 'chat_completions' ||
-        storedProtocol === 'anthropic' ||
-        storedProtocol === 'responses'
-          ? storedProtocol
-          : 'chat_completions'
-      if (
-        !cnSupportsNativeResponses(newProvider.platform) &&
-        editApiProtocol.value === 'responses'
-      ) {
-        editApiProtocol.value = 'chat_completions'
-      }
+      const legacyProtocol: CnNativeApiProtocol =
+        storedProtocol === 'anthropic'
+          ? 'anthropic'
+          : storedProtocol === 'responses' && cnSupportsNativeResponses(newProvider.platform)
+            ? 'responses'
+            : 'chat_completions'
       const adaptiveDefaults = defaultCNAdaptiveBaseUrls(
         newProvider.platform,
         editProviderMode.value,
@@ -757,12 +745,6 @@ export function hydrateProviderFormDraft(
         anthropic: storedAnthropicBaseUrl || adaptiveDefaults.anthropic,
         responses: storedResponsesBaseUrl || adaptiveDefaults.responses,
       }
-      const legacyProtocol: CnNativeApiProtocol =
-        editApiProtocol.value === 'anthropic'
-          ? 'anthropic'
-          : editApiProtocol.value === 'responses'
-            ? 'responses'
-            : 'chat_completions'
       const storedLegacyBaseUrl =
         legacyProtocol === 'anthropic'
           ? storedAnthropicBaseUrl
@@ -781,12 +763,10 @@ export function hydrateProviderFormDraft(
       }
     }
     const platformDefaultUrl = isCnProviderPlatform(newProvider.platform)
-      ? defaultCNBaseUrl(newProvider.platform, editProviderMode.value, editApiProtocol.value)
+      ? defaultCNBaseUrl(newProvider.platform, editProviderMode.value, 'adaptive')
       : apiKeyPreset(newProvider.platform).defaultBaseUrl
     editBaseUrl.value =
-      isCnProviderPlatform(newProvider.platform) &&
-      newProvider.type === 'apikey' &&
-      editApiProtocol.value === 'adaptive'
+      isCnProviderPlatform(newProvider.platform) && newProvider.type === 'apikey'
         ? editAdaptiveBaseUrls.value.chat_completions
         : (apiCreds.base_url as string) || platformDefaultUrl
     const existingMappings = apiCreds.model_mapping as Record<string, string> | undefined

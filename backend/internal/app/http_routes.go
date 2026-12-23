@@ -109,21 +109,18 @@ func provideAuthRouteMount(eModelMarketplace *routinghttp.MarketplaceHandler,
 // protocol handlers and middleware. Responses WS and public usage method
 // callbacks are captured for direct dispatch on the Gin engine.
 func provideGatewayRouteMount(eCountTokensHTTP *gatewayhttp.CountTokensHandler,
-	eGeminiNativeHTTP *gatewayhttp.GeminiNativeHandler,
-	eOpenAITextHTTP *gatewayhttp.OpenAITextHandler,
+	textHTTP *gatewayhttp.TextHandler,
 	eOpenAITokensHTTP *gatewayhttp.OpenAITokensHandler,
 	eResponsesWSHTTP *wshttp.ResponsesWSHandler,
 	eModelsHTTP *gatewayhttp.ModelsHandler,
-	eMessagesHTTP *gatewayhttp.MessagesHandler,
 	eMediaHTTP *gatewayhttp.MediaHandler,
 	eAuxiliaryHTTP *gatewayhttp.AuxiliaryHandler,
-	eLiveHTTP *gatewayhttp.LiveHandler,
 	eSearchHTTP *gatewayhttp.SearchHandler,
 	ePublicUsage *usagehttp.PublicUsageHandler,
 	options gatewayhttp.RouteMiddleware,
 ) gatewayRouteMount {
 	return func(r *gin.Engine) {
-		gatewayhttp.RegisterGatewayRoutes(r, gatewayhttp.RouteEndpoints{CountTokens: eCountTokensHTTP, GeminiNative: eGeminiNativeHTTP, OpenAIText: eOpenAITextHTTP, OpenAITokens: eOpenAITokensHTTP, ResponsesWS: eResponsesWSHTTP.ResponsesWebSocket, Models: eModelsHTTP, Messages: eMessagesHTTP, Media: eMediaHTTP, Auxiliary: eAuxiliaryHTTP, Live: eLiveHTTP, Search: eSearchHTTP, PublicUsage: ePublicUsage.Usage}, options)
+		gatewayhttp.RegisterGatewayRoutes(r, gatewayhttp.RouteEndpoints{CountTokens: eCountTokensHTTP, Text: textHTTP, OpenAITokens: eOpenAITokensHTTP, ResponsesWS: eResponsesWSHTTP.ResponsesWebSocket, Models: eModelsHTTP, Media: eMediaHTTP, Auxiliary: eAuxiliaryHTTP, Search: eSearchHTTP, PublicUsage: ePublicUsage.Usage}, options)
 	}
 }
 
@@ -133,7 +130,7 @@ func provideGatewayRouteMount(eCountTokensHTTP *gatewayhttp.CountTokensHandler,
 // route families.
 func providePaymentRouteMount(user *paymenthttp.PaymentHandler, webhook *paymenthttp.PaymentWebhookHandler, admin *paymenthttp.AdminHandler, plans *billinghttp.PlanHandler) paymentRouteMount {
 	return func(v1 *gin.RouterGroup, security httpRouteSecurity) {
-		paymenthttp.RegisterRoutes(v1, user, webhook, admin, plans, paymenthttp.RouteMiddleware{JWT: security.JWT, BackendMode: security.BackendUser, Panel: security.Panel.Global(), Admin: security.Admin, Audit: security.Audit})
+		paymenthttp.RegisterRoutes(v1, user, webhook, admin, plans, paymenthttp.RouteMiddleware{JWT: security.JWT, BackendMode: security.BackendUser, Panel: security.Panel.Global(), PublicIP: security.Panel.PublicIP(), Admin: security.Admin, Audit: security.Audit})
 	}
 }
 

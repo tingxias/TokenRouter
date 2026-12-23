@@ -6,7 +6,7 @@ import (
 	"slices"
 	"sync"
 
-	"github.com/TokenFlux/TokenRouter/internal/gateway/media"
+	gatewayimage "github.com/TokenFlux/TokenRouter/internal/gateway/image"
 	gatewayadapter "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/requeststate"
 	"github.com/TokenFlux/TokenRouter/internal/pkg/apperror"
@@ -222,7 +222,7 @@ func (s *Compatible) withCandidatePolicy(ctx context.Context, groupID *int64, se
 // candidateEligibilityReason returns the first compatible candidate rejection,
 // or an empty string when its checks pass. Protocol and model eligibility run
 // first, followed by preferred-provider membership, admitted group membership,
-// OAuth requirements, and final-route output capabilities.
+// and final-route output capabilities. CompatibleEligibilityReason already checks account requirements.
 //
 // The captured sticky provider controls Anthropic window-cost and RPM reserve
 // eligibility. Generic quota and scheduling thresholds apply before Gemini's
@@ -242,10 +242,6 @@ func (s *Compatible) candidateEligibilityReason(ctx context.Context, value *gate
 	if state.groupID != nil && !openAIStickyProviderMatchesGroup(value, state.groupID) {
 		return "group_mismatch"
 	}
-	group, _ := requeststate.GroupFromContext(ctx)
-	if group != nil && group.RequireOAuthOnly && !value.View().IsOAuth() {
-		return "oauth_required"
-	}
 	if reason := candidateOutputEligibility(ctx, value, model); reason != "" {
 		return reason
 	}
@@ -253,17 +249,14 @@ func (s *Compatible) candidateEligibilityReason(ctx context.Context, value *gate
 		if !s.generic.isProviderSchedulableForQuota(value) {
 			return "quota_exceeded"
 		}
-		if !s.generic.isProviderSchedulableForWindowCost(ctx, value, value.Record.ID == state.stickyID) {
-			return "window_cost_exceeded"
-		}
-		if !s.generic.isProviderSchedulableForRPM(ctx, value, value.Record.ID == state.stickyID) {
-			return "rpm_exceeded"
+		if reason := windowCostAndRPMRejection(ctx, s.generic, value, value.Record.ID == state.stickyID); reason != "" {
+			return reason
 		}
 		if s.generic.isProviderBlockedBySchedulingThreshold(ctx, value) {
 			return "scheduling_threshold"
 		}
 	}
-	if s.gemini != nil && value.Record.Platform == capability.PlatformGemini && !s.gemini.passesRateLimitPreCheckWithCache(ctx, value, model, nil) {
+	if s.gemini != nil && value.Record.Platform == capability.PlatformGemini && !s.gemini.passesQuotaPrecheck(ctx, value, model) {
 		return "gemini_quota_exhausted"
 	}
 	return ""
@@ -344,9 +337,9 @@ func withCapabilitySelection(ctx context.Context) (context.Context, *capabilityS
 // and Messages reject image-only output while mixed output remains eligible.
 func candidateOutputEligibility(ctx context.Context, value *gatewayadapter.ExecutionProvider, model string) string {
 	intent := requeststate.ImageIntentFromContext(ctx)
-	tools := media.ResponsesImageSelectionFromContext(ctx)
+	tools := gatewayimage.ResponsesImageSelectionFromContext(ctx)
 	source, _ := requeststate.ClientProtocolFromContext(ctx)
-	textOnly := source == capability.ProtocolOpenAIChatCompletions || source == capability.ProtocolAnthropicMessages
+	textOnly := source == protocol.ProtocolOpenAIChatCompletions || source == protocol.ProtocolAnthropicMessages
 	imageRequired := intent.Explicit || source == protocol.ProtocolImagesGenerations || source == protocol.ProtocolImagesEdits
 	if !imageRequired && !intent.Infer && !textOnly && len(tools.Models) == 0 && !requeststate.ResponsesFeatures(ctx).Native() {
 		return ""
@@ -369,7 +362,7 @@ func candidateOutputEligibility(ctx context.Context, value *gatewayadapter.Execu
 		}
 		return "protocol_unavailable"
 	}
-	imageRequired = imageRequired || target.Route.Image()
+	imageRequired = imageRequired || target.Route.Operation().IsImage()
 	if imageRequired && target.View().IsGrok() && !gatewayadapter.SupportsRequestCapability(ctx, target, provider.OpenAIEndpointCapabilityGrokMediaGeneration) {
 		return "capability_mismatch"
 	}
@@ -400,15 +393,15 @@ func candidateOutputEligibility(ctx context.Context, value *gatewayadapter.Execu
 			explicit = value.View().CodexImageGenerationExplicitToolPolicy()
 		}
 		explicit = gatewayadapter.GroupResponsesExplicitToolPolicy(gatewayadapter.ResponsesPolicyGroup(ctx, group), explicit)
-		protocol := target.Route.Protocol()
+		routeProtocol := target.Route.Protocol()
 		// Grok and non-Responses converters remove hosted image tools. Provider or
 		// group stripping likewise removes the declared operation.
-		retained := target.Record.Platform != capability.PlatformGrok && (protocol == "" || protocol == capability.ProtocolOpenAIResponses || protocol == capability.ProtocolResponsesWebSocket)
+		retained := target.Record.Platform != capability.PlatformGrok && (routeProtocol == "" || routeProtocol == protocol.ProtocolOpenAIResponses || routeProtocol == protocol.ProtocolResponsesWebSocket)
 		if retained && explicit != provider.CodexImagePolicyStrip {
 			models := tools.Models
 			// Managed HTTP conversion moves an image-only main model into the first
 			// unspecified tool before applying the hosted default to any remaining tools.
-			if source == capability.ProtocolOpenAIResponses && !target.View().IsOpenAIPassthroughEnabled() && resolution.Attributes.OutputOnly("image") && models[0] == "" {
+			if source == protocol.ProtocolOpenAIResponses && !target.View().IsOpenAIPassthroughEnabled() && resolution.Attributes.OutputOnly("image") && models[0] == "" {
 				models = slices.Clone(models)
 				models[0] = model
 			}
@@ -416,7 +409,7 @@ func candidateOutputEligibility(ctx context.Context, value *gatewayadapter.Execu
 			if err == nil {
 				for _, gifModel := range tools.GIFModels {
 					if gifModel == "" {
-						if source == capability.ProtocolOpenAIResponses && !target.View().IsOpenAIPassthroughEnabled() && resolution.Attributes.OutputOnly("image") {
+						if source == protocol.ProtocolOpenAIResponses && !target.View().IsOpenAIPassthroughEnabled() && resolution.Attributes.OutputOnly("image") {
 							gifModel = model
 						} else {
 							gifModel, err = gatewayadapter.DefaultImageToolModel(ctx, target)

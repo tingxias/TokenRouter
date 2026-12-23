@@ -21,11 +21,12 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/protocol"
 	"github.com/TokenFlux/TokenRouter/internal/provider"
 	"github.com/TokenFlux/TokenRouter/internal/routing"
+	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 	"github.com/TokenFlux/TokenRouter/internal/scheduler"
 )
 
 // gateway_opencode_http_scenario_test.go exercises application authorization,
-// gateway_openai_attempts.go selection bindings, unified text execution, and
+// gateway_text_attempts.go selection bindings, unified text execution, and
 // completion recording against a local OpenCode upstream. Each public text
 // entry resolves its configured model through production selection before
 // transport can observe credentials or return billable usage.
@@ -83,8 +84,8 @@ func TestOpenCodePublicTextHTTP(t *testing.T) {
 				cfg.Security.URLAllowlist.AllowInsecureHTTP = true
 				cfg.Gateway.Failover.MaxProviderSwitches = 1
 				record := &provider.Record{
-					ID: 31, Name: "OpenCode", Platform: provider.PlatformOpenCode,
-					Type: provider.ProviderTypeAPIKey, Status: "active", Schedulable: true,
+					ID: 31, Name: "OpenCode", Platform: capability.PlatformOpenCode,
+					Type: capability.ProviderTypeAPIKey, Status: "active", Schedulable: true,
 					Priority: 1, Concurrency: 1, GroupIDs: []int64{groupID},
 					Credentials: map[string]any{
 						"api_key": "upstream-secret", "base_url": upstream.URL, "provider_mode": "go",
@@ -186,7 +187,7 @@ func TestOpenCodePublicTextHTTP(t *testing.T) {
 				require.Equal(t, 1, funds.Calls)
 				require.Equal(t, 1, logs.Calls)
 				require.Equal(t, record.ID, logs.LastLog.ProviderID)
-				require.Equal(t, provider.PlatformOpenCode, logs.LastLog.Platform)
+				require.Equal(t, capability.PlatformOpenCode, logs.LastLog.Platform)
 				require.Equal(t, 10, logs.LastLog.InputTokens)
 				require.Equal(t, 3, logs.LastLog.OutputTokens)
 			})

@@ -16,6 +16,7 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/gateway/requeststate"
 	providercore "github.com/TokenFlux/TokenRouter/internal/provider"
 	"github.com/TokenFlux/TokenRouter/internal/routing"
+	"github.com/TokenFlux/TokenRouter/internal/routing/accessview"
 	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 	"github.com/TokenFlux/TokenRouter/internal/upstream/openai"
 )
@@ -101,7 +102,7 @@ func TestApplyCodexOAuthTransform_ReservedPythonNameIsOAuthOnly(t *testing.T) {
 		"tools": []any{map[string]any{"type": "function", "name": "PYTHON"}},
 	}
 
-	result := gatewayprovider.ApplyCodexOAuthTransform(reqBody, true, false)
+	result := gatewayprovider.ApplyCodexOAuthTransformWithOptions(reqBody, openai.CodexOAuthTransformOptions{IsCodexCLI: true})
 	require.NoError(t, result.Error)
 	require.Equal(t, "PYTHON", result.ToolNameReverse[openai.CodexPythonToolAlias])
 	tools, ok := reqBody["tools"].([]any)
@@ -145,7 +146,7 @@ func TestAliasOpenAIOAuthReservedToolNames_PromptCompatibilityRunsFirst(t *testi
 	body := []byte(`{"model":"gpt-5.5","prompt":[{"type":"function_call","name":"python","call_id":"fc_1"}],"functions":[{"name":"python"}],"function_call":{"name":"python"},"sequence":900719925474099312345}`)
 	reqBody, err := requeststate.DecodeOpenAIRequestBody(body)
 	require.NoError(t, err)
-	result := gatewayprovider.ApplyCodexOAuthTransform(reqBody, true, false)
+	result := gatewayprovider.ApplyCodexOAuthTransformWithOptions(reqBody, openai.CodexOAuthTransformOptions{IsCodexCLI: true})
 	require.NoError(t, result.Error)
 	input, ok := reqBody["input"].([]any)
 	require.True(t, ok)
@@ -347,7 +348,7 @@ func TestOpenAIGatewayService_CodexImageGenerationBridgeOverridePrecedence(t *te
 				provider.Record.Extra = map[string]any{providercore.CodexImageGenerationBridgeKey: *tt.provider}
 			}
 			groupID := int64(4242)
-			key := &apikey.APIKey{GroupID: &groupID, Group: &routing.Group{ID: groupID, ResponsesImagePolicy: tt.group, RoutingPolicy: routing.GroupRoutingPolicy{
+			key := &apikey.APIKey{GroupID: &groupID, Group: &routing.Group{ID: groupID, ResponsesImagePolicy: tt.group, RoutingPolicy: accessview.GroupRoutingPolicy{
 				Enabled: true, FeaturesConfig: map[string]any{providercore.CodexImageGenerationBridgeKey: map[string]any{capability.PlatformOpenAI: tt.legacy}},
 			}}}
 			require.Equal(t, tt.want, svc.ImageBridge.Enabled(context.Background(), provider, key))
@@ -371,7 +372,7 @@ func TestApplyCodexOAuthTransform_PreservesLiteNamespaceToolChoice(t *testing.T)
 		"tool_choice": map[string]any{"type": "namespace", "name": "collaboration"},
 	}
 
-	gatewayprovider.ApplyCodexOAuthTransform(reqBody, true, false)
+	gatewayprovider.ApplyCodexOAuthTransformWithOptions(reqBody, openai.CodexOAuthTransformOptions{IsCodexCLI: true})
 
 	require.Equal(t, map[string]any{"type": "namespace", "name": "collaboration"}, reqBody["tool_choice"])
 }

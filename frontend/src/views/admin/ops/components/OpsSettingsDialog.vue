@@ -14,7 +14,7 @@ import type {
   EmailNotificationConfig,
   OpsAdvancedSettings,
   OpsMetricThresholds,
-} from '../types'
+} from '@/api/admin/ops.types'
 
 // OpsSettingsDialog.vue edits alert evaluation, report schedules, retention, dashboard display, and metric thresholds. Each settings family has its own API response and update endpoint, while the dialog presents one validation result and one save action.
 //

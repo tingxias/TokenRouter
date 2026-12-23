@@ -15,6 +15,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/TokenFlux/TokenRouter/internal/infra/httpclient"
 )
 
 // sender.go sends text messages and static interactive cards to a Feishu group bot.
@@ -79,15 +81,18 @@ type feishuMessageResponse struct {
 	Code *int `json:"code"` // zero denotes an accepted Feishu message
 }
 
-// NewSender retains the supplied HTTP executor or creates a bounded client that
-// refuses redirects. A supplied standard client is shallow-copied before its
-// redirect policy changes, preserving shared transport and timeout state without
-// mutating the caller's client. Other injected executors remain caller-owned and
-// should provide equivalent timeout and redirect behavior outside isolated tests.
+// NewSender retains the supplied HTTP executor or obtains the shared client with
+// a bounded timeout when client is nil. A standard client is shallow-copied before
+// its redirect policy changes, preserving shared transport and timeout state
+// without mutating the caller's client. If shared-client construction fails, the
+// returned sender reports that it is unavailable when sending. Other injected
+// executors remain caller-owned and should provide equivalent timeout and redirect
+// behavior outside isolated tests.
 func NewSender(client HTTPDoer) *Sender {
 	if client == nil {
-		client = &http.Client{
-			Timeout: webhookRequestTimeout,
+		sharedClient, err := httpclient.GetClient(httpclient.Options{Timeout: webhookRequestTimeout})
+		if err == nil {
+			client = sharedClient
 		}
 	}
 	if standardClient, ok := client.(*http.Client); ok {

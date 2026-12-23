@@ -6,6 +6,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/TokenFlux/TokenRouter/internal/gateway/image"
 )
 
 // token_estimation_test.go compares server estimates against recorded usage
@@ -44,7 +46,7 @@ func TestTokenEstimationReceipts(t *testing.T) {
 			}
 			// Compare rounded decimal receipts while ignoring binary floating point noise.
 			require.InDelta(t, sample.Hold, EstimateCreativeTokenBaseCostUSD(rates, usage)*rate, 1e-10)
-			actual := CreativeTokenUsage{InputTokens: 19, OutputTokens: sample.Observed, ImageOutputTokens: sample.Observed}
+			actual := image.TokenUsage{InputTokens: 19, OutputTokens: sample.Observed, ImageOutputTokens: sample.Observed}
 			require.InDelta(t, sample.Actual, EstimateCreativeTokenBaseCostUSD(rates, actual)*rate, 1e-10)
 		})
 	}
@@ -157,13 +159,19 @@ func TestGeminiOutputTier(t *testing.T) {
 // while the requested animation length scales only their image contribution.
 func TestDeliveredTokenFallback(t *testing.T) {
 	rule := tokenEstimationFor("gpt-image-2.6", "draw")
-	payload := &CreativeRunPayload{ImageSize: "1536x1024", Quality: "auto", SourceCount: 1, FrameCount: 3}
+	payload := &image.TaskPayload{ImageSize: "1536x1024", Quality: "auto", SourceCount: 1, FrameCount: 3}
 	outputs := []ProviderOutput{{Success: true, Mime: "image/png"}, {Success: true, Mime: "image/png"}}
 	usage := rule.estimateDelivered(payload, outputs)
 	require.Equal(t, 1132, usage.InputTokens)
 	require.Equal(t, 2*3*1132, usage.ImageOutputTokens)
 	payload.ImageSize = "auto"
 	require.Equal(t, 2*3*1449, rule.estimateDelivered(payload, outputs).ImageOutputTokens)
+
+	// Decoded positive GIF frame counts override the requested frame count.
+	gifBytes := encodeTestGIF(t, 1024, 1024, 5)
+	gifPayload := &image.TaskPayload{ImageSize: "1024x1024", Quality: "auto", FrameCount: 9}
+	gifUsage := rule.estimateDelivered(gifPayload, []ProviderOutput{{Success: true, Mime: "image/gif", Bytes: gifBytes}})
+	require.Equal(t, 5*1449, gifUsage.ImageOutputTokens)
 }
 
 // TestTokenEstimationForPrefersResolvedReferenceModel checks that custom public

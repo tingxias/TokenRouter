@@ -39,16 +39,10 @@ const (
 	// region.
 	DefaultBedrockRegion = "us-east-1"
 
-	// FeatureKeyBedrockCCCompat selects the group setting that enables the extra
-	// Claude Code request adaptations before a prepared Invoke body is built.
-	FeatureKeyBedrockCCCompat = "bedrock_cc_compat"
-
-	// BedrockContextManagementBetaToken gates context edits;
 	// DefaultThinkingBudgetTokens and DefaultCCMaxTokens supply missing budget
 	// and output values for their separate compatibility paths.
-	BedrockContextManagementBetaToken = "context-management-2025-06-27"
-	DefaultThinkingBudgetTokens       = 10000
-	DefaultCCMaxTokens                = 81920
+	DefaultThinkingBudgetTokens = 10000
+	DefaultCCMaxTokens          = 81920
 )
 
 var (
@@ -61,12 +55,12 @@ var (
 	// Sources: AWS Bedrock documentation and litellm anthropic_beta_headers_config.json.
 	// Verify upstream support when updating this allowlist.
 	BedrockSupportedBetaTokens = map[string]bool{
-		"computer-use-2025-01-24":                true,
-		"computer-use-2025-11-24":                true,
-		"context-1m-2025-08-07":                  true,
-		"context-management-2025-06-27":          true, // context compaction and clear_thinking
-		"compact-2026-01-12":                     true, // InvokeModel compaction for supported Opus models
-		"fine-grained-tool-streaming-2025-05-14": true, // fine-grained tool streaming
+		"computer-use-2025-01-24":           true,
+		"computer-use-2025-11-24":           true,
+		claude.BetaContext1M:                true,
+		claude.BetaContextManagement:        true, // context compaction and clear_thinking
+		"compact-2026-01-12":                true, // InvokeModel compaction for supported Opus models
+		claude.BetaFineGrainedToolStreaming: true, // fine-grained tool streaming
 		// interleaved-thinking-2025-05-14 is excluded pending documented Bedrock support.
 		"tool-search-tool-2025-10-19": true,
 		"tool-examples-2025-10-29":    true,
@@ -174,15 +168,6 @@ func BuildBedrockURL(region, modelID string, stream bool) string {
 	return fmt.Sprintf("https://bedrock-runtime.%s.amazonaws.com/model/%s/invoke", region, encodedModelID)
 }
 
-// PrepareBedrockRequestBody resolves header/body beta requirements and
-// delegates ordinary Invoke adaptation. It leaves the additional thinking and
-// tool-ID compatibility steps disabled; callers requesting them use
-// PrepareBedrockRequestBodyWithTokens.
-func PrepareBedrockRequestBody(body []byte, modelID string, betaHeader string) ([]byte, error) {
-	betaTokens := ResolveBedrockBetaTokens(betaHeader, body, modelID)
-	return PrepareBedrockRequestBodyWithTokens(body, modelID, betaTokens, false)
-}
-
 // PrepareBedrockRequestBodyWithTokens adapts an Anthropic body to Invoke using
 // precomputed beta tokens and optional model-rule overrides. Callers provide
 // valid request JSON and use the returned bytes; explicit version, model,
@@ -276,7 +261,7 @@ func PrepareBedrockRequestBodyWithTokens(body []byte, modelID string, betaTokens
 // overrides catalogue capability for feature detection; the returned list uses
 // the Invoke allowlist and translations.
 func ResolveBedrockBetaTokens(betaHeader string, body []byte, modelID string, rules ...modelrules.ExecutionRules) []string {
-	betaTokens := ParseAnthropicBetaHeader(betaHeader)
+	betaTokens := claude.ParseAnthropicBetaHeader(betaHeader)
 	betaTokens = AutoInjectBedrockBetaTokens(betaTokens, body, modelID, rules...)
 	return FilterBedrockBetaTokens(betaTokens)
 }
@@ -377,12 +362,6 @@ func RemoveCustomFieldFromTools(body []byte) []byte {
 	return body
 }
 
-// IsBedrockClaude45OrNewer reports whether the supplied or fallback catalogue
-// rules contain explicit cache TTL entries.
-func IsBedrockClaude45OrNewer(modelID string, rules ...modelrules.ExecutionRules) bool {
-	return len(bedrockExecutionRules(modelID, rules).CacheTTL) > 0
-}
-
 // SanitizeBedrockCacheControl removes scope and disallowed TTL fields from
 // object cache controls at top level and in system, tool, and message blocks.
 // The first rule override or catalogue determines whether 5m/1h can remain;
@@ -477,10 +456,6 @@ func DeleteCacheControlUnsupportedFields(body []byte, basePath string, cc gjson.
 
 	return body
 }
-
-// ParseAnthropicBetaHeader delegates comma-list and JSON-array parsing to the
-// shared Anthropic parser.
-func ParseAnthropicBetaHeader(header string) []string { return claude.ParseAnthropicBetaHeader(header) }
 
 // AutoInjectBedrockBetaTokens adds missing feature-required beta values to
 // tokens before caller filtering. It can reuse the supplied slice storage,
@@ -590,13 +565,6 @@ func ContainsStringInJSONArray(result gjson.Result, target string) bool {
 	return false
 }
 
-// BedrockModelSupportsToolSearch reports a present true tool-search capability
-// from the supplied rule override or fallback catalogue lookup for modelID.
-func BedrockModelSupportsToolSearch(modelID string, rules ...modelrules.ExecutionRules) bool {
-	resolved := bedrockExecutionRules(modelID, rules)
-	return resolved.ToolSearch != nil && *resolved.ToolSearch
-}
-
 // FilterBedrockBetaTokens translates, allowlists, and deduplicates tokens in
 // encounter order. A selected tool-search token appends tool-examples if
 // absent; an empty accepted set returns nil, and caller input is read without
@@ -638,7 +606,7 @@ func SanitizeBedrockFieldsForBetaTokens(body []byte, betaTokens []string) []byte
 	// Remove beta-dependent body fields against the same final token list used
 	// for Invoke encoding, so filtered capabilities cannot leave their associated
 	// direct-API options active.
-	if !ContainsBedrockBetaToken(betaTokens, BedrockContextManagementBetaToken) && gjson.GetBytes(body, "context_management").Exists() {
+	if !ContainsBedrockBetaToken(betaTokens, claude.BetaContextManagement) && gjson.GetBytes(body, "context_management").Exists() {
 		body, _ = sjson.DeleteBytes(body, "context_management")
 	}
 	if !ContainsBedrockBetaToken(betaTokens, claude.BetaFastMode) && gjson.GetBytes(body, "speed").Exists() {
@@ -669,12 +637,6 @@ func ContainsAnyBedrockBetaToken(tokens []string, targets ...string) bool {
 		}
 	}
 	return false
-}
-
-// IsBedrockOpus47OrNewer combines resolved or fallback adaptive-thinking mode
-// with an Opus substring in modelID.
-func IsBedrockOpus47OrNewer(modelID string, rules ...modelrules.ExecutionRules) bool {
-	return bedrockExecutionRules(modelID, rules).ThinkingMode == "adaptive" && strings.Contains(strings.ToLower(modelID), "opus")
 }
 
 // IsBedrockFable5 combines resolved or fallback adaptive-thinking mode with a

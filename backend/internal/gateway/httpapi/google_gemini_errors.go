@@ -15,7 +15,7 @@ import (
 	"github.com/tidwall/sjson"
 
 	gatewayprovider "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
-	"github.com/TokenFlux/TokenRouter/internal/gateway/provider/googleforward"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/provider/generatecontent"
 	"github.com/TokenFlux/TokenRouter/internal/infra/httpclient"
 	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry/logging"
 	"github.com/TokenFlux/TokenRouter/internal/ops"
@@ -48,8 +48,8 @@ const googleErrorWrittenKey = "google_final_error_written"
 
 // GeminiOutput holds the current HTTP request and fixed output options.
 type GeminiOutput struct {
-	GoogleOutput                       // synchronous request output
-	Options      googleforward.Options // fixed error presentation settings
+	GoogleOutput                         // synchronous request output
+	Options      generatecontent.Options // fixed error presentation settings
 }
 
 // GeminiCustomCodeSkippedError records the rejected upstream status, request
@@ -549,7 +549,7 @@ func writeGoogleErrorBody(c *gin.Context, status int, body []byte) {
 	}
 	value := gjson.GetBytes(body, "error")
 	if !json.Valid(body) || !value.IsObject() {
-		body, _ = json.Marshal(gin.H{"error": gin.H{"code": status, "message": message, "status": HTTPStatusToGoogleStatus(status)}})
+		body, _ = json.Marshal(gin.H{"error": gin.H{"code": status, "message": message, "status": httpx.HTTPStatusToGoogleStatus(status)}})
 	}
 	// Complete the native error envelope without discarding provider details.
 	// Sanitized messages prevent upstream query credentials from entering client errors.
@@ -560,7 +560,7 @@ func writeGoogleErrorBody(c *gin.Context, status int, body []byte) {
 	}
 	body, _ = sjson.SetBytes(body, "error.code", code)
 	if name := gjson.GetBytes(body, "error.status"); name.Type != gjson.String || name.String() == "" {
-		body, _ = sjson.SetBytes(body, "error.status", HTTPStatusToGoogleStatus(code))
+		body, _ = sjson.SetBytes(body, "error.status", httpx.HTTPStatusToGoogleStatus(code))
 	}
 	var compact bytes.Buffer
 	_ = json.Compact(&compact, body)
@@ -571,10 +571,6 @@ func writeGoogleErrorBody(c *gin.Context, status int, body []byte) {
 		_ = c.Error(err)
 	}
 }
-
-// HTTPStatusToGoogleStatus returns the shared Google status name for an HTTP
-// status.
-func HTTPStatusToGoogleStatus(status int) string { return httpx.HTTPStatusToGoogleStatus(status) }
 
 // CommittedSSE reports whether downstream HTTP 200 text/event-stream headers
 // have already been committed on s.Context, including by waiting heartbeats.

@@ -9,6 +9,7 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/protocol"
 	"github.com/TokenFlux/TokenRouter/internal/provider"
 	"github.com/TokenFlux/TokenRouter/internal/routing"
+	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 )
 
 // TestExtractGrokResponsesReasoningEffortSupportsOpenAICompatibleField supplies
@@ -86,35 +87,6 @@ func TestExtractOpenAIReasoningEffortFromBodyModelCandidates(t *testing.T) {
 			require.Equal(t, tt.want, *got)
 		})
 	}
-}
-
-// TestExtractOpenAIReasoningEffortModelCandidates decodes a model with a high
-// suffix and no effort field. Reporting extraction must return nil rather than
-// synthesizing effort from the supplied model spelling.
-func TestExtractOpenAIReasoningEffortModelCandidates(t *testing.T) {
-	reqBody := map[string]any{"model": "gpt-5.3-codex-high", "input": "hello"}
-
-	got := ExtractOpenAIReasoningEffort(reqBody)
-
-	require.Nil(t, got)
-}
-
-// TestExtractOpenAIReasoningEffortMapPreservesExplicitThirdPartyMax supplies
-// padded uppercase nested effort beside a DeepSeek model. Map reporting must
-// normalize the explicit max value independently of model-capability
-// qualification.
-func TestExtractOpenAIReasoningEffortMapPreservesExplicitThirdPartyMax(t *testing.T) {
-	reqBody := map[string]any{
-		"model": "deepseek-v4-flash",
-		"reasoning": map[string]any{
-			"effort": " MAX ",
-		},
-	}
-
-	got := ExtractOpenAIReasoningEffort(reqBody)
-
-	require.NotNil(t, got)
-	require.Equal(t, "max", *got)
 }
 
 // TestExtractEffectiveOpenAIReasoningEffortFromBody reads an explicit outgoing
@@ -383,52 +355,6 @@ func TestExtractGeminiReasoningEffortFromBody(t *testing.T) {
 	}
 }
 
-// TestCanonicalRequestedReasoningEffortFromReqBodyPreservesNone supplies padded
-// none and Gemini thinkingLevel choices in decoded request maps. Pre-policy
-// capture must retain canonical none, minimal, and high labels across both
-// OpenAI and Gemini field spellings.
-func TestCanonicalRequestedReasoningEffortFromReqBodyPreservesNone(t *testing.T) {
-	got := CanonicalRequestedReasoningEffortFromReqBody(map[string]any{
-		"reasoning": map[string]any{"effort": " none "},
-	})
-	require.NotNil(t, got)
-	require.Equal(t, "none", *got)
-
-	gotGeminiCamel := CanonicalRequestedReasoningEffortFromReqBody(map[string]any{
-		"generationConfig": map[string]any{
-			"thinkingConfig": map[string]any{
-				"thinkingLevel": "HIGH",
-			},
-		},
-	})
-	require.NotNil(t, gotGeminiCamel)
-	require.Equal(t, "high", *gotGeminiCamel)
-
-	gotGeminiSnake := CanonicalRequestedReasoningEffortFromReqBody(map[string]any{
-		"generation_config": map[string]any{
-			"thinking_config": map[string]any{
-				"thinking_level": "MINIMAL",
-			},
-		},
-	})
-	require.NotNil(t, gotGeminiSnake)
-	require.Equal(t, "minimal", *gotGeminiSnake)
-}
-
-// TestExtractOpenAIServiceTier supplies recognized map tiers, a fast alias, a
-// numeric field, and a nil map. Extraction must normalize the alias, retain
-// supported labels, and return nil for unsupported input types.
-func TestExtractOpenAIServiceTier(t *testing.T) {
-	require.Equal(t, "priority", *ExtractOpenAIServiceTier(map[string]any{"service_tier": "fast"}))
-	require.Nil(t, ExtractOpenAIServiceTier(map[string]any{"service_tier": "flex"}))
-	require.Equal(t, "auto", *ExtractOpenAIServiceTier(map[string]any{"service_tier": "auto"}))
-	require.Equal(t, "default", *ExtractOpenAIServiceTier(map[string]any{"service_tier": "default"}))
-	require.Equal(t, "scale", *ExtractOpenAIServiceTier(map[string]any{"service_tier": "scale"}))
-	require.Equal(t, "ultrafast", *ExtractOpenAIServiceTier(map[string]any{"service_tier": "ultrafast"}))
-	require.Nil(t, ExtractOpenAIServiceTier(map[string]any{"service_tier": 1}))
-	require.Nil(t, ExtractOpenAIServiceTier(nil))
-}
-
 // TestExtractOpenAIServiceTierFromBody supplies each supported byte-field tier
 // and empty input. Extraction must normalize fast, retain the known tier
 // labels, and return nil when no usable body evidence exists.
@@ -512,8 +438,8 @@ func TestResolveAttemptForEffortClearsPriorEffort(t *testing.T) {
 	})
 	snapshot := provider.ProviderSnapshot{
 		ID:               42,
-		Platform:         provider.PlatformAnthropic,
-		Type:             provider.ProviderTypeAPIKey,
+		Platform:         capability.PlatformAnthropic,
+		Type:             capability.ProviderTypeAPIKey,
 		EnabledProtocols: []protocol.ProtocolID{protocol.ProtocolAnthropicMessages},
 		ModelPolicy: provider.NewModelRoutingSnapshotWithEffort(
 			map[string]string{"claude-opus-5-5": "claude-opus-5-5-default"},

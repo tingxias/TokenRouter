@@ -19,6 +19,7 @@ import (
 	"github.com/imroc/req/v3"
 	"github.com/stretchr/testify/require"
 
+	"github.com/TokenFlux/TokenRouter/internal/billing"
 	providercore "github.com/TokenFlux/TokenRouter/internal/provider"
 	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 	"github.com/TokenFlux/TokenRouter/internal/upstream/openai"
@@ -124,17 +125,6 @@ type tokenRefreshSchedulerCache struct {
 	// containers are copied; typed Extra pointers can remain shared and are kept
 	// stable while tests inspect this capture.
 	lastProvider *providercore.Record // cloned published provider record snapshot
-}
-
-// tempUnschedCacheStub captures temporary-state storage and deletion calls
-// during refresh cleanup.
-type tempUnschedCacheStub struct {
-	deleteCalls int // captured temporary-state deletion count
-	setCalls    int // captured temporary-state storage count
-	// lastState retains the caller's state pointer from SetTempUnsched.
-	// GetTempUnsched still returns nil, so capture does not model a readable
-	// cache.
-	lastState *providercore.TempUnschedState
 }
 
 // mockTokenCacheForRefreshAPI controls refresh lock admission and captures
@@ -1102,12 +1092,11 @@ func TestTokenRefreshService_RefreshWithRetry_AntigravityNonRetryableError(t *te
 func TestTokenRefreshService_RefreshWithRetry_ClearsTempUnschedulable(t *testing.T) {
 	repo := &tokenRefreshProviderRepo{}
 	invalidator := &tokenCacheInvalidatorStub{}
-	tempCache := &tempUnschedCacheStub{}
 	cfg := &providercore.RefreshTuning{
 		MaxRetries:          1,
 		RetryBackoffSeconds: 0,
 	}
-	service := newRefreshAttemptFixture(repo, cfg, invalidator, nil, tempCache)
+	service := newRefreshAttemptFixture(repo, cfg, invalidator, nil, nil)
 	until := time.Now().Add(10 * time.Minute)
 	provider := &providercore.Record{
 		ID:                     15,
@@ -1124,8 +1113,7 @@ func TestTokenRefreshService_RefreshWithRetry_ClearsTempUnschedulable(t *testing
 	err := service.Attempts.Run(context.Background(), provider, refresher, refresher, time.Hour, nil)
 	require.NoError(t, err)
 	require.Equal(t, 1, repo.updateCalls)
-	require.Equal(t, 1, repo.clearTempCalls)   // database suspension clear requested
-	require.Equal(t, 1, tempCache.deleteCalls) // cached suspension deletion requested
+	require.Equal(t, 1, repo.clearTempCalls) // database suspension clear requested
 }
 
 // TestTokenRefreshService_RefreshWithRetry_NonRetryableErrorAllPlatforms
@@ -2820,7 +2808,7 @@ func (r *grokReconcileRepo) GetByID(_ context.Context, id int64) (*providercore.
 			return &provider, nil
 		}
 	}
-	return nil, providercore.ErrProviderNotFound
+	return nil, billing.ErrProviderNotFound
 }
 
 // ListOAuthRefreshCandidatePage captures options and returns an override or
@@ -3242,27 +3230,6 @@ func (s *tokenRefreshSchedulerCache) SetProvider(ctx context.Context, provider *
 	return nil
 }
 
-// SetTempUnsched counts the call and retains the supplied state pointer.
-// Callers keep that state stable while assertions inspect it; the fixture does
-// not associate storage with the requested provider ID.
-func (s *tempUnschedCacheStub) SetTempUnsched(ctx context.Context, providerID int64, state *providercore.TempUnschedState) error {
-	s.setCalls++
-	s.lastState = state
-	return nil
-}
-
-// GetTempUnsched returns no retained runtime state for these refresh fixtures.
-func (s *tempUnschedCacheStub) GetTempUnsched(ctx context.Context, providerID int64) (*providercore.TempUnschedState, error) {
-	return nil, nil
-}
-
-// DeleteTempUnsched counts temporary-state deletion and reports fixture
-// success.
-func (s *tempUnschedCacheStub) DeleteTempUnsched(ctx context.Context, providerID int64) error {
-	s.deleteCalls++
-	return nil
-}
-
 // GetAccessToken returns the fixture cache-miss error for every requested key.
 func (m *mockTokenCacheForRefreshAPI) GetAccessToken(_ context.Context, _ string) (string, error) {
 	return "", errors.New("not cached")
@@ -3348,7 +3315,7 @@ func (r *alwaysFreshRefresherStub) CacheKey(provider *providercore.Record) strin
 // dependencies attach their callbacks; classifiers and conditional writers
 // retain their production configuration while the default failure notice is a
 // no-op.
-func newRefreshAttemptFixture(repo *tokenRefreshProviderRepo, tuning *providercore.RefreshTuning, invalidator providercore.TokenCacheInvalidator, scheduler *tokenRefreshSchedulerCache, cooldown providercore.TempUnschedCache) *refreshAttemptFixture {
+func newRefreshAttemptFixture(repo *tokenRefreshProviderRepo, tuning *providercore.RefreshTuning, invalidator providercore.TokenCacheInvalidator, scheduler *tokenRefreshSchedulerCache, _ any) *refreshAttemptFixture {
 	post := &providercore.RefreshPostActions{
 		Now: time.Now, Info: slog.Info, Warn: slog.Warn, Debug: slog.Debug,
 		RequestClearer: repo, NeedsReauth: providercore.GrokNeedsReauth,
@@ -3368,9 +3335,6 @@ func newRefreshAttemptFixture(repo *tokenRefreshProviderRepo, tuning *providerco
 	}
 	if scheduler != nil {
 		post.SyncProvider = scheduler.SetProvider
-	}
-	if cooldown != nil {
-		post.DeleteCooldown = cooldown.DeleteTempUnsched
 	}
 	return &refreshAttemptFixture{Post: post, Attempts: providercore.RefreshAttempts{
 		Tuning: tuning, Policy: providercore.DefaultBackgroundRefreshPolicy(), AttemptTimeout: tuning.AttemptTimeout(0, 0, false),
@@ -3426,7 +3390,7 @@ func (r *poolHealthProviderRepo) GetByID(_ context.Context, _ int64) (*providerc
 	if r.getByIDErr != nil {
 		return nil, r.getByIDErr
 	}
-	return nil, providercore.ErrProviderNotFound
+	return nil, billing.ErrProviderNotFound
 }
 
 // ListOAuthRefreshCandidatePage captures options and copies the slice scripted
@@ -3580,7 +3544,7 @@ func (r *productionPathRateRepo) GetByID(_ context.Context, id int64) (*provider
 	defer r.mu.Unlock()
 	provider := r.providers[id]
 	if provider == nil {
-		return nil, providercore.ErrProviderNotFound
+		return nil, billing.ErrProviderNotFound
 	}
 	return providercore.CloneRecord(provider), nil
 }
@@ -3593,7 +3557,7 @@ func (r *productionPathRateRepo) UpdateCredentials(_ context.Context, id int64, 
 	defer r.mu.Unlock()
 	provider := r.providers[id]
 	if provider == nil {
-		return providercore.ErrProviderNotFound
+		return billing.ErrProviderNotFound
 	}
 	provider.Credentials = maps.Clone(credentials)
 	return nil

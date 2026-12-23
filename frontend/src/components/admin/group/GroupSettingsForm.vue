@@ -30,13 +30,17 @@
               :aria-label="t('admin.groups.form.displayBrand')"
               :id="`${idPrefix}-brand`"
               v-model="form.display_brand"
-              :options="providerBrandOptions"
+              :options="defaultProviderBrandOptions"
               :placeholder="t('admin.groups.displayBrandPlaceholder')"
               :search-placeholder="t('admin.groups.displayBrandPlaceholder')"
               :creatable-prefix="t('admin.groups.displayBrandCreatablePrefix')"
               searchable
               creatable
-            />
+            >
+              <template #icon="{ value }">
+                <ProviderIcon :brand="String(value)" size="16px" />
+              </template>
+            </Select>
           </div>
           <div class="md:col-span-2">
             <LocalizedFieldsEditor
@@ -158,6 +162,15 @@
         @select-provider="(rule, provider) => emit('selectProvider', rule, provider)"
         @remove-provider="(rule, id) => emit('removeProvider', rule, id)"
       />
+      <SettingsSection>
+        <SettingToggleRow
+          :id="`${idPrefix}-codex-model-catalog`"
+          v-model="codexModelCatalog"
+          :label="t('admin.groups.settings.codexModelCatalog')"
+          :hint="t('admin.groups.settings.codexModelCatalogHint')"
+          setting="codex_model_catalog"
+        />
+      </SettingsSection>
       <GroupModelsListFields
         :id-prefix="idPrefix"
         :state="modelsList"
@@ -297,21 +310,6 @@
             />
             <p class="input-hint">
               {{ t('admin.groups.unavailableFallback.hint') }}
-            </p>
-          </div>
-          <div>
-            <label :for="`${idPrefix}-invalid-fallback`" class="input-label">{{
-              t('admin.groups.invalidRequestFallback.title')
-            }}</label>
-            <Select
-              :aria-label="t('admin.groups.invalidRequestFallback.title')"
-              :id="`${idPrefix}-invalid-fallback`"
-              v-model="form.fallback_group_id_on_invalid_request"
-              :options="options.invalidRequestFallback"
-              :placeholder="t('admin.groups.invalidRequestFallback.noFallback')"
-            />
-            <p class="input-hint">
-              {{ t('admin.groups.invalidRequestFallback.hint') }}
             </p>
           </div>
         </div>
@@ -657,6 +655,7 @@ import LocalizedFieldsEditor from '@/components/common/LocalizedFieldsEditor.vue
 import { computed, nextTick, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Select from '@/components/common/Select.vue'
+import ProviderIcon from '@/components/common/ProviderIcon.vue'
 import Collapse from '@/components/common/Collapse.vue'
 import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import Icon from '@/components/icons/Icon.vue'
@@ -815,6 +814,21 @@ const savedProbeProtocolLabel = computed(
     )?.name ?? form.value.availability_probe_protocol,
 )
 
+// codexModelCatalog treats missing values on old and new groups as enabled.
+// Editing the independent discovery switch retains all other feature settings.
+const codexModelCatalog = computed({
+  get: () => form.value.routing_policy.features_config.codex_model_catalog !== false,
+  set: (enabled: boolean) => {
+    form.value.routing_policy = {
+      ...form.value.routing_policy,
+      features_config: {
+        ...form.value.routing_policy.features_config,
+        codex_model_catalog: enabled,
+      },
+    }
+  },
+})
+
 // showMarketplaceMaxDiscount controls the marketplace discount badge independently
 // of the group's user-facing rate visibility.
 const showMarketplaceMaxDiscount = computed({
@@ -930,10 +944,6 @@ function setRuntimeMetricEnabled(key: MarketplaceRuntimeMetricKey, enabled: bool
     [key]: enabled,
   })
 }
-// providerBrandOptions, statusOptions, schedulerOptions, fastOptions, and
-// fastDisallowedActionOptions supply the supported values shown by the general, scheduling, and
-// request policy controls.
-const providerBrandOptions = defaultProviderBrandOptions
 // statusOptions offers active and inactive values for the existing group editor, using the same
 // translated activation labels as provider controls.
 const statusOptions = computed(() =>

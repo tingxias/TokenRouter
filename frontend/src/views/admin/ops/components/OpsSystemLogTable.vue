@@ -8,15 +8,15 @@ import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useMediaQuery } from '@vueuse/core'
 import { TABLE_DESKTOP_MEDIA_QUERY } from '@/constants/layout'
 import { useI18n } from 'vue-i18n'
-import {
-  opsAPI,
-  type OpsRuntimeLogConfig,
-  type OpsSystemLog,
-  type OpsSystemLogSinkHealth,
-} from '@/api/admin/ops'
+import { opsAPI } from '@/api/admin/ops'
+import type {
+  OpsRuntimeLogConfig,
+  OpsSystemLog,
+  OpsSystemLogSinkHealth,
+} from '@/api/admin/ops.types'
 import Pagination from '@/components/common/Pagination.vue'
 import Select from '@/components/common/Select.vue'
-import { useAppStore } from '@/stores'
+import { useAppStore } from '@/stores/app'
 import { extractApiErrorMessage } from '@/utils/apiError'
 
 // OpsSystemLogTable.vue queries retained system logs, reports sink health, and
@@ -770,7 +770,7 @@ onMounted(async () => {
         </div>
       </div>
       <div v-else class="overflow-auto">
-        <table class="min-w-full table-fixed divide-y divide-gray-200 dark:divide-dark-700">
+        <table class="min-w-full table-fixed divide-y divide-black/6 dark:divide-dark-700">
           <thead class="bg-surface">
             <tr>
               <th
@@ -791,7 +791,7 @@ onMounted(async () => {
             </tr>
           </thead>
           <TableSkeletonBody v-if="loading && !logs.length" :columns="4" cell-class="px-3 py-2" />
-          <tbody v-else class="divide-y divide-gray-100 bg-surface dark:divide-dark-800">
+          <tbody v-else class="divide-y divide-black/6 bg-surface dark:divide-dark-700">
             <tr v-for="row in logs" :key="row.id" class="align-top">
               <td class="px-3 py-2 text-xs text-gray-700 dark:text-gray-300">{{
                 formatTime(row.created_at)

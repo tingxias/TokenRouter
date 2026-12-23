@@ -8,9 +8,10 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/TokenFlux/TokenRouter/internal/apikey"
 	"github.com/TokenFlux/TokenRouter/internal/egress"
 	gatewayprovider "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
-	forward "github.com/TokenFlux/TokenRouter/internal/gateway/provider/openaiforward"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/requeststate"
 	"github.com/TokenFlux/TokenRouter/internal/infra/httpclient"
 	"github.com/TokenFlux/TokenRouter/internal/protocol"
 	providercore "github.com/TokenFlux/TokenRouter/internal/provider"
@@ -155,7 +156,7 @@ func (s *OpenAIRequests) SendChat(
 // NativeAnthropicTargetURL; configuration errors reach the caller before
 // request construction.
 func (s *OpenAIRequests) AnthropicURL(provider *gatewayprovider.ExecutionProvider) (string, error) {
-	return forward.NativeAnthropicTargetURL(provider.Record.ID, (providercore.ProtocolTarget{Record: provider.View(), Protocol: capability.ProtocolAnthropicMessages}).BaseURL(), s.ValidateBaseURL)
+	return anthropic.NativeAnthropicTargetURL(provider.Record.ID, (providercore.ProtocolTarget{Record: provider.View(), Protocol: protocol.ProtocolAnthropicMessages}).BaseURL(), s.ValidateBaseURL)
 }
 
 // BuildAnthropic constructs native Messages input with provider authentication
@@ -177,13 +178,24 @@ func (s *OpenAIRequests) BuildAnthropic(ctx context.Context, c *gin.Context, pro
 	if c != nil && c.Request != nil {
 		headers = c.Request.Header
 	}
-	req, prepared, err := forward.BuildNativeAnthropicRequest(ctx, body, apiKey, targetURL, forward.NativeAnthropicRequestOptions{
+	policyCtx := anthropicPolicyContext(ctx, c)
+	req, prepared, err := anthropic.BuildNativeAnthropicRequest(ctx, body, apiKey, targetURL, anthropic.NativeAnthropicRequestOptions{
 		Headers: headers, GetHeader: anthropic.GetHeaderRaw, OverrideValue: gatewayprovider.BindExecutionHeaderValueWithModel(ctx, provider, wireModel),
 		Sanitize: anthropic.SanitizeAnthropicBodyForBetaTokens, AllowedHeader: func(key string) bool { return anthropic.AllowedHeaders[key] },
 		WireCasing: anthropic.ResolveWireCasing, AddHeader: anthropic.AddHeaderRaw, SetHeader: anthropic.SetHeaderRaw,
 		AuthHeader: func(h http.Header, key string) {
 			anthropic.SetAPIKeyAuthHeader(h, gatewayprovider.ExecutionProtocolRecord(provider).GetAnthropicAPIKeyAuthScheme() == providercore.AnthropicAPIKeyAuthSchemeAuthorizationBearer, key)
 		}, ApplyOverrides: gatewayprovider.BindExecutionHeadersWithModel(ctx, provider, wireModel),
+		ApplyPolicy: func(_ context.Context, payload []byte, inbound http.Header) ([]byte, http.Header, map[string]struct{}, error) {
+			result, policyErr := gatewayprovider.ApplyAnthropicOutboundPolicy(policyCtx, nil, provider, wireModel, payload, inbound)
+			if policyErr != nil {
+				return nil, nil, nil, policyErr
+			}
+			return result.Body, result.Headers, result.FilterSet, nil
+		},
+		CheckFinalBeta: func(_ context.Context, beta string) error {
+			return gatewayprovider.CheckAnthropicBetaHeaderBlock(policyCtx, beta)
+		},
 	})
 	if err != nil {
 		return nil, nil, err
@@ -227,4 +239,24 @@ func (s *OpenAIRequests) ImagesURL(provider *gatewayprovider.ExecutionProvider, 
 	}
 
 	return targetURL, nil
+}
+
+// anthropicPolicyContext returns ctx enriched with group and access snapshots
+// from c.Request.Context() when either is absent on ctx.
+func anthropicPolicyContext(ctx context.Context, c *gin.Context) context.Context {
+	if c == nil || c.Request == nil {
+		return ctx
+	}
+	reqCtx := c.Request.Context()
+	if _, ok := requeststate.GroupFromContext(ctx); !ok {
+		if group, hasGroup := requeststate.GroupFromContext(reqCtx); hasGroup {
+			ctx = requeststate.WithGroup(ctx, group)
+		}
+	}
+	if _, ok := apikey.AccessSnapshotFromContext(ctx); !ok {
+		if access, hasAccess := apikey.AccessSnapshotFromContext(reqCtx); hasAccess {
+			ctx = apikey.WithAccessSnapshot(ctx, access)
+		}
+	}
+	return ctx
 }

@@ -36,8 +36,8 @@ func TestLoadDefaultIdempotencyConfig(t *testing.T) {
 }
 
 // TestLoadBatchImageRetiredSettings supplies retired batch_image sections and
-// environment variables across version 1 and version 3 configuration files.
-// Loading ignores the retired section in memory without rewriting version 3
+// environment variables across version 1 and version 4 configuration files.
+// Loading ignores the retired section in memory without rewriting version 4
 // files on disk, even when legacy interpolation placeholders remain unset.
 func TestLoadBatchImageRetiredSettings(t *testing.T) {
 	for _, tc := range []struct {
@@ -50,8 +50,8 @@ func TestLoadBatchImageRetiredSettings(t *testing.T) {
 			content: "batch_image:\n  enabled: true\n  queue_enabled: true\n  vertex_enabled: true\n  vertex_managed_gcs_bucket: gs://invalid-bucket\n",
 		},
 		{
-			name:      "v3",
-			content:   "config_version: 3\nauth:\n  jwt:\n    secret: \"" + strings.Repeat("a", 32) + "\"\nbatch_image:\n  queue:\n    ready_key: \"\"\n  vertex:\n    project_id: \"${BATCH_IMAGE_UNSET_PROJECT}\"\n    managed_gcs_bucket: \"gs://invalid-bucket\"\n",
+			name:      "v4",
+			content:   "config_version: 4\nauth:\n  jwt:\n    secret: \"" + strings.Repeat("a", 32) + "\"\nbatch_image:\n  queue:\n    ready_key: \"\"\n  vertex:\n    project_id: \"${BATCH_IMAGE_UNSET_PROJECT}\"\n    managed_gcs_bucket: \"gs://invalid-bucket\"\n",
 			keepBytes: true,
 		},
 	} {
@@ -78,6 +78,122 @@ func TestLoadBatchImageRetiredSettings(t *testing.T) {
 			require.Contains(t, ignored, "BATCH_IMAGE_ENABLED")
 			require.Contains(t, ignored, "BATCH_IMAGE_QUEUE_READY_KEY")
 			require.Contains(t, ignored, "BATCH_IMAGE_VERTEX_MANAGED_GCS_BUCKET")
+		})
+	}
+}
+
+// TestLoadOpenAILiveRetiredSettings supplies retired gateway.live,
+// gateway.openai.live (including alongside batch_image), and the retired
+// environment variable across version 1, 2, 3, and 4 configuration files.
+// Legacy versions drop the retired block during upgrade, while version 4
+// prunes it in memory without rewriting disk bytes.
+func TestLoadOpenAILiveRetiredSettings(t *testing.T) {
+	secret := strings.Repeat("a", 32)
+	for _, tc := range []struct {
+		name      string // configuration version scenario
+		content   string // YAML document written to disk
+		keepBytes bool   // assert disk file bytes stay unchanged
+	}{
+		{
+			name:    "v1",
+			content: "gateway:\n  live:\n    max_session_duration_seconds: 1800\n",
+		},
+		{
+			name:    "v2",
+			content: "config_version: 2\nauth:\n  jwt:\n    secret: \"" + secret + "\"\ngateway:\n  openai:\n    live:\n      max_session_duration_seconds: 1800\n",
+		},
+		{
+			name:    "v3",
+			content: "config_version: 3\nauth:\n  jwt:\n    secret: \"" + secret + "\"\ngateway:\n  openai:\n    live:\n      max_session_duration_seconds: 1800\n",
+		},
+		{
+			name:      "v4_with_batch_image",
+			content:   "config_version: 4\nauth:\n  jwt:\n    secret: \"" + secret + "\"\nbatch_image:\n  vertex:\n    project_id: \"${BATCH_IMAGE_UNSET_PROJECT}\"\ngateway:\n  openai:\n    live:\n      max_session_duration_seconds: \"${GATEWAY_LIVE_UNSET_CAP}\"\n",
+			keepBytes: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture := newConfigFixture(t)
+			configFile := filepath.Join(t.TempDir(), "config.yaml")
+			require.NoError(t, os.WriteFile(configFile, []byte(tc.content), 0o600))
+			fixture.Setenv("CONFIG_FILE", configFile)
+			fixture.Setenv("GATEWAY_LIVE_MAX_SESSION_DURATION_SECONDS", "1800")
+			cfg, err := fixture.Load()
+			require.NoError(t, err)
+			disk, readErr := os.ReadFile(configFile)
+			require.NoError(t, readErr)
+			if tc.keepBytes {
+				require.Equal(t, tc.content, string(disk))
+			} else {
+				require.NotContains(t, string(disk), "live:")
+			}
+			ignored := ignoredEnvironmentNames(cfg, nil, func(name string) (string, bool) {
+				v, ok := fixture.values[name]
+				return v, ok
+			})
+			require.Contains(t, ignored, "GATEWAY_LIVE_MAX_SESSION_DURATION_SECONDS")
+		})
+	}
+}
+
+// TestLoadUsageAggregationRecomputeDaysRetired verifies retired
+// usage.aggregation.recompute_days is stripped on v3 upgrade and ignored on v4
+// load without failing unknown-key checks or rewriting the v4 file.
+func TestLoadUsageAggregationRecomputeDaysRetired(t *testing.T) {
+	secret := strings.Repeat("a", 32)
+	content := "config_version: 4\nauth:\n  jwt:\n    secret: \"" + secret + "\"\nusage:\n  aggregation:\n    recompute_days: 2\n"
+	fixture := newConfigFixture(t)
+	configFile := filepath.Join(t.TempDir(), "config.yaml")
+	require.NoError(t, os.WriteFile(configFile, []byte(content), 0o600))
+	fixture.Setenv("CONFIG_FILE", configFile)
+	fixture.Setenv("DASHBOARD_AGGREGATION_RECOMPUTE_DAYS", "5")
+	cfg, err := fixture.Load()
+	require.NoError(t, err)
+	require.NotNil(t, cfg)
+	disk, err := os.ReadFile(configFile)
+	require.NoError(t, err)
+	require.Equal(t, content, string(disk))
+}
+
+// TestLoadOpsWebSocketRetiredSettings verifies retired ops.websocket blocks and
+// OPS_WS_* environment variables are pruned or ignored without failing load.
+func TestLoadOpsWebSocketRetiredSettings(t *testing.T) {
+	secret := strings.Repeat("a", 32)
+	for _, tc := range []struct {
+		name      string
+		content   string
+		keepBytes bool
+	}{
+		{
+			name:    "v3",
+			content: "config_version: 3\nauth:\n  jwt:\n    secret: \"" + secret + "\"\nops:\n  websocket:\n    trust_proxy: true\n",
+		},
+		{
+			name:      "v4",
+			content:   "config_version: 4\nauth:\n  jwt:\n    secret: \"" + secret + "\"\nops:\n  websocket:\n    origin_policy: \"${OPS_WS_UNSET_POLICY}\"\n",
+			keepBytes: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture := newConfigFixture(t)
+			configFile := filepath.Join(t.TempDir(), "config.yaml")
+			require.NoError(t, os.WriteFile(configFile, []byte(tc.content), 0o600))
+			fixture.Setenv("CONFIG_FILE", configFile)
+			fixture.Setenv("OPS_WS_TRUST_PROXY", "true")
+			cfg, err := fixture.Load()
+			require.NoError(t, err)
+			disk, readErr := os.ReadFile(configFile)
+			require.NoError(t, readErr)
+			if tc.keepBytes {
+				require.Equal(t, tc.content, string(disk))
+			} else {
+				require.NotContains(t, string(disk), "websocket:")
+			}
+			ignored := ignoredEnvironmentNames(cfg, nil, func(name string) (string, bool) {
+				v, ok := fixture.values[name]
+				return v, ok
+			})
+			require.Contains(t, ignored, "OPS_WS_TRUST_PROXY")
 		})
 	}
 }
@@ -208,9 +324,6 @@ func TestLoadDefaultDashboardAggregationConfig(t *testing.T) {
 	}
 	if cfg.Usage.Aggregation.DailyRetentionDays != 730 {
 		t.Fatalf("DashboardAgg.Retention.DailyDays = %d, want 730", cfg.Usage.Aggregation.DailyRetentionDays)
-	}
-	if cfg.Usage.Aggregation.RecomputeDays != 2 {
-		t.Fatalf("DashboardAgg.RecomputeDays = %d, want 2", cfg.Usage.Aggregation.RecomputeDays)
 	}
 }
 
@@ -387,16 +500,6 @@ func TestConfigAddressHelpers(t *testing.T) {
 		DBName:   "tokenrouter",
 		SSLMode:  "disable",
 	}
-	if !strings.Contains(dbCfg.DSN(), "password=") {
-	} else {
-		t.Fatalf("DatabaseConfig.DSN() should not include password when empty")
-	}
-
-	dbCfg.Password = "secret"
-	if !strings.Contains(dbCfg.DSN(), "password=secret") {
-		t.Fatalf("DatabaseConfig.DSN() missing password")
-	}
-
 	dbCfg.Password = ""
 	if strings.Contains(dbCfg.DSNWithTimezone("UTC"), "password=") {
 		t.Fatalf("DatabaseConfig.DSNWithTimezone() should omit password when empty")
@@ -454,6 +557,28 @@ func TestDatabaseDSNWithTimezone_WithPassword(t *testing.T) {
 	}
 	if !strings.Contains(got, "TimeZone=UTC") {
 		t.Fatalf("DSNWithTimezone should include TimeZone=UTC: %q", got)
+	}
+}
+
+// TestDatabaseDSNWithTimezone_EscapesSpecialCharacters verifies that libpq
+// special characters (spaces, quotes, backslashes) are single-quoted and
+// escaped while plain tokens remain unquoted.
+func TestDatabaseDSNWithTimezone_EscapesSpecialCharacters(t *testing.T) {
+	d := &DatabaseConfig{
+		Host:     "db.example",
+		Port:     5432,
+		User:     "app",
+		Password: `a b'c\d`,
+		DBName:   "router",
+		SSLMode:  "require",
+	}
+	got := d.DSNWithTimezone("America/New_York")
+	want := `host=db.example port=5432 user=app password='a b\'c\\d' dbname=router sslmode=require TimeZone=America/New_York`
+	if got != want {
+		t.Fatalf("DSNWithTimezone() = %q, want %q", got, want)
+	}
+	if got := EscapeLibpqValue(""); got != "''" {
+		t.Fatalf("EscapeLibpqValue(empty) = %q, want ''", got)
 	}
 }
 

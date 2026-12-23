@@ -11,7 +11,7 @@
 - [认证与安全机制](#认证与安全机制)：各类凭据的授权范围与外部支付管理集成。
 - [关键业务接口约定](#关键业务接口约定)：
   - [身份登录与 One Tap](#身份登录与-one-tap)、[API Key 结算策略](#api-key-结算策略)、[API Key 凭据轮换](#api_key_rotation)。
-  - [分组协议、价格与路由策略](#分组协议价格与路由策略)、[提供商管理、测试与调度诊断](#提供商管理测试与调度诊断)、[创作台接口与管理设置](#创作台接口与管理设置)。
+  - [Codex 模型发现](#codex_model_discovery)、[分组协议、价格与路由策略](#分组协议价格与路由策略)、[提供商管理、测试与调度诊断](#提供商管理测试与调度诊断)、[创作台接口与管理设置](#创作台接口与管理设置)。
   - [支付管理恢复](#payment_admin_recovery)、[用户专属充值倍率与下单校验](#personal_recharge_multiplier_api)、[订阅自助撤销](#subscription_self_revoke_api)、[使用记录后台导出与统计筛选](#usage_export_tasks_api)。
   - [公告接口](#announcement_api)、[社交分享封面](#social_share_image)、[站点页面](#site_pages)、[备份与系统维护](#备份与系统维护)、[SystemOne 与 MCP OAuth 入口](#systemone-与-mcp-oauth-入口)。
 - [面板命令幂等](#write_idempotency)：幂等键构成、重放、冲突和存储故障策略。
@@ -65,7 +65,7 @@ RequestLogger
 | `/api/v3/contents/generations/tasks*`、`/v3/contents/generations/tasks*`、`/v1/contents/generations/tasks*` | TokenRouter API Key | `gateway`：显式启用 Seedance 的 OpenAI API Key 可创建 Ark 任务，并按创建时归属查询或删除任务 |
 | `/v1beta/*` | TokenRouter API Key | `gateway`：Gemini 原生模型 URL、生成、流式生成和 token 统计 |
 | `/antigravity/*` | TokenRouter API Key（强制平台） | `gateway`：Antigravity 专用 Claude 和 Gemini 入口及管理自省接口 |
-| `/backend-api/codex/*` | TokenRouter API Key | `gateway`：Codex Responses、Realtime 和 sideband 兼容入口 |
+| `/backend-api/codex/*` | TokenRouter API Key | `gateway`：Codex Responses 与 Alpha Search 兼容入口 |
 | `/api/v1/pages/*` 等页面路由 | 按页面类型使用用户或管理员 JWT（公开图片除外） | `site`：服务端生成或读取的站点页面、pricing、账单和管理页面数据 |
 
 ### 模块边界与通用约定
@@ -95,7 +95,7 @@ RequestLogger
 | 凭据 | 传递位置 | 授权范围 |
 | --- | --- | --- |
 | JWT access token | 面板 `Authorization: Bearer`，少数 WebSocket 用子协议 | 校验用户状态、token version 及可选会话绑定；管理员路由另校验角色 |
-| Refresh token | `/api/v1/auth/refresh` 及 logout 约定 payload 或 cookie | 仅用于令牌轮换和撤销，不可直接访问业务资源 |
+| Refresh token | `/api/v1/auth/refresh` 及 logout 的 JSON 请求体（不读 cookie） | 仅用于令牌轮换和撤销，不可直接访问业务资源 |
 | TokenRouter API Key | 网关 `Authorization: Bearer`、`x-api-key`，Gemini 入口另支持 `x-goog-api-key` | 校验 Key、用户与团队、分组、IP、额度、订阅和资源归属；通用网关拒绝 query 参数传 Key |
 | OAuth 与 pending 补全状态 | auth callback 与补全接口 | 由 provider state、浏览器会话、一次性完成码和过期时间共同约束 |
 | Google GIS ID Token | `/api/v1/auth/oauth/google/one-tap` 请求体 | 经官方验证器校验后，提取 `sub` 和已验证邮箱进入 Google 身份或 pending 流程，仅限该接口使用 |
@@ -157,10 +157,24 @@ RequestLogger
 - 错误处理：非正整数 ID 返回 `400`；Key 不存在、不属于当前用户或系统托管统一返回 `404`；团队 Key 返回与编辑操作一致的团队上下文错误；读取后被并发修改返回 `409 API_KEY_ROTATION_CONFLICT`，调用方须刷新后重试。
 - 领域语义：配置与用量保留、缓存失效及并发轮换规则见 [API Key 凭据轮换](../domains/identity_and_tenancy.md#api_key_rotation)。
 
+<a id="codex_model_discovery"></a>
+### Codex 模型发现
+
+`GET /v1/models` 与裸 `GET /models` 复用 Key 鉴权、权益检查和本地目录，响应标记 `Cache-Control: private, no-store`。[分组开关与清单字段](model_catalog_and_marketplace.md#codex_model_catalog)只控制额外的 Codex 表示。
+
+| 条件 | 行为 |
+| --- | --- |
+| 普通请求 | 保留标准 `object` 与 `data` |
+| 合法 `client_version` 且识别为 Codex 官方客户端，或同版本自定义 app-server 的 Originator 与 UA 配对 | 在标准响应中追加 `models`。无合格条目或完整 JSON 超过 1 MiB 时省略该字段，允许客户端回退 |
+| 显式 `?format=codex`，优先于自动识别 | 仅返回 `models` 数组，无合格条目返回空数组。全部可见分组关闭时返回 403 `CODEX_MODEL_CATALOG_DISABLED`。无需身份提示，不受自动发现体积限制 |
+| 清单目录或属性解析失败 | 返回 503 `MODEL_ATTRIBUTES_UNAVAILABLE` |
+
+客户端标识只参与格式协商。清单不代理上游，`/backend-api/codex/models` 保留 404。
+
 ### 分组协议、价格与路由策略
 
 - 分组协议：分组无 `platform`、`is_default` 及平台筛选；用 `allowed_protocols`、`protocol_fallbacks`（缺键=自动、空数组=仅原生、非空=有序目标）与 `responses_image_policy`，提供商用 `credentials.upstream_protocols`。
-- 兼容与能力查询：`allowed_client_protocols`、旧媒体/Live 开关与提供商文本路由仅作输入兼容，响应和导出统一用新结构。`GET /api/v1/admin/protocol-capabilities` 返回只读协议与转换目录，见[统一协议能力](protocol_capabilities.md)。
+- 兼容与能力查询：`allowed_client_protocols`、旧媒体开关与提供商文本路由仅作输入兼容，响应和导出统一用新结构。`GET /api/v1/admin/protocol-capabilities` 返回只读协议与转换目录，见[统一协议能力](protocol_capabilities.md)。
 - 路由策略与门禁：分组映射用 `routing_policy.model_mapping`（`Record<string,string>`），白名单用 `allowed_models`（`string[]`），均无平台层级。门禁拒绝返回协议 403，未实现入口返回 404。
 - 共享价格配置：`/api/v1/admin/pricing/configs` 及 `/:id` 维护共享价卡。共享价卡和提供商成本价卡均无 `platform`，模型规则统一查重，未知字段返回 400。
 - `reference_model` 规则：价格与属性规则可引用同配置另一具体模型的生效价格（成本条目禁用）；与覆盖字段并存、含通配符或命中映射来源时返回 `400 INVALID_MODEL_REFERENCE`（价格允许 `billing_mode=token` 占位，属性实际路线仍在 `target`）。
@@ -318,7 +332,7 @@ RequestLogger
 
 ### 备份与系统维护
 
-`/api/v1/admin/backups`（`backup`）和 `/api/v1/admin/system`（`ops`）需管理员身份和 step-up；恢复操作复核密码、校验 ID 并使用幂等 envelope。旧 data management 路由保留为已下线错误响应。
+`/api/v1/admin/backups`（`backup`）和 `/api/v1/admin/system`（`ops`）需管理员身份和 step-up；恢复操作复核密码、校验 ID 并使用幂等 envelope。旧 `/api/v1/admin/data-management/*any` 折叠为单条 `410 Gone` 响应，不暴露于 `adminapi`/MCP 目录。
 
 ### SystemOne 与 MCP OAuth 入口
 
@@ -331,8 +345,8 @@ RequestLogger
 需要幂等保护的用户和管理员写接口共用同一幂等协调机制（由 `idempotency` 负责认领、指纹、重放、冲突、退避和响应存储）。
 
 - 键构成与冲突：命令身份由业务 scope、操作者范围、HTTP 方法、路由和 `Idempotency-Key` 组成；同键不同 payload 触发指纹冲突。
-- 响应头与保存：重放响应带 `X-Idempotency-Replayed: true`，处理中或退避中返回 `Retry-After`；存储响应按 UTF-8 截断并脱敏，TTL 与 observe-only 由协调器配置控制。
-- 存储故障策略：用户侧和默认管理员接口在存储不可用时拒绝请求（fail-close）；显式启用降级模式的管理员操作可继续执行并返回 `X-Idempotency-Degraded: store-unavailable`。
+- 响应头与保存：重放响应带 `X-Idempotency-Replayed: true`，处理中或退避中返回 `Retry-After`；响应脱敏后保存，超长响应写入占位 JSON `{"_omitted":true,"reason":"response_too_large"}`（实时响应仍完整返回），TTL 与 observe-only 由协调器控制。
+- 存储故障策略：用户侧与管理员幂等接口均仅采用 fail-close 语义，存储不可用或记录解码失败时拒绝请求，不提供 fail-open 降级模式。
 - 分层与停机：面板命令幂等与 billing 资金事务去重是两层独立保护；维护操作锁拥有独立全局范围与续租机制。应用停机时等待幂等清理 worker 退出后才关闭数据库。
 
 <a id="response_errors"></a>
@@ -443,6 +457,11 @@ RequestLogger
 | `/v1/images/batches` 及其全部子路径（含无 `/v1` 前缀别名） | `404` | 同步生图使用 `/v1/images/generations`、`/v1/images/edits` 或 Gemini `:generateContent`；控制台异步生图使用创作台 `/api/v1/creative/*` |
 | 分组 `allow_batch_image_generation`、协议 `image_batches`、上游协议 `gemini_batch_generate_content` / `vertex_batch_prediction` | `400` | 无 |
 | 价格配置 `batch_image_discount_multiplier`、`batch_image_hold_multiplier` | `400` | 无 |
+| `POST /v1/live`、`GET /v1/live/:call_id`、`POST /backend-api/codex/realtime/calls`、`GET /backend-api/codex/:call_id` | `404` | 无（OpenAI Live 已移除；xAI Grok 实时语音仍保留 `GET /v1/realtime`） |
+| `GET /api/v1/admin/groups/live-capability` | 已从路由/OpenAPI/MCP 移除；命中 `/api/v1/admin/groups/:id` 按非法 ID 返回 `400` | 无 |
+| 分组 `allow_live`、协议 `openai_live` | `400` | 无（`tokenrouter-data` v2 归档导入会自动忽略 OpenAI OAuth 中的旧 `openai_live`） |
+| `/api/v1/admin/data-management/*`（原 17 条路由） | `410` | 折叠为单条通配 `410 Gone`（不入 MCP 目录）；改用 `/api/v1/admin/backups` |
+| `GET /api/v1/admin/ops/ws/qps` | `404` | 改用 `GET /api/v1/admin/ops/realtime-traffic` 等 HTTP 轮询接口 |
 
 <a id="product_name_compatibility"></a>
 ## 产品名称兼容
@@ -450,7 +469,6 @@ RequestLogger
 - 数据导入导出：提供商和代理导出使用 `type=tokenrouter-data`、`version=2`；导入兼容 `type=sub2api-data` 的 v2 文件，拒绝 v1、缺版本或含不支持字段的文件，不因此重新启用旧账号集合。
 - 关联请求头：网关响应同时输出同值的 `X-TokenRouter-Request-ID` 和 `X-Sub2API-Request-ID`；入口会剥离这两个内部头，调用方无法指定内部身份，也不会透传给上游。`X-Client-Request-ID` 用法不变。
 - Grok 缓存头：Grok 请求缓存开关优先读取 `X-TokenRouter-Grok-Client-Tool-Cache`（显式关闭优先），缺失时兼容 `X-Sub2API-Grok-Client-Tool-Cache`，二者仅本地生效。
-- Ops WebSocket：优先协商 `tokenrouter-admin`，兼容 `sub2api-admin`；JWT 继续通过独立 `jwt.<token>` 项提供且不回显。
 - 浏览器存储键：语言设置和登录协议确认使用 `tokenrouter_` 前缀。新键无值时复制旧键值（协议仍按 revision 判定）；新键已有值或撤回记录时以新键为准。可重建缓存直接使用新名，旧缓存自然失效。
 
 ## 新增接口检查清单

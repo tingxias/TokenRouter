@@ -137,19 +137,16 @@ export interface Group {
   claude_code_only: boolean // Claude Code admission restriction.
   claude_code_allowed_clients?: ClaudeCodeClientType[] // Permitted official Claude Code surfaces.
   fallback_group_id: number | null // Client restriction fallback group.
-  fallback_group_id_on_invalid_request: number | null // Invalid-request fallback group identifier.
   unavailable_fallback_group_id: number | null // Unavailable-group fallback identifier.
   // Each protocol_fallbacks entry contains ordered alternatives for its client protocol.
   // Consumers retain the returned order when displaying or editing the group's conversion
   // preferences.
   protocol_fallbacks?: Partial<Record<ProtocolID, ProtocolID[]>> // Ordered protocol fallback choices.
-  responses_image_policy?: 'inherit' | 'enabled' | 'disabled' | 'block' // Responses image admission policy.
+  responses_image_policy?: ResponsesImagePolicy // Responses image admission policy.
   allowed_protocols: ProtocolID[] // Admitted client protocol identifiers.
   // Deprecated OpenAI Messages compatibility switch; consumers use allowed_protocols when
   // deciding which protocols are enabled.
   allow_messages_dispatch?: boolean // Messages dispatch compatibility switch.
-  // OpenAI Live request switch.
-  allow_live: boolean // Live API admission switch.
   default_mapped_model?: string // Default mapped model identifier.
   availability_probe_config?: GroupAvailabilityProbeConfig // Group availability probe settings.
   require_oauth_only: boolean // OAuth credential admission requirement.
@@ -157,6 +154,14 @@ export interface Group {
   created_at: string // Record creation timestamp.
   updated_at: string // Record update timestamp.
 }
+
+// RESPONSES_IMAGE_POLICIES lists the supported Responses image-tool admission modes
+// shared by groups and provider overrides.
+export const RESPONSES_IMAGE_POLICIES = ['inherit', 'enabled', 'disabled', 'block'] as const
+
+// ResponsesImagePolicy represents inherited, enabled, disabled, or stripped
+// Responses image-tool handling.
+export type ResponsesImagePolicy = (typeof RESPONSES_IMAGE_POLICIES)[number]
 
 // GroupOpenAIFastPolicy selects group acceleration behavior and takes precedence over the
 // compatibility boolean switch.
@@ -293,7 +298,6 @@ export interface CreateGroupRequest {
   claude_code_only?: boolean // Claude Code admission restriction.
   claude_code_allowed_clients?: ClaudeCodeClientType[] // Permitted official Claude Code surfaces.
   fallback_group_id?: number | null // Client restriction fallback group.
-  fallback_group_id_on_invalid_request?: number | null // Invalid-request fallback group identifier.
   unavailable_fallback_group_id?: number | null // Unavailable-group fallback identifier.
   mcp_xml_inject?: boolean // Antigravity MCP XML injection.
   supported_model_scopes?: string[] // Supported model family identifiers.
@@ -301,10 +305,9 @@ export interface CreateGroupRequest {
   availability_probe_config?: GroupAvailabilityProbeConfig // Group availability probe settings.
   protocol_fallbacks?: Partial<Record<ProtocolID, ProtocolID[]>> // Ordered protocol fallback choices.
   default_image_model?: string // Blank inherits the gateway image model.
-  responses_image_policy?: 'inherit' | 'enabled' | 'disabled' | 'block' // Responses image admission policy.
+  responses_image_policy?: ResponsesImagePolicy // Responses image admission policy.
   allowed_protocols?: ProtocolID[] // Admitted client protocol identifiers.
   allow_messages_dispatch?: boolean // Messages dispatch compatibility switch.
-  allow_live?: boolean // Live API admission switch.
   default_mapped_model?: string // Default mapped model identifier.
   model_routing?: Record<string, number[]> | null // Provider assignments by model.
   model_routing_enabled?: boolean // Model-specific routing switch.
@@ -355,7 +358,6 @@ export interface UpdateGroupRequest {
   claude_code_only?: boolean // Claude Code admission restriction.
   claude_code_allowed_clients?: ClaudeCodeClientType[] // Permitted official Claude Code surfaces.
   fallback_group_id?: number | null // Client restriction fallback group.
-  fallback_group_id_on_invalid_request?: number | null // Invalid-request fallback group identifier.
   unavailable_fallback_group_id?: number | null // Unavailable-group fallback identifier.
   mcp_xml_inject?: boolean // Antigravity MCP XML injection.
   supported_model_scopes?: string[] // Supported model family identifiers.
@@ -363,10 +365,9 @@ export interface UpdateGroupRequest {
   availability_probe_config?: GroupAvailabilityProbeConfig // Group availability probe settings.
   protocol_fallbacks?: Partial<Record<ProtocolID, ProtocolID[]>> // Ordered protocol fallback choices.
   default_image_model?: string // Blank inherits the gateway image model.
-  responses_image_policy?: 'inherit' | 'enabled' | 'disabled' | 'block' // Responses image admission policy.
+  responses_image_policy?: ResponsesImagePolicy // Responses image admission policy.
   allowed_protocols?: ProtocolID[] // Admitted client protocol identifiers.
   allow_messages_dispatch?: boolean // Messages dispatch compatibility switch.
-  allow_live?: boolean // Live API admission switch.
   default_mapped_model?: string // Default mapped model identifier.
   model_routing?: Record<string, number[]> | null // Provider assignments by model.
   model_routing_enabled?: boolean // Model-specific routing switch.

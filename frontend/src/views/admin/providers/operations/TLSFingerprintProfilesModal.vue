@@ -21,7 +21,7 @@
       <div
         class="rounded-surface border border-gray-200 bg-surface-subtle p-4 dark:border-dark-600"
       >
-        <div class="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+        <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div>
             <div class="flex items-center gap-2">
               <Icon name="beaker" size="sm" class="text-gray-600 dark:text-dark-300" />
@@ -314,10 +314,7 @@
         v-else
         class="max-h-96 overflow-auto rounded-control border border-gray-200 dark:border-dark-600"
       >
-        <table
-          :aria-busy="loading"
-          class="min-w-full divide-y divide-gray-200 dark:divide-dark-700"
-        >
+        <table :aria-busy="loading" class="min-w-full divide-y divide-black/6 dark:divide-dark-700">
           <thead class="sticky top-0 bg-surface">
             <tr>
               <th class="px-3 py-2 text-left text-xs font-medium text-gray-500 dark:text-gray-400">
@@ -338,7 +335,7 @@
             </tr>
           </thead>
           <TableSkeletonBody v-if="loading" :columns="5" cell-class="px-3 py-2" />
-          <tbody v-else class="divide-y divide-gray-200 bg-surface dark:divide-dark-700">
+          <tbody v-else class="divide-y divide-black/6 bg-surface dark:divide-dark-700">
             <tr v-for="profile in profiles" :key="profile.id" class="hover:bg-surface-hover">
               <td class="px-3 py-2">
                 <div class="font-medium text-gray-900 dark:text-white text-sm">
@@ -446,13 +443,9 @@
             </button>
             <p class="text-xs text-gray-500 dark:text-gray-400">
               {{ t('admin.tlsFingerprintProfiles.form.pasteYamlHint') }}
-              <a
-                href="https://tls.sub2api.org"
-                target="_blank"
-                rel="noopener noreferrer"
-                class="text-link"
-                >{{ t('admin.tlsFingerprintProfiles.form.openCollector') }}</a
-              >
+              <button type="button" class="text-link" @click="closeFormModal">
+                {{ t('admin.tlsFingerprintProfiles.form.openCollector') }}
+              </button>
             </p>
           </div>
         </div>

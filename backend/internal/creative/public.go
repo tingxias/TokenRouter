@@ -8,10 +8,12 @@ import (
 
 	"github.com/TokenFlux/TokenRouter/internal/billing"
 	"github.com/TokenFlux/TokenRouter/internal/billing/pricing"
+	gatewayimage "github.com/TokenFlux/TokenRouter/internal/gateway/image"
 	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry"
 	infraerrors "github.com/TokenFlux/TokenRouter/internal/pkg/apperror"
 	"github.com/TokenFlux/TokenRouter/internal/protocol"
 	"github.com/TokenFlux/TokenRouter/internal/routing"
+	"github.com/TokenFlux/TokenRouter/internal/routing/accessview"
 )
 
 // public.go provisions personal image tasks, resolves creation pricing, and
@@ -26,13 +28,9 @@ import (
 // failures request release recovery for the persisted task while preserving
 // prompt and media privacy by storing only SHA-256 digests in PostgreSQL.
 
-// Platform names select image routes and adapters; MIME and input-size limits
-// govern task defaults, PNG masks, and encoded Gemini request admission.
+// MIME and input-size limits govern task defaults, PNG masks, and encoded
+// Gemini request admission.
 const (
-	PlatformOpenAI = "openai"
-	PlatformGemini = "gemini"
-	PlatformGrok   = "grok"
-
 	DefaultCreativeResponseMime = "image/png"
 
 	MaxCreativeMaskBytes         = 4 << 20
@@ -82,12 +80,11 @@ type GroupView struct {
 	// client restricted group flag
 	ClaudeCodeOnly bool
 	// IsExclusive supplies the user binding check, while Active and
-	// AllowImageGeneration gate creative admission. Discovery and submission
-	// require these current group flags before a model can create funded work.
-	// IsExclusive is exclusive group binding flag; AllowImageGeneration is group
-	// image admission enabled flag; Active is current group active flag
-	IsExclusive, AllowImageGeneration, Active bool
-	RateMultiplier                            float64 // group default price multiplier
+	// AllowsProtocol gate creative admission. Discovery and submission require
+	// an active group admitting an image-capable protocol before a model can
+	// create funded work.
+	IsExclusive, Active bool
+	RateMultiplier      float64 // group default price multiplier
 	// Operations and ProtocolFallbacks retain the supplied route maps;
 	// RoutingPolicy is cloned by each query. Callers keep the supplied maps
 	// stable while model and operation eligibility is resolved.
@@ -97,7 +94,7 @@ type GroupView struct {
 	// group protocol conversion route rules
 	ProtocolFallbacks map[protocol.ProtocolID][]protocol.ProtocolID
 	// current group model routing policy
-	RoutingPolicy routing.GroupRoutingPolicy
+	RoutingPolicy accessview.GroupRoutingPolicy
 	// ModelsList contains enabled custom request names included in finite
 	// administrator candidates. Queries keep this supplied slice stable while
 	// combining it with provider and policy names.
@@ -117,48 +114,13 @@ type GroupReader interface {
 	ListActive(context.Context) ([]GroupView, error)
 }
 
-// CatalogProvider supplies a provider scheduling state, platform, model
-// mappings, and protocol capabilities.
-type CatalogProvider interface {
-	// SupportsImageGIF reports the provider's animation switch and endpoint mode.
-	// Model format support is resolved separately; this method cannot grant a
-	// model capability missing from its final-route attributes.
-	SupportsImageGIF(protocol.ProtocolID) bool
-
-	// PlatformID returns the provider platform used to select creative image
-	// adapter rules.
-	PlatformID() string
-	// ResolveProtocol returns the actual upstream protocol for this image operation.
-	ResolveProtocol(protocol.ProtocolID, map[protocol.ProtocolID][]protocol.ProtocolID, protocol.ImageIntent) (protocol.ProtocolID, bool)
-	// IsSchedulable reports whether the provider current scheduling state permits
-	// creative route discovery.
-	IsSchedulable() bool
-	// GetModelMapping returns configured provider mapping names used for finite
-	// candidate generation. Actual admission still resolves each candidate and
-	// checks provider support, protocols, group restrictions, and image output.
-	GetModelMapping() map[string]string
-	// GetConfiguredRequestModels returns concrete provider candidate names from
-	// prepared execution rules. A candidate contributes discovery input, while
-	// model resolution separately verifies scheduling, support, protocol routing,
-	// and image capability.
-	GetConfiguredRequestModels() []string
-	// ResolveMappedModel applies one provider model mapping and reports whether
-	// it matched. Creative route construction retains nonblank mapped spelling
-	// and uses the requested name when that spelling is blank.
-	ResolveMappedModel(string) (string, bool)
-	// IsModelSupported reports provider admission for a group-mapped request
-	// name. A rejected provider contributes no operation or parameter
-	// observations to the resolved creative model route for that name.
-	IsModelSupported(string) bool
-}
-
 // ProviderReader reads eligible group/platform candidates for creative model
 // and image capability resolution.
 type ProviderReader interface {
 	// ListSchedulableByGroupIDAndPlatform returns candidates for one selected
 	// group and platform. A creative query reads each enabled platform list once
 	// and reuses it across concrete model resolution.
-	ListSchedulableByGroupIDAndPlatform(context.Context, int64, string) ([]CatalogProvider, error)
+	ListSchedulableByGroupIDAndPlatform(context.Context, int64, string) ([]gatewayimage.CatalogProvider, error)
 }
 
 // UserRateReader supplies optional user-specific balance rates used by
@@ -278,6 +240,11 @@ type Public struct {
 	// pricing mode and unmultiplied base rates for a group and billing model.
 	// When nil, Public falls back to ImageUnitPrice in image mode.
 	ModelPricing func(context.Context, *GroupView, string, []string) (CreativeModelPricingQuote, bool)
+	// EstimateTokenBaseCost optionally prices an estimated multimodal token hold
+	// through the unified billing calculator (honoring context tiers, calendar
+	// and time pricing, service tier, and reasoning effort). When nil or false,
+	// ResolveCreativePricing falls back to EstimateCreativeTokenBaseCostUSD.
+	EstimateTokenBaseCost func(ctx context.Context, group *GroupView, billingModel, serviceTier, thinkingLevel string, usage gatewayimage.TokenUsage, outputCount int) (float64, bool)
 	// ModelDisplayName optionally returns the catalog display title for a
 	// resolved model identity when route attributes omit DisplayName.
 	ModelDisplayName func(string) string
@@ -300,7 +267,7 @@ type Public struct {
 // CreativePricingSnapshot records selected pricing mode, base unit/estimated
 // hold amount, source multipliers, and estimated user cost at task creation.
 type CreativePricingSnapshot struct {
-	ImageUsage                 *billing.ImageUsage // Frozen quality and source prices.
+	ImageUsage                 *pricing.ImageUsage // Frozen quality and source prices.
 	PricingMode                string              // image, per_request, or token
 	BillingModel               string              // resolved pricing model identity
 	BaseUnitPrice              float64             // USD per image/request, or estimated token base USD
@@ -308,6 +275,17 @@ type CreativePricingSnapshot struct {
 	BalanceRateMultiplier      float64             // saved balance price multiplier
 	PlanGroupRateEnabled       bool                // plan group multiplier enabled flag
 	EstimatedCost              float64             // USD
+}
+
+// AllowsImageGeneration reports whether the group's explicit protocol policy
+// admits an image-capable client protocol.
+func (g *GroupView) AllowsImageGeneration() bool {
+	if g == nil || g.AllowsProtocol == nil {
+		return false
+	}
+	return g.AllowsProtocol(protocol.ProtocolImagesGenerations) ||
+		g.AllowsProtocol(protocol.ProtocolImagesEdits) ||
+		g.AllowsProtocol(protocol.ProtocolGeminiGenerateContent)
 }
 
 // warn sends a creative request event and attributes to Observe synchronously.
@@ -439,6 +417,7 @@ func (s *Public) CreateRun(ctx context.Context, scope CreativeRunScope, params C
 		BillingModel:         pricing.BillingModel,
 		Operation:            validated.Operation,
 		Platform:             validated.Platform,
+		InputCount:           len(validated.Sources),
 		RequestedOutputCount: validated.OutputCount,
 		ImageSize:            validated.ImageSize,
 		AspectRatio:          validated.AspectRatio,
@@ -504,8 +483,21 @@ func (s *Public) CreateRun(ctx context.Context, scope CreativeRunScope, params C
 		return nil, err
 	}
 	if err := s.Repo.SetCreativeRunProvisioningPhase(ctx, run.RunID, CreativeProvisioningPhaseEnqueued); err != nil {
-		s.FailRunAfterCreateError(ctx, run, "PROVISIONING_PHASE_FAILED", err)
+		// Queue admission already succeeded, so do not force release_pending; leave
+		// the pending provision outbox to advance the phase idempotently once claimed.
+		s.warn("creative.provisioning_phase_enqueued_failed",
+			"run_id", run.RunID,
+			"error", err,
+		)
 		return nil, err
+	}
+	if err := s.Results.CompleteCreativeOutbox(ctx, run.RunID, CreativeRunOutboxProvision); err != nil {
+		// Best-effort completion: the task is already enqueued and a remaining
+		// pending provision row converges safely when claimed after the grace window.
+		s.warn("creative.provision_outbox_complete_failed",
+			"run_id", run.RunID,
+			"error", err,
+		)
 	}
 	out, err := s.Results.GetRunPublic(ctx, run.RunID)
 	if err != nil {
@@ -528,11 +520,12 @@ func (s *Public) FailRunAfterCreateError(ctx context.Context, run *CreativeRun, 
 	if run == nil {
 		return
 	}
-	message := SanitizeCreativeMessage(cause.Error())
+	message := gatewayimage.SanitizeMessage(cause.Error())
 	if err := s.Repo.TransitionCreativeRunStatus(ctx, run.RunID, CreativeRunStatusReleasePending, CreativeRunTransitionOptions{
 		ErrorCode:           &code,
 		ErrorMessage:        &message,
 		ReleaseTargetStatus: CreativeRunStatusFailed,
+		ClearIdempotencyKey: true,
 	}); err != nil {
 		s.warn("creative.create_failure_mark_failed",
 			"run_id", run.RunID,
@@ -559,7 +552,7 @@ func (s *Public) SaveRunTransient(ctx context.Context, run *CreativeRun, validat
 	if s.TransientStore == nil {
 		return errors.New("creative transient store is not configured")
 	}
-	payload := &CreativeRunPayload{
+	payload := &gatewayimage.TaskPayload{
 		FrameCount: run.FrameCount, FrameDurationMS: run.FrameDurationMS,
 		RunID:              run.RunID,
 		UserID:             run.UserID,
@@ -642,7 +635,7 @@ func (s *Public) ResolveModelPricingQuote(ctx context.Context, group *GroupView,
 		}
 	}
 	return CreativeModelPricingQuote{
-		Mode:         CreativePricingModeImage,
+		Mode:         string(pricing.BillingModeImage),
 		BillingModel: billingModel,
 		UnitPrice:    unit,
 		ImagePrices:  prices,
@@ -693,10 +686,10 @@ func (s *Public) ResolveCreativePricing(ctx context.Context, userID int64, valid
 	mode := NormalizeCreativePricingMode(quote.Mode)
 	baseUnitPrice := 0.0
 	estimatedCost := 0.0
-	var image *billing.ImageUsage
+	var image *pricing.ImageUsage
 
 	switch mode {
-	case CreativePricingModeToken:
+	case string(pricing.BillingModeToken):
 		peak := 1.0
 		if quote.TokenRates != nil && quote.TokenRates.PeakMultiplier > 0 {
 			peak = quote.TokenRates.PeakMultiplier
@@ -728,9 +721,14 @@ func (s *Public) ResolveCreativePricing(ctx context.Context, userID int64, valid
 			FrameCount:    validated.FrameCount,
 		})
 		baseUnitPrice = EstimateCreativeTokenBaseCostUSD(quote.TokenRates, reserveTokens)
+		if s.EstimateTokenBaseCost != nil {
+			if estimated, ok := s.EstimateTokenBaseCost(ctx, group, pricingModel, "", validated.ThinkingLevel, reserveTokens, validated.OutputCount); ok {
+				baseUnitPrice = estimated
+			}
+		}
 		estimatedCost = baseUnitPrice * effective
 
-	case CreativePricingModePerRequest:
+	case string(pricing.BillingModePerRequest):
 		baseUnitPrice = quote.UnitPrice
 		estimatedCost = baseUnitPrice * effective
 
@@ -757,11 +755,13 @@ func (s *Public) ResolveCreativePricing(ctx context.Context, userID int64, valid
 			image = &selection
 		}
 		baseUnitPrice = resolvedUnitPrice
-		estimatedCost = resolvedUnitPrice * float64(validated.OutputCount) * float64(max(1, validated.FrameCount)) * effective
-	}
-
-	if image != nil {
-		estimatedCost += float64(image.Inputs) * image.InputUnit * effective
+		estimatedCost = ComputeImageBaseAmountUSD(ImageBaseCostInput{
+			ImageUsage:          image,
+			BaseUnitPrice:       resolvedUnitPrice,
+			OutputCount:         validated.OutputCount,
+			RequestedFrameCount: validated.FrameCount,
+			UseRequestedFrames:  true,
+		}).BaseAmountUSD * effective
 	}
 	return &CreativePricingSnapshot{
 		ImageUsage:                 image,

@@ -9,7 +9,7 @@ import (
 	egressprovider "github.com/TokenFlux/TokenRouter/internal/egress/provider"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/requeststate"
 	"github.com/TokenFlux/TokenRouter/internal/protocol"
-	"github.com/TokenFlux/TokenRouter/internal/protocol/convert"
+	"github.com/TokenFlux/TokenRouter/internal/protocol/ir"
 	openaiwire "github.com/TokenFlux/TokenRouter/internal/protocol/openai"
 	"github.com/TokenFlux/TokenRouter/internal/provider"
 	"github.com/TokenFlux/TokenRouter/internal/provider/modelrules"
@@ -106,21 +106,6 @@ func (r *QoderRuntime) Executor() *qoder.Executor {
 	return r.executor
 }
 
-// PrepareQoderTarget returns the shared executor and one attempt input with
-// legacy Responses ingress normalized, provider model mapped, stream flag
-// extracted, and cached attribute and ConversionDialect resolvers bound onto
-// Target. Normalization failures stay recorded on Target.IngressError so
-// Executor.Execute surfaces them as local RequestError rejections.
-func (r *QoderRuntime) PrepareQoderTarget(
-	metadata qoder.RequestMetadata,
-	value *provider.Record,
-	body []byte,
-	wire protocol.ProtocolID,
-	responseModel string,
-) (upstream.Executor, upstream.AttemptInput) {
-	return r.PrepareQoderTargetWithContext(context.Background(), metadata, value, body, wire, responseModel)
-}
-
 // PrepareQoderTargetWithContext prepares one Qoder attempt while reading
 // out-of-band client model, group-mapped model, and streaming hints from ctx
 // when the raw client JSON omits top-level model or stream fields. Payloads
@@ -211,10 +196,10 @@ func (r *QoderRuntime) PrepareQoderTargetWithContext(
 	}
 
 	target.Attributes = resolveCachedAttributes
-	target.Dialect = func(ctx context.Context, model string, clientWire protocol.ProtocolID) (convert.Dialect, error) {
+	target.Dialect = func(ctx context.Context, model string, clientWire protocol.ProtocolID) (ir.Dialect, error) {
 		baseRes, err := resolveCachedAttributes(ctx, model, clientWire)
 		if err != nil {
-			return convert.Dialect{}, err
+			return ir.Dialect{}, err
 		}
 		adjusted := baseRes.ForRequest(ModelRequestState(mappedBody))
 		execTarget := NewExecutionProvider(value)

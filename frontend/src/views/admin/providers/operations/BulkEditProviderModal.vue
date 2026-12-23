@@ -372,6 +372,24 @@
             />
           </BulkApplyField>
 
+          <BulkApplyField
+            v-if="allGemini"
+            id="bulk-edit-gemini-mixed-tools"
+            v-model="enableGeminiMixedTools"
+            :label="t('admin.providers.gemini.mixedTools.title')"
+            :hint="t('admin.providers.gemini.mixedTools.hint')"
+            apply-testid="bulk-edit-gemini-mixed-tools-apply"
+          >
+            <template #control>
+              <Toggle
+                id="bulk-edit-gemini-mixed-tools-toggle"
+                v-model="geminiMixedToolsEnabled"
+                data-testid="bulk-edit-gemini-mixed-tools-toggle"
+                :aria-label="t('admin.providers.gemini.mixedTools.title')"
+              />
+            </template>
+          </BulkApplyField>
+
           <template
             v-if="
               targetSelectedPlatforms.length === 1 &&
@@ -782,10 +800,15 @@ import ProviderProtocolSelector from '../../../../components/provider/ProviderPr
 import ClaudeCodeClientTypesSelector from '@/components/admin/ClaudeCodeClientTypesSelector.vue'
 import { loadProtocolCatalog, nativeProtocolOptions } from '@/api/admin/protocolCapabilities'
 import {
+  supportsTLSFingerprint,
+  supportsTLSFingerprintCapability,
+} from '../form-model/providerFormDraft'
+import {
   ALL_CLAUDE_CODE_CLIENT_TYPES,
   normalizeClaudeCodeClientTypes,
   type ClaudeCodeClientType,
-} from '@/api/admin/providers.types'
+  type ResponsesImagePolicy,
+} from '@/api/groups.types'
 import {
   IMAGE_MODE_FIELDS,
   imageStreamModeOptions,
@@ -856,11 +879,7 @@ import {
 import GrokBaseUrlPresets from '@/components/provider/GrokBaseUrlPresets.vue'
 import { RESPONSES_WS_POOLED, responsesWSConnectionHint } from '@/utils/responsesWsConnection'
 import type { ResponsesWSConnectionMode } from '@/utils/responsesWsConnection'
-import {
-  applyCodexImageToolMode,
-  applyCodexImageResponsesModel,
-  type CodexImageToolMode,
-} from '@/utils/codexImageToolMode'
+import { applyCodexImageToolMode, applyCodexImageResponsesModel } from '@/utils/codexImageToolMode'
 
 /**
  * BulkEditProviderModal.vue constructs opt-in patches for explicitly selected providers or a
@@ -1041,6 +1060,11 @@ const allAnthropicOAuthOrSetupToken = computed(() => {
   )
 })
 
+// allGemini accepts mixed Gemini credential types, including filter selections.
+const allGemini = computed(
+  () => targetSelectedPlatforms.value.length === 1 && targetSelectedPlatforms.value[0] === 'gemini',
+)
+
 /**
  * allDeepSeekAPIKey gates DeepSeek user_id isolation controls when the active
  * selection or filter summary resolves exclusively to DeepSeek API Key providers.
@@ -1055,43 +1079,29 @@ const allDeepSeekAPIKey = computed(() => {
 })
 
 /**
- * isTLSFingerprintCapableTarget identifies supported platform/authentication pairs for
- * fingerprint configuration in the bulk editor.
- */
-const isTLSFingerprintCapableTarget = (platform: ProviderPlatform, type: ProviderType) => {
-  // The bulk fingerprint control supports the listed authentication pairs; API-key OpenAI
-  // records remain outside this transport configuration selector.
-  return (
-    (platform === 'anthropic' && (type === 'oauth' || type === 'setup-token')) ||
-    (platform === 'openai' && type === 'oauth') ||
-    (platform === 'qoder' && type === 'cosy')
-  )
-}
-
-/**
- * TLS capability accepts supported single-platform combinations and the recognized mixed
- * Anthropic/OpenAI OAuth selection, excluding unsupported platform or type summaries.
+ * allTLSFingerprintCapable checks every concrete selected provider when the full
+ * selection is loaded so mixed compatible pairs (such as Qoder COSY with OpenAI OAuth)
+ * remain eligible while unsupported pairs (such as OpenAI setup-token with Anthropic
+ * OAuth) are rejected. For filtered or partially loaded targets it conservatively
+ * checks every summarized (platform, type) combination.
  */
 const allTLSFingerprintCapable = computed(() => {
+  if (
+    targetMode.value === 'selected' &&
+    props.selectedProviders &&
+    props.selectedProviders.length > 0 &&
+    (props.providerIds.length === 0 || props.selectedProviders.length >= props.providerIds.length)
+  ) {
+    return props.selectedProviders.every((provider) => supportsTLSFingerprint(provider))
+  }
   const platforms = targetSelectedPlatforms.value
   const types = targetSelectedTypes.value
-  if (platforms.length === 0 || types.length === 0) return false
-  if (
-    !platforms.every(
-      (platform) => platform === 'anthropic' || platform === 'openai' || platform === 'qoder',
-    )
-  )
-    return false
-  if (!types.every((type) => type === 'oauth' || type === 'setup-token' || type === 'cosy'))
-    return false
-  if (platforms.length === 1) {
-    return types.every((type) => isTLSFingerprintCapableTarget(platforms[0], type))
-  }
   return (
-    platforms.every((platform) => platform === 'anthropic' || platform === 'openai') &&
-    platforms.includes('openai') &&
-    platforms.includes('anthropic') &&
-    types.every((type) => type === 'oauth' || type === 'setup-token')
+    platforms.length > 0 &&
+    types.length > 0 &&
+    platforms.every((platform) =>
+      types.every((type) => supportsTLSFingerprintCapability(platform, type)),
+    )
   )
 })
 
@@ -1146,6 +1156,7 @@ const codexAllowClaudeCodeLocked = computed(
 const formTabs = computed(() => {
   const hasRequest =
     (targetSelectedPlatforms.value.length === 1 && targetSelectedTypes.value.length === 1) ||
+    allGemini.value ||
     allHeaderOverrideCapable.value ||
     allOpenAIPassthroughCapable.value ||
     allTLSFingerprintCapable.value ||
@@ -1209,6 +1220,9 @@ const upstreamProtocols = ref<ProtocolID[] | undefined>(undefined)
 const enableClaudeCodeRestriction = ref(false)
 const claudeCodeOnlyEnabled = ref(false)
 const claudeCodeAllowedClients = ref<ClaudeCodeClientType[]>([...ALL_CLAUDE_CODE_CLIENT_TYPES])
+// Keep opting into a patch separate from the default-on capability.
+const enableGeminiMixedTools = ref(false)
+const geminiMixedToolsEnabled = ref(true)
 // DeepSeek user_id isolation bulk-apply checkbox and default-on target value.
 const enableDeepSeekUserId = ref(false)
 const deepseekUserIdEnabled = ref(true)
@@ -1239,6 +1253,8 @@ watch(
     enableClaudeCodeRestriction.value = false
     claudeCodeOnlyEnabled.value = false
     claudeCodeAllowedClients.value = [...ALL_CLAUDE_CODE_CLIENT_TYPES]
+    enableGeminiMixedTools.value = false
+    geminiMixedToolsEnabled.value = true
     enableDeepSeekUserId.value = false
     deepseekUserIdEnabled.value = true
     imageModes.value = readImageStreamModes()
@@ -1294,7 +1310,7 @@ const openaiPassthroughEnabled = ref(false)
  * explicitly applied to eligible OpenAI OAuth targets.
  */
 const openaiFlattenNamespacesEnabled = ref(false)
-const codexImageToolMode = ref<CodexImageToolMode>('inherit')
+const codexImageToolMode = ref<ResponsesImagePolicy>('inherit')
 
 /**
  * Continuation support, WebSocket modes, client policy, and auto-pause drafts remain distinct
@@ -1830,6 +1846,10 @@ const buildUpdatePayload = (): Record<string, unknown> | null => {
     }
   }
 
+  if (enableGeminiMixedTools.value && allGemini.value) {
+    ensureExtra().gemini_mixed_tools_enabled = geminiMixedToolsEnabled.value
+  }
+
   if (enableDeepSeekUserId.value && allDeepSeekAPIKey.value) {
     const extra = ensureExtra()
     extra.deepseek_user_id_enabled = deepseekUserIdEnabled.value
@@ -2035,6 +2055,7 @@ const handleSubmit = async () => {
     enableOpenAICompactModelMapping.value ||
     enableRpmLimit.value ||
     (enableClaudeCodeRestriction.value && allClaudeCodeRestrictionCapable.value) ||
+    (enableGeminiMixedTools.value && allGemini.value) ||
     (enableDeepSeekUserId.value && allDeepSeekAPIKey.value)
 
   if (!hasAnyFieldEnabled) {
@@ -2164,6 +2185,8 @@ const resetBulkEditFormState = () => {
   enableClaudeCodeRestriction.value = false
   claudeCodeOnlyEnabled.value = false
   claudeCodeAllowedClients.value = [...ALL_CLAUDE_CODE_CLIENT_TYPES]
+  enableGeminiMixedTools.value = false
+  geminiMixedToolsEnabled.value = true
   enableDeepSeekUserId.value = false
   deepseekUserIdEnabled.value = true
   imageModes.value = readImageStreamModes()

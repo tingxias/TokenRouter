@@ -11,10 +11,10 @@ import type {
   GroupOpenAIFastTier,
   GroupRoutingPolicy,
   GroupSchedulerType,
+  ResponsesImagePolicy,
 } from '@/api/groups.types'
 import type { ProtocolID } from '@/api/protocols.types'
 import type { ReasoningEffortMappingRow } from '@/components/admin/group/groupsReasoningEffort'
-import type { CodexImageToolMode } from '@/utils/codexImageToolMode'
 
 // groupSettingsTypes.ts defines the editable group settings shared by the page and its form
 // sections. Draft fields use input-friendly values, while page submission builds API payloads.
@@ -44,9 +44,7 @@ export interface GroupSettingsDraft {
   // unavailable_fallback_group_id selects a replacement when the group is unavailable. Null
   // clears selection and update submission encodes clearing as zero.
   unavailable_fallback_group_id: number | null
-  // fallback_group_id_on_invalid_request selects invalid-request recovery. Null clears
   // selection and the update payload sends zero to remove the saved reference.
-  fallback_group_id_on_invalid_request: number | null
   availability_probe_protocol: ProtocolID | '' // empty selects automatic routing
   availability_probe_enabled: boolean // active probe enablement
   availability_probe_model_id: string // probe model identifier
@@ -64,7 +62,7 @@ export interface GroupSettingsDraft {
   // conversion, while empty arrays request native handling.
   protocol_fallbacks: Partial<Record<ProtocolID, ProtocolID[]>>
   default_image_model: string // Blank inherits the gateway image model.
-  responses_image_policy: CodexImageToolMode // Responses image policy
+  responses_image_policy: ResponsesImagePolicy // Responses image policy
   claude_code_only: boolean // Claude Code restriction
   // claude_code_allowed_clients selects the permitted official Claude Code launch surfaces when
   // claude_code_only is enabled; new and unrestricted drafts pre-select all five surfaces.
@@ -108,7 +106,6 @@ export interface GroupSettingsOption extends Record<string, unknown> {
 export interface GroupSettingsOptions {
   copyProviders: GroupSettingsOption[] // provider-copy group choices
   unavailableFallback: GroupSettingsOption[] // unavailable-group replacement choices
-  invalidRequestFallback: GroupSettingsOption[] // invalid-request replacement choices
   clientFallback: GroupSettingsOption[] // client-restriction replacement choices
   probeModels: GroupSettingsOption[] // requestable probe models
 }

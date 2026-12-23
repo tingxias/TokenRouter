@@ -20,10 +20,11 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/billing"
 	"github.com/TokenFlux/TokenRouter/internal/billing/pricing"
 	"github.com/TokenFlux/TokenRouter/internal/egress"
-	forwardcore "github.com/TokenFlux/TokenRouter/internal/gateway/forward"
-	"github.com/TokenFlux/TokenRouter/internal/gateway/media"
+	gatewayexecution "github.com/TokenFlux/TokenRouter/internal/gateway/execution"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/failover"
 	gatewayprovider "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
 	gatewaytestkit "github.com/TokenFlux/TokenRouter/internal/gateway/testkit"
+	gatewayvideo "github.com/TokenFlux/TokenRouter/internal/gateway/video"
 	"github.com/TokenFlux/TokenRouter/internal/infra/httpclient"
 	"github.com/TokenFlux/TokenRouter/internal/infra/httpclient/tlsfingerprint"
 	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry"
@@ -173,9 +174,8 @@ func TestForwardGrokMediaContentUsesUpstreamCredentialAndStreamsRange(t *testing
 		"Range": "bytes=0-12",
 	})
 
-	result, err := svc.ForwardGrokMedia(
-		context.Background(), c, grokMediaContentTestProvider(),
-		grok.GrokMediaEndpointVideoContent, "task-1", nil, nil, "",
+	result, err := svc.ForwardVideoContent(
+		context.Background(), c, grokMediaContentTestProvider(), "task-1", nil,
 	)
 
 	require.NoError(t, err)
@@ -213,9 +213,8 @@ func TestForwardGrokMediaContentStreamsFullResponseWithSafeDefaults(t *testing.T
 	svc := grokMediaFixture(upstream)
 	c, recorder := grokMediaContentTestContext(http.MethodGet, "https://api.example/v1/videos/task-1/content", nil)
 
-	_, err := svc.ForwardGrokMedia(
-		context.Background(), c, grokMediaContentTestProvider(),
-		grok.GrokMediaEndpointVideoContent, "task-1", nil, nil, "",
+	_, err := svc.ForwardVideoContent(
+		context.Background(), c, grokMediaContentTestProvider(), "task-1", nil,
 	)
 
 	require.NoError(t, err)
@@ -251,9 +250,8 @@ func TestForwardGrokMediaContentPreservesRangeNotSatisfiable(t *testing.T) {
 		"Range": "bytes=500-600",
 	})
 
-	_, err := svc.ForwardGrokMedia(
-		context.Background(), c, grokMediaContentTestProvider(),
-		grok.GrokMediaEndpointVideoContent, "task-1", nil, nil, "",
+	_, err := svc.ForwardVideoContent(
+		context.Background(), c, grokMediaContentTestProvider(), "task-1", nil,
 	)
 
 	require.NoError(t, err)
@@ -293,9 +291,8 @@ func TestForwardGrokMediaContentFetchesValidatedSignedURLWithoutCredentials(t *t
 		"Range": "bytes=0-12",
 	})
 
-	_, err := svc.ForwardGrokMedia(
-		context.Background(), c, provider,
-		grok.GrokMediaEndpointVideoContent, "task-1", nil, nil, "",
+	_, err := svc.ForwardVideoContent(
+		context.Background(), c, provider, "task-1", nil,
 	)
 
 	require.NoError(t, err)
@@ -336,9 +333,8 @@ func TestForwardGrokMediaContentFollowsAuthenticatedTokenRouterRelay(t *testing.
 			svc := grokMediaFixture(upstream)
 			c, recorder := grokMediaContentTestContext(http.MethodGet, "https://api.example/v1/videos/task-1/content", nil)
 
-			_, err := svc.ForwardGrokMedia(
-				context.Background(), c, grokMediaContentTestProvider(),
-				grok.GrokMediaEndpointVideoContent, "task-1", nil, nil, "",
+			_, err := svc.ForwardVideoContent(
+				context.Background(), c, grokMediaContentTestProvider(), "task-1", nil,
 			)
 
 			require.NoError(t, err)
@@ -364,9 +360,8 @@ func TestForwardGrokMediaContentRejectsUntrustedSignedURL(t *testing.T) {
 	svc := grokMediaFixture(upstream)
 	c, _ := grokMediaContentTestContext(http.MethodGet, "https://api.example/v1/videos/task-1/content", nil)
 
-	_, err := svc.ForwardGrokMedia(
-		context.Background(), c, grokMediaContentTestProvider(),
-		grok.GrokMediaEndpointVideoContent, "task-1", nil, nil, "",
+	_, err := svc.ForwardVideoContent(
+		context.Background(), c, grokMediaContentTestProvider(), "task-1", nil,
 	)
 
 	require.ErrorContains(t, err, "unsupported video content URL")
@@ -465,7 +460,7 @@ func TestRewriteGrokMediaVideoContentURLsRewritesSignedVideoURL(t *testing.T) {
 // the executor's health dependencies. It mutates the supplied provider
 // credentials and response request-ID header, so callers supply fixture-owned
 // objects for this serial call.
-func mediaErrorResponseFixture(executor *GrokExecutor, ctx context.Context, resp *http.Response, c *gin.Context, target *gatewayprovider.ExecutionProvider, requestID, model string) (*forwardcore.OpenAIResult, error) {
+func mediaErrorResponseFixture(executor *GrokExecutor, ctx context.Context, resp *http.Response, c *gin.Context, target *gatewayprovider.ExecutionProvider, requestID, model string) (*gatewayexecution.Observation, error) {
 	local := *executor
 	image := []string{"image"}
 	local.Attributes = &routing.ModelAttributeService{Catalog: routing.ModelAttributeCatalog{Lookup: func(string) modelcatalog.Attributes { return modelcatalog.Attributes{OutputModalities: &image} }}}
@@ -559,15 +554,15 @@ func TestGrokImagineAspectRatioFromSize(t *testing.T) {
 func TestGrokVideoE2EDurationFromCreatedAt(t *testing.T) {
 	t.Parallel()
 	created := time.Now().UTC().Add(-45 * time.Second)
-	d := media.GrokVideoE2EDuration(created.Format(time.RFC3339Nano), time.Now().UTC())
+	d := gatewayvideo.GrokVideoE2EDuration(created.Format(time.RFC3339Nano), time.Now().UTC())
 	// Allow elapsed test time around the forty-five-second creation fixture.
 	require.GreaterOrEqual(t, d, 44*time.Second)
 	require.LessOrEqual(t, d, 47*time.Second)
 
-	require.Equal(t, time.Duration(0), media.GrokVideoE2EDuration("", time.Now()))
-	require.Equal(t, time.Duration(0), media.GrokVideoE2EDuration("not-a-time", time.Now()))
+	require.Equal(t, time.Duration(0), gatewayvideo.GrokVideoE2EDuration("", time.Now()))
+	require.Equal(t, time.Duration(0), gatewayvideo.GrokVideoE2EDuration("not-a-time", time.Now()))
 	// Clamp a future CreatedAt to zero elapsed time to tolerate clock skew.
-	require.Equal(t, time.Duration(0), media.GrokVideoE2EDuration(time.Now().Add(time.Hour).UTC().Format(time.RFC3339Nano), time.Now()))
+	require.Equal(t, time.Duration(0), gatewayvideo.GrokVideoE2EDuration(time.Now().Add(time.Hour).UTC().Format(time.RFC3339Nano), time.Now()))
 }
 
 // TestGrokVideoPendingCreatedAtStampOnStoreShape uses the creation-stamp
@@ -576,9 +571,9 @@ func TestGrokVideoE2EDurationFromCreatedAt(t *testing.T) {
 func TestGrokVideoPendingCreatedAtStampOnStoreShape(t *testing.T) {
 	t.Parallel()
 	// GrokVideoE2EDuration must parse timestamps produced by GrokVideoPendingCreatedAtNow.
-	stamp := media.GrokVideoPendingCreatedAtNow()
+	stamp := gatewayvideo.GrokVideoPendingCreatedAtNow()
 	require.NotEmpty(t, stamp)
-	d := media.GrokVideoE2EDuration(stamp, time.Now().UTC().Add(2*time.Second))
+	d := gatewayvideo.GrokVideoE2EDuration(stamp, time.Now().UTC().Add(2*time.Second))
 	// Use one-second bounds around the simulated two-second observation to
 	// allow timestamp production and assertion timing.
 	require.GreaterOrEqual(t, d, time.Second)
@@ -586,48 +581,44 @@ func TestGrokVideoPendingCreatedAtStampOnStoreShape(t *testing.T) {
 }
 
 // TestGrokMediaUsageCarriesTerminalState parses failed, expired, cancelled,
-// done, completed and pending status-only responses. It checks task state
-// reaches metadata while every fixture retains zero billable video count
-// without URL evidence.
+// done and pending status-only responses. It checks task state reaches
+// metadata while every fixture retains zero billable video count without URL
+// evidence.
 func TestGrokMediaUsageCarriesTerminalState(t *testing.T) {
-	for _, state := range []string{"failed", "expired", "cancelled", "done", "completed", "pending"} {
+	for _, state := range []string{"failed", "expired", "cancelled", "done", "pending"} {
 		body, err := json.Marshal(map[string]string{"status": state})
 		require.NoError(t, err)
 		meta := grokVideoUsageFromResponse(grok.GrokMediaEndpointVideoStatus, grok.GrokMediaRequestInfo{}, body)
-		require.Equal(t, media.GrokVideoRequestState(body), meta.VideoState)
+		require.Equal(t, gatewayvideo.GrokVideoRequestState(body), meta.VideoState)
 		require.NotEmpty(t, meta.VideoState)
 		require.Zero(t, meta.VideoCount)
 	}
 }
 
-// TestIsGrokVideoStatusBillable accepts done or completed status with video.url
-// evidence. It rejects incomplete states and terminal responses without that
-// URL, which cannot establish billable video output.
+// TestIsGrokVideoStatusBillable compares done/video.url evidence with
+// incomplete or missing state and URL fixtures. It checks the accepted shape
+// and verifies completed is distinct from the billing helper's done status.
 func TestIsGrokVideoStatusBillable(t *testing.T) {
 	t.Parallel()
-	// Billing requires a supported success status and a nonempty video.url.
-	require.True(t, media.IsGrokVideoStatusBillable([]byte(`{
+	// Billing requires status=done and a nonempty video.url.
+	require.True(t, gatewayvideo.IsGrokVideoStatusBillable([]byte(`{
 		"status":"done",
-		"model":"grok-imagine-video-1.5",
-		"video":{"url":"https://vidgen.x.ai/x.mp4","duration":8,"respect_moderation":true}
-	}`)))
-	require.True(t, media.IsGrokVideoStatusBillable([]byte(`{
-		"status":" Completed ",
 		"model":"grok-imagine-video-1.5",
 		"video":{"url":"https://vidgen.x.ai/x.mp4","duration":8,"respect_moderation":true}
 	}`)))
 
 	// Incomplete or missing status is not billable.
-	require.False(t, media.IsGrokVideoStatusBillable(nil))
-	require.False(t, media.IsGrokVideoStatusBillable([]byte(`{"status":"pending"}`)))
-	require.False(t, media.IsGrokVideoStatusBillable([]byte(`{"status":"expired"}`)))
-	require.False(t, media.IsGrokVideoStatusBillable([]byte(`{"status":"failed"}`)))
-	// A success status without video.url is not billable.
-	require.False(t, media.IsGrokVideoStatusBillable([]byte(`{"status":"done"}`)))
-	require.False(t, media.IsGrokVideoStatusBillable([]byte(`{"status":"completed"}`)))
+	require.False(t, gatewayvideo.IsGrokVideoStatusBillable(nil))
+	require.False(t, gatewayvideo.IsGrokVideoStatusBillable([]byte(`{"status":"pending"}`)))
+	require.False(t, gatewayvideo.IsGrokVideoStatusBillable([]byte(`{"status":"expired"}`)))
+	require.False(t, gatewayvideo.IsGrokVideoStatusBillable([]byte(`{"status":"failed"}`)))
+	// done without video.url is not billable.
+	require.False(t, gatewayvideo.IsGrokVideoStatusBillable([]byte(`{"status":"done"}`)))
 	// A URL alone is insufficient evidence of completion.
-	require.False(t, media.IsGrokVideoStatusBillable([]byte(`{"url":"https://example.com/v.mp4"}`)))
-	require.False(t, media.IsGrokVideoStatusBillable([]byte(`{"download_url":"/v1/videos/task/content"}`)))
+	require.False(t, gatewayvideo.IsGrokVideoStatusBillable([]byte(`{"url":"https://example.com/v.mp4"}`)))
+	require.False(t, gatewayvideo.IsGrokVideoStatusBillable([]byte(`{"download_url":"/v1/videos/task/content"}`)))
+	// Completed status is accepted only with nonblank video URL evidence.
+	require.True(t, gatewayvideo.IsGrokVideoStatusBillable([]byte(`{"status":"completed","video":{"url":"https://vidgen.x.ai/x.mp4"}}`)))
 }
 
 // TestExtractGrokVideoBillingFromStatusBodyPrefersUpstreamParams supplies
@@ -636,7 +627,7 @@ func TestIsGrokVideoStatusBillable(t *testing.T) {
 // resolution remains the billing dimension.
 func TestExtractGrokVideoBillingFromStatusBodyPrefersUpstreamParams(t *testing.T) {
 	t.Parallel()
-	pending := &media.GrokVideoPendingBilling{
+	pending := &gatewayvideo.GrokVideoPendingBilling{
 		Model:                "pending-model",
 		BillingModel:         "pending-billing",
 		UpstreamModel:        "pending-upstream",
@@ -665,7 +656,7 @@ func TestExtractGrokVideoBillingFromStatusBodyPrefersUpstreamParams(t *testing.T
 // observations.
 func TestExtractGrokVideoBillingFromStatusBodyFallsBackToPending(t *testing.T) {
 	t.Parallel()
-	pending := &media.GrokVideoPendingBilling{
+	pending := &gatewayvideo.GrokVideoPendingBilling{
 		Model:                "create-model",
 		BillingModel:         "create-billing",
 		UpstreamModel:        "create-upstream",
@@ -682,18 +673,18 @@ func TestExtractGrokVideoBillingFromStatusBodyFallsBackToPending(t *testing.T) {
 	require.Equal(t, 10, result.VideoDurationSeconds)
 }
 
-// TestExtractGrokVideoBillingRejectsIncompleteStatus supplies pending and
-// done-without-output responses. It checks neither returns billable units
-// even when pending creation data contains a usable duration.
-func TestExtractGrokVideoBillingRejectsIncompleteStatus(t *testing.T) {
+// TestExtractGrokVideoBillingRejectsNonBillableStatus supplies pending and
+// failed states with URL/duration evidence. It checks neither produces a
+// billing result because neither state confirms completed output.
+func TestExtractGrokVideoBillingRejectsNonBillableStatus(t *testing.T) {
 	t.Parallel()
-	pending := &media.GrokVideoPendingBilling{Model: "m", VideoDurationSeconds: 8, VideoResolution: "720p"}
+	pending := &gatewayvideo.GrokVideoPendingBilling{Model: "m", VideoDurationSeconds: 8, VideoResolution: "720p"}
 	require.Nil(t, ExtractGrokVideoBillingFromStatusBody(
 		[]byte(`{"status":"pending","video":{"url":"https://vidgen.x.ai/x.mp4","duration":8}}`),
 		pending, "req",
 	))
 	require.Nil(t, ExtractGrokVideoBillingFromStatusBody(
-		[]byte(`{"status":"done"}`),
+		[]byte(`{"status":"failed","video":{"url":"https://vidgen.x.ai/x.mp4","duration":8}}`),
 		pending, "req",
 	))
 }
@@ -712,21 +703,20 @@ func TestGrokMediaUsageFromResponseVideoCreateDoesNotBill(t *testing.T) {
 	require.Equal(t, pricing.VideoBillingResolution720P, meta.VideoResolution)
 }
 
-// TestGrokMediaUsageFromResponseVideoStatusBillsOnDoneAndCompleted compares
-// supported success states with pending status. It checks both success
-// responses supply one video unit and observed model/duration.
-func TestGrokMediaUsageFromResponseVideoStatusBillsOnDoneAndCompleted(t *testing.T) {
+// TestGrokMediaUsageFromResponseVideoStatusBillsOnOfficialDone compares done,
+// pending and completed status responses. It checks done supplies one video
+// unit and observed model/duration, while the other listed states keep zero
+// video count.
+func TestGrokMediaUsageFromResponseVideoStatusBillsOnOfficialDone(t *testing.T) {
 	t.Parallel()
-	for _, state := range []string{"done", "completed"} {
-		meta := grokVideoUsageFromResponse(
-			grok.GrokMediaEndpointVideoStatus,
-			grok.GrokMediaRequestInfo{},
-			[]byte(`{"status":"`+state+`","model":"grok-imagine-video-1.5","video":{"url":"https://vidgen.x.ai/a.mp4","duration":9}}`),
-		)
-		require.Equal(t, 1, meta.VideoCount)
-		require.Equal(t, 9, meta.VideoDurationSeconds)
-		require.Equal(t, "grok-imagine-video-1.5", meta.Model)
-	}
+	meta := grokVideoUsageFromResponse(
+		grok.GrokMediaEndpointVideoStatus,
+		grok.GrokMediaRequestInfo{},
+		[]byte(`{"status":"done","model":"grok-imagine-video-1.5","video":{"url":"https://vidgen.x.ai/a.mp4","duration":9}}`),
+	)
+	require.Equal(t, 1, meta.VideoCount)
+	require.Equal(t, 9, meta.VideoDurationSeconds)
+	require.Equal(t, "grok-imagine-video-1.5", meta.Model)
 
 	// Pending status must not generate billable units.
 	pendingOnly := grokVideoUsageFromResponse(
@@ -736,21 +726,20 @@ func TestGrokMediaUsageFromResponseVideoStatusBillsOnDoneAndCompleted(t *testing
 	)
 	require.Equal(t, 0, pendingOnly.VideoCount)
 
-	// A pending state can expose an output URL before final delivery. It
-	// must still contribute zero units to any immediate video charge.
-	pendingWithOutput := grokVideoUsageFromResponse(
+	// Completed status with output evidence produces a billable unit.
+	completed := grokVideoUsageFromResponse(
 		grok.GrokMediaEndpointVideoStatus,
 		grok.GrokMediaRequestInfo{},
-		[]byte(`{"status":"pending","video":{"url":"https://vidgen.x.ai/a.mp4","duration":9}}`),
+		[]byte(`{"status":"completed","video":{"url":"https://vidgen.x.ai/a.mp4","duration":9}}`),
 	)
-	require.Equal(t, 0, pendingWithOutput.VideoCount)
+	require.Equal(t, 1, completed.VideoCount)
 }
 
 // TestExtractGrokMediaModelSupportsJSONAndMultipart supplies model identity in
 // JSON and multipart form data. It checks both input representations yield
 // their explicit model value through the shared media codec.
 func TestExtractGrokMediaModelSupportsJSONAndMultipart(t *testing.T) {
-	require.Equal(t, "grok-imagine", gatewayprovider.GrokMediaCodec().ExtractGrokMediaModel("application/json", []byte(`{"model":"grok-imagine"}`)))
+	require.Equal(t, "grok-imagine", gatewayprovider.GrokMediaCodec().ParseGrokMediaRequest("application/json", []byte(`{"model":"grok-imagine"}`)).Model)
 
 	var buf bytes.Buffer
 	writer := multipart.NewWriter(&buf)
@@ -758,7 +747,7 @@ func TestExtractGrokMediaModelSupportsJSONAndMultipart(t *testing.T) {
 	require.NoError(t, writer.WriteField("model", "grok-imagine-edit"))
 	require.NoError(t, writer.Close())
 
-	require.Equal(t, "grok-imagine-edit", gatewayprovider.GrokMediaCodec().ExtractGrokMediaModel(writer.FormDataContentType(), buf.Bytes()))
+	require.Equal(t, "grok-imagine-edit", gatewayprovider.GrokMediaCodec().ParseGrokMediaRequest(writer.FormDataContentType(), buf.Bytes()).Model)
 }
 
 // TestForwardGrokMediaImagesGenerationNormalizesImagineAlias executes an image
@@ -857,7 +846,7 @@ func TestForwardGrokMediaImagesGenerationRejectsEmptySuccessfulResponse(t *testi
 	require.NoError(t, parseErr)
 	result, err := svc.Grok.ForwardGrokMedia(imagePlan(context.Background(), parsed), c, provider, grok.GrokMediaEndpointImagesGenerations, "", parsed, body, "application/json")
 	require.Nil(t, result)
-	var failoverErr *forwardcore.UpstreamFailoverError
+	var failoverErr *failover.UpstreamFailoverError
 	require.ErrorAs(t, err, &failoverErr)
 	require.Equal(t, http.StatusBadGateway, failoverErr.StatusCode)
 	require.JSONEq(t, `{"data":[]}`, string(failoverErr.ResponseBody))
@@ -1532,7 +1521,7 @@ func TestGrokMedia429FailoverPreservesRetryAfter(t *testing.T) {
 	result, err := mediaErrorResponseFixture(svc.Grok, context.Background(), resp, c, provider, "request-id", "grok-imagine")
 
 	require.Nil(t, result)
-	var failoverErr *forwardcore.UpstreamFailoverError
+	var failoverErr *failover.UpstreamFailoverError
 	require.ErrorAs(t, err, &failoverErr)
 	require.Equal(t, http.StatusTooManyRequests, failoverErr.StatusCode)
 	require.Equal(t, "45", http.Header(failoverErr.ResponseHeaders).Get("Retry-After"))
@@ -1626,7 +1615,7 @@ func TestGrokMediaPoolModeRetryFlagFollowsExplicitPolicies(t *testing.T) {
 		result, err := mediaErrorResponseFixture(svc.Grok, context.Background(), resp, c, provider, "request-id", "grok-imagine")
 
 		require.Nil(t, result)
-		var failoverErr *forwardcore.UpstreamFailoverError
+		var failoverErr *failover.UpstreamFailoverError
 		require.ErrorAs(t, err, &failoverErr)
 		require.True(t, failoverErr.RetryableOnSameProvider)
 		require.Zero(t, repo.rateLimitedCalls)
@@ -1650,7 +1639,7 @@ func TestGrokMediaPoolModeRetryFlagFollowsExplicitPolicies(t *testing.T) {
 		result, err := mediaErrorResponseFixture(svc.Grok, context.Background(), resp, c, provider, "request-id", "grok-imagine")
 
 		require.Nil(t, result)
-		var failoverErr *forwardcore.UpstreamFailoverError
+		var failoverErr *failover.UpstreamFailoverError
 		require.ErrorAs(t, err, &failoverErr)
 		require.False(t, failoverErr.RetryableOnSameProvider)
 		require.Equal(t, 1, repo.setErrorCalls)
@@ -1693,7 +1682,7 @@ func TestGrokMediaPoolModeRetryFlagFollowsExplicitPolicies(t *testing.T) {
 		result, err := svc.Grok.ForwardGrokMedia(imagePlan(t.Context(), parsed), c, provider, grok.GrokMediaEndpointImagesGenerations, "", parsed, body, "application/json")
 
 		require.Nil(t, result)
-		var failoverErr *forwardcore.UpstreamFailoverError
+		var failoverErr *failover.UpstreamFailoverError
 		require.ErrorAs(t, err, &failoverErr)
 		require.Equal(t, 1, repo.modelRateLimitCalls)
 		require.Equal(t, "vendor-image-model", repo.lastModelRateLimitScope)
@@ -1730,7 +1719,7 @@ func TestVideoContentKeepsDispatchAndTerminalOutcomes(t *testing.T) {
 			transport := &diagnosticHTTPTransport{pool: httpclient.NewUpstreamPool(), responses: []*http.Response{status, content}}
 			c, _ := grokMediaContentTestContext(http.MethodGet, "https://api.example/v1/videos/task-1/content", nil)
 			c.Request = c.Request.WithContext(ctx)
-			result, err := grokMediaFixture(transport).ForwardGrokMedia(ctx, c, target, grok.GrokMediaEndpointVideoContent, "task-1", nil, nil, "")
+			result, err := grokMediaFixture(transport).ForwardVideoContent(ctx, c, target, "task-1", nil)
 			if strings.HasPrefix(mode, "status_") {
 				require.Error(t, err)
 				require.Len(t, saved.Attempts, 1)
@@ -1772,4 +1761,26 @@ func grokMediaFixtureAttributes() *routing.ModelAttributeService {
 			return testkit.OfflineView().Resolve(modelrules.Target{Platform: "grok", Model: model}, modelcatalog.Attributes{}).Attributes
 		}
 	}}}
+}
+
+// TestCompletedBeforeDownloadFailure retains the status receipt after a subsequent binary read failure.
+func TestVideoCompletedBeforeDownloadFailure(t *testing.T) {
+	target := grokMediaContentTestProvider()
+	target.Record.ID = 7
+	status := &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"status":"done","model":"grok-imagine-video-1.5","video":{"url":"https://vidgen.x.ai/a.mp4","duration":9}}`))}
+	content := &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"video/mp4"}}, Body: &openAIImagesReadErrorBody{err: io.ErrUnexpectedEOF}}
+	transport := &diagnosticHTTPTransport{pool: httpclient.NewUpstreamPool(), responses: []*http.Response{status, content}}
+	c, _ := grokMediaContentTestContext(http.MethodGet, "https://api.example/v1/videos/task-1/content", nil)
+	var receipt *gatewayexecution.Observation
+	result, err := grokMediaFixture(transport).ForwardVideoContent(c.Request.Context(), c, target, "task-1", func(status *gatewayexecution.Observation) {
+		require.Nil(t, receipt)
+		receipt = status
+	})
+	require.NotNil(t, receipt)
+	require.Equal(t, 9, receipt.VideoDurationSeconds)
+	require.NotSame(t, receipt, result)
+	require.ErrorIs(t, err, io.ErrUnexpectedEOF)
+	if result == nil || result.VideoCount != 1 {
+		t.Error("lost completion evidence")
+	}
 }

@@ -1,4 +1,4 @@
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAuthStore } from '@/stores/auth'
 import {
@@ -28,17 +28,19 @@ import {
 import {
   LocalStoreError,
   LocalStoreQuotaError,
-  CREATIVE_WORKSPACE_STORAGE_KEY,
   clearAll,
   getCreativeWorkspaceId,
+  getCreativeWorkspaceStorageKey,
   listAssets,
   loadRunParamsMap,
   loadSetting,
   outputAssetKey,
+  resetCreativeStoreConnection,
   rotateCreativeWorkspaceId,
   saveAsset,
   saveRunParams,
   saveSetting,
+  setCreativeStoreUserId,
   type LocalAsset,
   type LocalRunParams,
 } from '@/utils/creativeLocalStore'
@@ -138,6 +140,15 @@ function truncatePrompt(
 const POLL_INTERVAL = 3000
 
 /**
+ * OutputDownload identifies the single transfer in the ordered recovery queue.
+ * The percentage stays unknown until the browser reports measurable progress.
+ */
+interface OutputDownload {
+  key: string // Local output asset key.
+  percent: number | null // Whole percentage of the transfer received.
+}
+
+/**
  * CreativeCanvasBridge supplies view-owned image placement operations to
  * recovery and history import.
  */
@@ -217,6 +228,9 @@ export function useCreativeStudio() {
    */
   const { t } = useI18n()
   const authStore = useAuthStore()
+  if ('user' in authStore) {
+    setCreativeStoreUserId(authStore.user?.id ?? null)
+  }
 
   /**
    * models, capabilities, and loadingModels hold the available catalog and limits
@@ -300,6 +314,8 @@ export function useCreativeStudio() {
    * unavailable locally after attempted recovery.
    */
   const missingOutputKeys = ref<Set<string>>(new Set())
+  // Each attempt owns its progress so delayed events cannot update a retry.
+  const outputDownload = ref<OutputDownload | null>(null)
   /**
    * outputAssetMap indexes recovered local output records by asset key and merges
    * entries as concurrent tasks complete.
@@ -420,6 +436,7 @@ export function useCreativeStudio() {
     currentRun.value = null
     bannerFailedRun.value = null
     runHistory.value = []
+    outputDownload.value = null
     outputAssetMap.value = new Map()
     runParamsMap.value = new Map()
     missingOutputKeys.value = new Set()
@@ -1035,13 +1052,30 @@ export function useCreativeStudio() {
   }
 
   /**
-   * onWorkspaceStorage reacts to another tab replacing or clearing the browser
-   * workspace identity. Changed identities trigger history refresh, and
-   * unavailable local storage clears visible state before presenting the
-   * workspace error.
+   * resetAccountScope resets the IndexedDB namespace handle and invalidates
+   * visible workspace state when the authenticated user changes.
+   */
+  function resetAccountScope(userId: number | string | null | undefined): void {
+    setCreativeStoreUserId(userId)
+    resetCreativeStoreConnection()
+    workspaceGeneration++
+    historyRefreshGeneration++
+    workspaceId = null
+    resetWorkspaceState()
+  }
+
+  /**
+   * onWorkspaceStorage reacts to another tab replacing or clearing the active
+   * account or its browser workspace identity. Changed identities trigger
+   * history refresh, and unavailable local storage clears visible state before
+   * presenting the workspace error.
    */
   function onWorkspaceStorage(event: StorageEvent): void {
-    if (event.key !== CREATIVE_WORKSPACE_STORAGE_KEY && event.key !== null) return
+    if (event.key === 'auth_user') {
+      resetAccountScope(undefined)
+      return
+    }
+    if (event.key !== getCreativeWorkspaceStorageKey() && event.key !== null) return
     const previous = workspaceId
     try {
       const next = readWorkspaceId()
@@ -1054,6 +1088,18 @@ export function useCreativeStudio() {
       }
       error.value = creativeErrorMessage(cause, 'creative.error.historyFailed')
     }
+  }
+
+  if ('user' in authStore) {
+    watch(
+      () => authStore.user?.id ?? null,
+      (nextUserId, previousUserId) => {
+        if (nextUserId !== previousUserId) {
+          resetAccountScope(nextUserId)
+        }
+      },
+      { flush: 'sync' },
+    )
   }
 
   if (typeof window !== 'undefined') {
@@ -1471,10 +1517,8 @@ export function useCreativeStudio() {
   }
 
   /**
-   * HarvestOptions supplies per-refresh recovery state and ownership checks.
-   * assets and missing are caller-owned working indexes, while workspaceId,
-   * workspaceGeneration, and isCurrent determine whether asynchronous results may
-   * still be published.
+   * HarvestOptions supplies the local snapshot and ownership checks for
+   * publishing each output as soon as its recovery finishes.
    */
   interface HarvestOptions {
     /**
@@ -1487,11 +1531,6 @@ export function useCreativeStudio() {
      * final reactive publication.
      */
     assets?: Map<string, LocalAsset>
-    /**
-     * The supplied set accumulates unavailable output keys for the history refresh
-     * that owns this working snapshot.
-     */
-    missing?: Set<string>
     /**
      * The caller uses this predicate to stop obsolete history work before
      * processing another output or publishing recovered bytes.
@@ -1533,9 +1572,23 @@ export function useCreativeStudio() {
     expectedBytes?: number,
   ): Promise<Blob> {
     const maxAttempts = 3
+    const generation = historyRefreshGeneration
+    const key = outputAssetKey(runId, outputIndex)
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      const progress = reactive<OutputDownload>({ key, percent: null })
+      if (generation === historyRefreshGeneration) outputDownload.value = progress
       try {
-        const blob = await getCreativeRunOutputContent(runId, outputIndex, workspaceId)
+        const blob = await getCreativeRunOutputContent(
+          runId,
+          outputIndex,
+          workspaceId,
+          ({ loaded, total }) => {
+            const size = total && total > 0 ? total : expectedBytes
+            if (size && size > 0) {
+              progress.percent = Math.min(100, Math.floor((loaded * 100) / size))
+            }
+          },
+        )
         // A truncated transfer can still deliver a successful HTTP status.
         if (
           blob.size === 0 ||
@@ -1545,6 +1598,7 @@ export function useCreativeStudio() {
         }
         return blob
       } catch (error) {
+        outputDownload.value = null
         const status = Number(
           (
             error as {
@@ -1587,8 +1641,6 @@ export function useCreativeStudio() {
     const outputs = Array.isArray(run.outputs) ? run.outputs : []
     const activeWorkspaceId = options.workspaceId ?? readWorkspaceId()
     const activeWorkspaceGeneration = options.workspaceGeneration ?? workspaceGeneration
-    const assets = options.assets ?? new Map(outputAssetMap.value)
-    const missing = options.missing ?? new Set(missingOutputKeys.value)
     for (const output of outputs) {
       /**
        * Check history ownership before each output, then verify workspace identity
@@ -1599,30 +1651,28 @@ export function useCreativeStudio() {
       if (!isWorkspaceCurrent(activeWorkspaceId, activeWorkspaceGeneration)) return
       if (output.status !== 'succeeded') continue
       const key = outputAssetKey(run.id, output.output_index)
-      /**
-       * An acknowledged server output may have lost its transient bytes, so absence
-       * from the local working index becomes an unavailable-image placeholder.
-       */
-      if (output.acked_at && !assets.has(key)) {
-        missing.add(key)
-        continue
-      }
       try {
         /**
          * A history working copy can predate completed recovery; reuse the published
          * asset index before downloading the same output again.
          */
-        let asset = assets.get(key) ?? outputAssetMap.value.get(key)
+        let asset = options.assets?.get(key) ?? outputAssetMap.value.get(key)
         if (
           asset &&
           output.byte_size &&
           output.byte_size > 0 &&
           asset.blob.size !== output.byte_size
         ) {
-          assets.delete(key)
+          options.assets?.delete(key)
           asset = undefined
         }
-        if (asset) assets.set(key, asset)
+        // The server may already have discarded an acknowledged image.
+        if (!asset && output.acked_at) {
+          missingOutputKeys.value.add(key)
+          continue
+        }
+        // A new attempt supersedes the previous failure for this output only.
+        missingOutputKeys.value.delete(key)
         if (!asset) {
           const blob = await fetchOutputWithRetry(
             run.id,
@@ -1646,16 +1696,11 @@ export function useCreativeStudio() {
            */
           await saveAsset(asset)
           if (!isWorkspaceCurrent(activeWorkspaceId, activeWorkspaceGeneration)) return
-          assets.set(key, asset)
-          /**
-           * Publish a newly saved image immediately for the current refresh so the user
-           * can see it before the remaining history work completes.
-           */
-          if (!options.isCurrent || options.isCurrent()) {
-            const nextMap = new Map(outputAssetMap.value)
-            nextMap.set(key, asset)
-            outputAssetMap.value = nextMap
-          }
+        }
+        options.assets?.set(key, asset)
+        // Both cached and newly saved images are usable before acknowledgement.
+        if (!options.isCurrent || options.isCurrent()) {
+          outputAssetMap.value.set(key, asset)
         }
 
         if (!output.acked_at) {
@@ -1690,18 +1735,20 @@ export function useCreativeStudio() {
             console.error(`Failed to place creative output ${key} on canvas:`, e)
           }
         }
-        missing.delete(key)
       } catch (e) {
         /**
          * A download or save failure marks this output unavailable while preserving
          * other recovered assets and allowing the loop to continue.
          */
         console.error(`Failed to harvest creative output ${key}:`, e)
+        if (options.isCurrent && !options.isCurrent()) return
+        if (!isWorkspaceCurrent(activeWorkspaceId, activeWorkspaceGeneration)) return
+        missingOutputKeys.value.add(key)
         if (e instanceof LocalStoreQuotaError) {
           error.value = t('creative.error.quotaExceeded')
         }
         const errStatus = Number((e as { status?: unknown })?.status)
-        if (errStatus === 410 && isWorkspaceCurrent(activeWorkspaceId, activeWorkspaceGeneration)) {
+        if (errStatus === 410) {
           const expiredRun: CreativeRun = {
             ...run,
             status: 'result_lost',
@@ -1715,24 +1762,9 @@ export function useCreativeStudio() {
             bannerFailedRun.value = expiredRun
           }
         }
-        missing.add(key)
+      } finally {
+        outputDownload.value = null
       }
-    }
-    if (!options.assets) {
-      /**
-       * Merge with published assets after recovery rather than replacing them with an
-       * older working map that could omit another completed run.
-       */
-      const mergedAssets = new Map(outputAssetMap.value)
-      for (const [key, asset] of assets) mergedAssets.set(key, asset)
-      outputAssetMap.value = mergedAssets
-      const mergedMissing = new Set(missingOutputKeys.value)
-      for (const key of missing) {
-        if (mergedAssets.has(key)) mergedMissing.delete(key)
-        else mergedMissing.add(key)
-      }
-      for (const key of mergedAssets.keys()) mergedMissing.delete(key)
-      missingOutputKeys.value = mergedMissing
     }
   }
 
@@ -1768,6 +1800,7 @@ export function useCreativeStudio() {
      */
     clearPollingTimer()
     const generation = ++historyRefreshGeneration
+    outputDownload.value = null
     loadingHistory.value = true
     try {
       const requestWorkspaceId = readWorkspaceId()
@@ -1893,7 +1926,6 @@ export function useCreativeStudio() {
         if (!terminalHarvestedRunIds.has(run.id)) {
           await harvestOutputs(run, {
             assets: map,
-            missing,
             placeOnCanvas: false,
             isCurrent: () => generation === historyRefreshGeneration,
             workspaceId: requestWorkspaceId,
@@ -2067,6 +2099,7 @@ export function useCreativeStudio() {
       document.removeEventListener('visibilitychange', onVisibilityChange)
     }
     flushSelectionSettingsSave()
+    setCreativeStoreUserId(undefined)
   })
 
   return {
@@ -2110,6 +2143,7 @@ export function useCreativeStudio() {
     busy,
     error,
     missingOutputKeys,
+    outputDownload,
     outputAssetMap,
     runParamsMap,
     operationOptions,

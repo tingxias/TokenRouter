@@ -87,7 +87,7 @@ func TestParseImageOutputsClassifiesSemanticHTTP200Failures(t *testing.T) {
 		{
 			name:      "prompt feedback prohibited content",
 			payload:   `{"promptFeedback":{"blockReason":"PROHIBITED_CONTENT","blockReasonMessage":"Prompt violates safety policy"}}`,
-			category:  ImageSemanticContentPolicy,
+			category:  upstream.ImageContentPolicyBlocked,
 			reason:    "PROHIBITED_CONTENT",
 			message:   "Prompt violates safety policy",
 			retryable: false,
@@ -95,7 +95,7 @@ func TestParseImageOutputsClassifiesSemanticHTTP200Failures(t *testing.T) {
 		{
 			name:      "candidate image safety",
 			payload:   `{"candidates":[{"finishReason":"IMAGE_SAFETY","finishMessage":"Generated image filtered by safety check"}]}`,
-			category:  ImageSemanticContentPolicy,
+			category:  upstream.ImageContentPolicyBlocked,
 			reason:    "IMAGE_SAFETY",
 			message:   "Generated image filtered by safety check",
 			retryable: false,
@@ -103,7 +103,7 @@ func TestParseImageOutputsClassifiesSemanticHTTP200Failures(t *testing.T) {
 		{
 			name:      "candidate recitation",
 			payload:   `{"candidates":[{"finishReason":"IMAGE_RECITATION","finishMessage":"Protected brand likeness detected"}]}`,
-			category:  ImageSemanticRecitation,
+			category:  upstream.ImageCopyrightBlocked,
 			reason:    "IMAGE_RECITATION",
 			message:   "Protected brand likeness detected",
 			retryable: false,
@@ -111,7 +111,7 @@ func TestParseImageOutputsClassifiesSemanticHTTP200Failures(t *testing.T) {
 		{
 			name:      "candidate no image",
 			payload:   `{"candidates":[{"finishReason":"NO_IMAGE","finishMessage":"Model produced no image candidate"}]}`,
-			category:  ImageSemanticNoImage,
+			category:  upstream.ImageModelNoImageReturned,
 			reason:    "NO_IMAGE",
 			message:   "Model produced no image candidate",
 			retryable: false,
@@ -119,7 +119,7 @@ func TestParseImageOutputsClassifiesSemanticHTTP200Failures(t *testing.T) {
 		{
 			name:      "text only refusal under stop",
 			payload:   `{"candidates":[{"finishReason":"STOP","content":{"parts":[{"thought":true,"text":"internal"},{"text":"I cannot generate an image from this ambiguous request; please describe the visual scene."}]}}]}`,
-			category:  ImageSemanticNoImage,
+			category:  upstream.ImageModelNoImageReturned,
 			reason:    "STOP",
 			message:   "I cannot generate an image from this ambiguous request; please describe the visual scene.",
 			retryable: false,
@@ -127,7 +127,7 @@ func TestParseImageOutputsClassifiesSemanticHTTP200Failures(t *testing.T) {
 		{
 			name:      "transient image other",
 			payload:   `{"candidates":[{"finishReason":"IMAGE_OTHER"}]}`,
-			category:  ImageSemanticTransient,
+			category:  upstream.ImageUpstreamUnavailable,
 			reason:    "IMAGE_OTHER",
 			message:   "",
 			retryable: true,
@@ -137,7 +137,7 @@ func TestParseImageOutputsClassifiesSemanticHTTP200Failures(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			httpCalled = false
-			outputs, err := ParseImageOutputs([]byte(tc.payload), httpErr)
+			outputs, err := parseImageOutputs([]byte(tc.payload), httpErr, upstream.NewImageResponse(protocol.ImageLimits{}))
 			require.Nil(t, outputs)
 			require.False(t, httpCalled)
 			var semErr *ImageSemanticError
@@ -161,34 +161,33 @@ func TestParseImageOutputsSkipsThoughtImagesAndRejectsErrorEnvelope(t *testing.T
 		`{"candidates":[{"finishReason":"IMAGE_SAFETY","finishMessage":"Safety filter blocked final output","content":{"parts":[{"thought":true,"inlineData":{"mimeType":"image/png","data":%q}}]}}]}`,
 		tinyPNG,
 	)
-	outputs, err := ParseImageOutputs([]byte(thoughtBlocked), func(status int, msg string) error {
+	outputs, err := parseImageOutputs([]byte(thoughtBlocked), func(status int, msg string) error {
 		return fmt.Errorf("http %d: %s", status, msg)
-	})
+	}, upstream.NewImageResponse(protocol.ImageLimits{}))
 	require.Nil(t, outputs)
 	var semErr *ImageSemanticError
 	require.ErrorAs(t, err, &semErr)
-	require.Equal(t, ImageSemanticContentPolicy, semErr.Category)
+	require.Equal(t, upstream.ImageContentPolicyBlocked, semErr.Category)
 
 	var gotStatus int
 	var gotMsg string
-	outputs, err = ParseImageOutputs([]byte(`{"error":{"code":429,"message":"Resource exhausted"}}`), func(status int, msg string) error {
+	outputs, err = parseImageOutputs([]byte(`{"error":{"code":429,"message":"Resource exhausted"}}`), func(status int, msg string) error {
 		gotStatus = status
 		gotMsg = msg
 		return fmt.Errorf("http %d: %s", status, msg)
-	})
+	}, upstream.NewImageResponse(protocol.ImageLimits{}))
 	require.Nil(t, outputs)
 	require.Error(t, err)
 	require.Equal(t, 429, gotStatus)
 	require.Equal(t, "Resource exhausted", gotMsg)
 
-	var truncatedStatus int
-	outputs, err = ParseImageOutputs([]byte(`{"candidates":[{"content":`), func(status int, msg string) error {
-		truncatedStatus = status
+	outputs, err = parseImageOutputs([]byte(`{"candidates":[{"content":`), func(status int, msg string) error {
 		return fmt.Errorf("http %d: %s", status, msg)
-	})
+	}, upstream.NewImageResponse(protocol.ImageLimits{}))
 	require.Nil(t, outputs)
-	require.Error(t, err)
-	require.Equal(t, 502, truncatedStatus)
+	var failure *upstream.ImageFailure
+	require.ErrorAs(t, err, &failure)
+	require.Equal(t, upstream.InvalidImageResponseCode, failure.Code)
 }
 
 // TestGeminiImageResultFailure keeps size and syntax failures outside HTTP recovery.

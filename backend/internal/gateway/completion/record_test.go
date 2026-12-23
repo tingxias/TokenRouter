@@ -12,6 +12,7 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/billing"
 	"github.com/TokenFlux/TokenRouter/internal/billing/pricing"
 	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry"
+	protocolcore "github.com/TokenFlux/TokenRouter/internal/protocol"
 	"github.com/TokenFlux/TokenRouter/internal/usage"
 )
 
@@ -45,13 +46,9 @@ type recordModels struct{}
 // recordPriceCatalog supplies known prices for settlement and log-order tests.
 type recordPriceCatalog struct{}
 
-// recordTTLStats retains token and video usage supplied to provider statistics
-// pricing. The fixture lets recording tests inspect the evidence sent to a cost resolver.
+// recordTTLStats retains usage supplied to differential cache-lifetime pricing.
 type recordTTLStats struct {
-	tokens          pricing.UsageTokens // observed disjoint pricing buckets
-	videoCount      int                 // observed generated-video quantity
-	videoDuration   int                 // observed generated-video duration
-	videoResolution string              // observed generated-video resolution
+	tokens pricing.UsageTokens // observed disjoint pricing buckets
 }
 
 // recordFundingReader traces preliminary subscription and balance-rate reads for
@@ -145,7 +142,10 @@ func TestRecordSettlementFailureRetainsUnsettledFact(t *testing.T) {
 			// from the request context that has already ended in this failure scenario.
 			ctx, cancel := context.WithCancel(context.Background())
 			cancel()
-			err := core.Record(ctx, in, openAI)
+			if !openAI {
+				in.Result.Accounting = protocolcore.InputDisjoint
+			}
+			err := core.Record(ctx, in)
 			require.ErrorIs(t, err, funds.err)
 			require.Equal(t, 1, funds.calls)
 			require.Equal(t, []string{"funds", "best"}, *events)
@@ -170,7 +170,7 @@ func TestRecordLogFailureDoesNotResettle(t *testing.T) {
 	core, funds, logs, in, events := recordFixture()
 	logs.bestErr = errors.New("queue full")
 	logs.errorSync = errors.New("database unavailable")
-	require.NoError(t, core.Record(context.Background(), in, true))
+	require.NoError(t, core.Record(context.Background(), in))
 	require.Equal(t, 1, funds.calls)
 	require.Equal(t, []string{"funds", "effects", "best", "sync"}, *events)
 	require.Greater(t, logs.rows[1].ActualCost, 0.0)
@@ -239,7 +239,7 @@ func TestRecordCyberRetainsFailureFactAndDoesNotResettleLogFailure(t *testing.T)
 		require.Equal(t, 1, funds.calls)
 		require.NotEmpty(t, logs.rows)
 		for _, row := range logs.rows {
-			require.Equal(t, RequestTypeCyberBlocked, row.RequestType)
+			require.Equal(t, usage.RequestTypeCyberBlocked, row.RequestType)
 			if failed {
 				require.Zero(t, row.ActualCost)
 			}
@@ -259,7 +259,7 @@ func TestRecordCyberPreservesZeroUsage(t *testing.T) {
 	require.Zero(t, funds.command.BillableAmountUSD)
 	require.NotEmpty(t, logs.rows)
 	require.Zero(t, logs.rows[0].ActualCost)
-	require.Equal(t, RequestTypeCyberBlocked, logs.rows[0].RequestType)
+	require.Equal(t, usage.RequestTypeCyberBlocked, logs.rows[0].RequestType)
 }
 
 // ResolveProviderStats captures token evidence and applies distinct fixture TTL
@@ -267,33 +267,8 @@ func TestRecordCyberPreservesZeroUsage(t *testing.T) {
 // calls run serially so tests can inspect the retained buckets after recording.
 func (s *recordTTLStats) ResolveProviderStats(_ context.Context, input billing.ProviderStatsCostInput) *float64 {
 	s.tokens = input.Tokens
-	s.videoCount = input.VideoCount
-	s.videoDuration = input.VideoDurationSeconds
-	s.videoResolution = input.VideoResolution
-	cost := pricing.ComputeCacheCreationCost(&pricing.ModelPricing{SupportsCacheBreakdown: true, CacheCreation5mPrice: 1e-6, CacheCreation1hPrice: 2e-6}, input.Tokens, 0, 1)
+	cost := pricing.SettleCacheWrite(pricing.CacheWriteRates{Default: 1e-6, TTL5m: new(1e-6), TTL1h: new(2e-6)}, input.Tokens, "", 1).Cost
 	return &cost
-}
-
-// TestApplyProviderStatsCostForwardsVideoUsage preserves completion dimensions
-// for provider cost resolution. It verifies count, duration, and resolution reach the
-// statistics source during completion settlement.
-func TestApplyProviderStatsCostForwardsVideoUsage(t *testing.T) {
-	recorder, _, _, _, _ := recordFixture()
-	stats := &recordTTLStats{}
-	recorder.stats = stats
-	duration := 5
-	resolution := "720p"
-	row := &UsageLog{
-		VideoCount:           1,
-		VideoDurationSeconds: &duration,
-		VideoResolution:      &resolution,
-	}
-
-	recorder.applyProviderStatsCost(context.Background(), row, 3, 7, "seedance-2-5", "", "", UsageTokens{}, time.Time{})
-
-	require.Equal(t, 1, stats.videoCount)
-	require.Equal(t, 5, stats.videoDuration)
-	require.Equal(t, "720p", stats.videoResolution)
 }
 
 // TestRecordProviderStatisticsRetainCacheLifetimes submits a native Messages
@@ -306,9 +281,9 @@ func TestRecordProviderStatisticsRetainCacheLifetimes(t *testing.T) {
 	recorder.stats = stats
 	groupID := int64(1)
 	input.APIKey.GroupID = &groupID
-	input.Result.NativeUsage = true
+	input.Result.Accounting = protocolcore.InputDisjoint
 	input.Result.Usage = TokenUsage{InputTokens: 100, OutputTokens: 10, CacheReadInputTokens: 30, CacheCreationInputTokens: 12, CacheCreation5mTokens: 5, CacheCreation1hTokens: 7}
-	require.NoError(t, recorder.Record(t.Context(), input, true))
+	require.NoError(t, recorder.Record(t.Context(), input))
 	require.Equal(t, pricing.UsageTokens{InputTokens: 100, OutputTokens: 10, CacheReadTokens: 30, CacheCreationTokens: 12, CacheCreation5mTokens: 5, CacheCreation1hTokens: 7}, stats.tokens)
 	require.Len(t, logs.rows, 1)
 	row := logs.rows[0]
@@ -481,9 +456,9 @@ func TestRecordPreliminaryFunding(t *testing.T) {
 					}
 					var err error
 					if protocol == "anthropic" {
-						err = recorder.RecordAnthropic(t.Context(), input, nil)
+						err = recorder.RecordDisjoint(t.Context(), input, nil)
 					} else {
-						err = recorder.RecordOpenAI(t.Context(), input)
+						err = recorder.recordInclusive(t.Context(), input)
 					}
 					wantEvents := append([]string{}, tc.wantReads...)
 					wantEvents = append(wantEvents, "clock", "funds")
@@ -508,9 +483,9 @@ func TestRecordPreliminaryFunding(t *testing.T) {
 					}
 					require.Equal(t, wantMode, funds.command.APIKeyBillingMode)
 					require.Equal(t, input.APIKey.PreferredSubscriptionID, funds.command.PreferredSubscriptionID)
-					wantType := BillingTypeBalance
+					wantType := usage.BillingTypeBalance
 					if tc.wantSubscriptionID != nil {
-						wantType = BillingTypeSubscription
+						wantType = usage.BillingTypeSubscription
 					}
 					require.Equal(t, wantType, funds.command.BillingType)
 					// The fixture catalog prices ordinary input at three and output at fifteen
@@ -550,7 +525,7 @@ func TestRecordCacheWriteSettlementAndAnomalies(t *testing.T) {
 			CacheCreation5mTokens:    211,
 			CacheCreation1hTokens:    0,
 		}
-		require.NoError(t, recorder.RecordAnthropic(t.Context(), input, nil))
+		require.NoError(t, recorder.RecordDisjoint(t.Context(), input, nil))
 		require.Len(t, logs.rows, 1)
 		row := logs.rows[0]
 		require.Equal(t, 311, row.CacheCreationTokens)
@@ -571,7 +546,7 @@ func TestRecordCacheWriteSettlementAndAnomalies(t *testing.T) {
 			OutputTokens:             20,
 			CacheCreationInputTokens: 311,
 		}
-		require.NoError(t, recorder.RecordOpenAI(t.Context(), input))
+		require.NoError(t, recorder.recordInclusive(t.Context(), input))
 		require.Len(t, logs.rows, 1)
 		untagged := logs.rows[0]
 		require.Equal(t, 689, untagged.InputTokens)
@@ -592,7 +567,7 @@ func TestRecordCacheWriteSettlementAndAnomalies(t *testing.T) {
 			CacheCreation30mTokens:   new(200),
 			CacheCreation12hTokens:   new(100),
 		}
-		require.NoError(t, recorder2.RecordOpenAI(t.Context(), input2))
+		require.NoError(t, recorder2.recordInclusive(t.Context(), input2))
 		require.Len(t, logs2.rows, 1)
 		missingTotal := logs2.rows[0]
 		require.Equal(t, 700, missingTotal.InputTokens)
@@ -612,7 +587,7 @@ func TestRecordCacheWriteSettlementAndAnomalies(t *testing.T) {
 // written UsageLog while keeping native passthrough rows nil.
 func TestRecordPersistsProtocolConversionAndLeavesPassthroughNil(t *testing.T) {
 	recorder, _, logs, input, _ := recordFixture()
-	require.NoError(t, recorder.RecordAnthropic(t.Context(), input, nil))
+	require.NoError(t, recorder.RecordDisjoint(t.Context(), input, nil))
 	require.Len(t, logs.rows, 1)
 	require.Nil(t, logs.rows[0].ProtocolConversion)
 
@@ -625,7 +600,7 @@ func TestRecordPersistsProtocolConversionAndLeavesPassthroughNil(t *testing.T) {
 		"openai",
 		map[string]int{"extra_dropped": 1},
 	)
-	require.NoError(t, recorder2.RecordAnthropic(t.Context(), input2, nil))
+	require.NoError(t, recorder2.RecordDisjoint(t.Context(), input2, nil))
 	require.Len(t, logs2.rows, 1)
 	require.Equal(t, input2.Result.ProtocolConversion, logs2.rows[0].ProtocolConversion)
 
@@ -640,7 +615,7 @@ func TestRecordPersistsProtocolConversionAndLeavesPassthroughNil(t *testing.T) {
 		"openai",
 		map[string]int{"tool_lowered": 2},
 	)
-	require.NoError(t, recorder3.RecordOpenAI(t.Context(), input3))
+	require.NoError(t, recorder3.recordInclusive(t.Context(), input3))
 	require.Len(t, logs3.rows, 1)
 	require.Equal(t, input3.Result.ProtocolConversion, logs3.rows[0].ProtocolConversion)
 }

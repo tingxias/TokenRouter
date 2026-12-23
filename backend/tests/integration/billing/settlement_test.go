@@ -527,7 +527,7 @@ func TestUsageBillingRepositoryApply_PreferredSubscriptionChargesOverflowToBalan
 		SubscriptionRateMultiplier:      0.5,
 		SubscriptionRateMultiplierScale: 1,
 		BalanceRateMultiplier:           2,
-		APIKeyBillingMode:               apikey.APIKeyBillingModeSubscription,
+		APIKeyBillingMode:               billing.APIKeyBillingModeSubscription,
 		PreferredSubscriptionID:         &preferredID,
 	})
 
@@ -613,7 +613,7 @@ func runUsageBillingConcurrentUsageLogInsert(t *testing.T, teamRequest bool) {
 	actor := owner
 	var teamID *int64
 	if teamRequest {
-		teamRepo := teampostgres.NewTeamRepository(integrationDB, keypostgres.NewTeamKeys(integrationDB), postgres.NewMemberUsageStore(integrationDB, nil))
+		teamRepo := teampostgres.NewTeamRepositoryWithReports(integrationDB, keypostgres.NewTeamKeys(integrationDB), postgres.NewMemberUsageStore(integrationDB, nil), timezone.NewCalendar(time.Local), nil)
 		member := mustCreateUser(t, client, &identity.User{Email: uniqueTeamTestEmail("usage-billing-lock-member")})
 		teamCtx, err := teamRepo.Create(ctx, "计费锁序团队", owner.ID, 5)
 		require.NoError(t, err)

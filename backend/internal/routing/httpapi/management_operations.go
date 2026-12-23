@@ -71,7 +71,7 @@ var ManagementOperations = map[string]*adminapi.Operation{
 			"administration succeeds. Product defaults, validation, provider associations, and " +
 			"persistence belong to GroupAdmin before the normalized settings are mapped for the response. " +
 			"routing_policy.features_config configures marketplace_runtime_metrics (ttft, tps, " +
-			"cache_hit_rate, avg_duration), hide_marketplace_max_discount, hide_marketplace_rate_multiplier, " +
+			"cache_hit_rate, avg_duration), codex_model_catalog (default true), hide_marketplace_max_discount, hide_marketplace_rate_multiplier, " +
 			"web_search_emulation, and bedrock_cc_compat. If AllowedProtocols is absent and a legacy text " +
 			"selection is present, the handler passes that selection with LegacyProtocolInput so GroupAdmin " +
 			"can apply compatibility rules. A supplied complete selection, including an empty array, takes " +
@@ -150,22 +150,6 @@ var ManagementOperations = map[string]*adminapi.Operation{
 		Response:    "json",
 		BrowserPath: "/admin/groups",
 		Input:       adminapi.Arguments("/api/v1/admin/groups", []string{"is_exclusive", "page", "page_size", "search", "sort_by", "sort_order", "status"}, nil),
-	}),
-	"groups.live_capability.list": adminapi.Define(adminapi.Operation{
-		ID:      "groups.live_capability.list",
-		Module:  "groups",
-		Title:   "Get Live Capability",
-		TitleZH: "查询分组实时能力",
-		Description: "GetLiveCapability returns the server's current Live attestation readiness as capability " +
-			"data. A checker error still produces HTTP success with supported=false and its error text as " +
-			"reason; the successful check produces supported=true. This operation is available through " +
-			"read_operation.",
-		Method:      "GET",
-		Path:        "/api/v1/admin/groups/live-capability",
-		ReadOnly:    true,
-		Response:    "json",
-		BrowserPath: "/admin/groups",
-		Input:       adminapi.Arguments("/api/v1/admin/groups/live-capability", []string{}, nil),
 	}),
 	"groups.models_list_candidates.list": adminapi.Define(adminapi.Operation{
 		ID:      "groups.models_list_candidates.list",
@@ -281,7 +265,7 @@ var ManagementOperations = map[string]*adminapi.Operation{
 			"administrator DTO. Optional request values preserve unchanged settings, false values, and " +
 			"empty collections for GroupAdmin to interpret. routing_policy.features_config configures " +
 			"marketplace_runtime_metrics (ttft, tps, cache_hit_rate, avg_duration), " +
-			"hide_marketplace_max_discount, hide_marketplace_rate_multiplier, web_search_emulation, and " +
+			"codex_model_catalog (default true), hide_marketplace_max_discount, hide_marketplace_rate_multiplier, web_search_emulation, and " +
 			"bedrock_cc_compat. A legacy text protocol selection is used when the complete protocol field " +
 			"is absent, and the compatibility marker lets GroupAdmin retain non-text entry permissions. " +
 			"Supplied complete protocol input takes precedence over the legacy selection. Omitted body " +

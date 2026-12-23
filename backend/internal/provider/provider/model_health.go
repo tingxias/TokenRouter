@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/TokenFlux/TokenRouter/internal/provider"
+	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 	"github.com/TokenFlux/TokenRouter/internal/upstream"
 	"github.com/TokenFlux/TokenRouter/internal/upstream/grok"
 	"github.com/TokenFlux/TokenRouter/internal/upstream/openai"
@@ -31,12 +32,6 @@ type ModelHealth struct {
 	Health      *provider.HealthService // provider health rule service
 }
 
-// LimitKey resolves the model identity used by provider cooldown state without
-// an explicit effort override, delegating to LimitKeyForEffort.
-func (s *ModelHealth) LimitKey(value *provider.Record, requested string, thinking *bool) string {
-	return s.LimitKeyForEffort(value, requested, "", thinking)
-}
-
 // LimitKeyForEffort resolves the model identity used by provider cooldown state
 // with an optional reasoning effort. A nil record or empty trimmed input returns
 // that trimmed input immediately. OpenAI and Grok callers supply already mapped
@@ -51,7 +46,7 @@ func (s *ModelHealth) LimitKeyForEffort(value *provider.Record, requested, effor
 	if value == nil || key == "" {
 		return key
 	}
-	if value.Platform == provider.PlatformAntigravity {
+	if value.Platform == capability.PlatformAntigravity {
 		mapped := FinalAntigravityModelForEffort(value, key, effort, thinking)
 		if mapped = strings.TrimSpace(mapped); mapped != "" {
 			return mapped
@@ -63,7 +58,7 @@ func (s *ModelHealth) LimitKeyForEffort(value *provider.Record, requested, effor
 	// These callers have already applied provider mapping to the upstream model.
 	// Reapplying an alias chain would associate the observed failure with another
 	// model's cooldown.
-	if value.Platform == provider.PlatformOpenAI || value.Platform == provider.PlatformGrok {
+	if value.Platform == capability.PlatformOpenAI || value.Platform == capability.PlatformGrok {
 		normalized := key
 		if value.IsGrok() {
 			normalized = grok.NormalizeModelID(key)

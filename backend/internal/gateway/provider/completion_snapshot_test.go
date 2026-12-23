@@ -6,10 +6,12 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/TokenFlux/TokenRouter/internal/apikey"
-	forwardcore "github.com/TokenFlux/TokenRouter/internal/gateway/forward"
+	"github.com/TokenFlux/TokenRouter/internal/billing"
+	gatewayexecution "github.com/TokenFlux/TokenRouter/internal/gateway/execution"
 	"github.com/TokenFlux/TokenRouter/internal/protocol"
 	providercore "github.com/TokenFlux/TokenRouter/internal/provider"
 	"github.com/TokenFlux/TokenRouter/internal/routing"
+	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 )
 
 // TestCompletionKeySnapshotPreservesSourceGroup captures a Key twice while
@@ -18,10 +20,10 @@ import (
 // mode and rate-limit presence.
 func TestCompletionKeySnapshotPreservesSourceGroup(t *testing.T) {
 	group := &routing.Group{ID: 100, RateMultiplier: 2}
-	key := &apikey.APIKey{Group: group, BillingMode: apikey.APIKeyBillingModeBalance, RateLimit5h: 1}
+	key := &apikey.APIKey{Group: group, BillingMode: billing.APIKeyBillingModeBalance, RateLimit5h: 1}
 	first := ProjectCompletionKey(key)
 	require.Same(t, group, key.Group)
-	require.Equal(t, apikey.APIKeyBillingModeBalance, first.BillingMode)
+	require.Equal(t, billing.APIKeyBillingModeBalance, first.BillingMode)
 	require.True(t, first.HasRateLimits)
 	group.RateMultiplier = 3
 	second := ProjectCompletionKey(key)
@@ -40,16 +42,16 @@ func TestCompletionProviderCapturesIndependentPolicies(t *testing.T) {
 		explicitPrice  bool   // alias needs configured pricing
 		resetForbidden bool   // successful usage resets counter
 	}{
-		{providercore.PlatformOpenAI, false, true},
-		{providercore.PlatformKimi, true, true},
-		{providercore.PlatformZhipu, true, true},
-		{providercore.PlatformDeepseek, true, true},
-		{providercore.PlatformOpenCode, false, false},
-		{providercore.PlatformAnthropic, false, false},
+		{capability.PlatformOpenAI, false, true},
+		{capability.PlatformKimi, true, true},
+		{capability.PlatformZhipu, true, true},
+		{capability.PlatformDeepseek, true, true},
+		{capability.PlatformOpenCode, false, false},
+		{capability.PlatformAnthropic, false, false},
 	}
 	for _, test := range cases {
 		t.Run(test.platform, func(t *testing.T) {
-			snapshot := ProjectCompletionProvider(&providercore.Record{Platform: test.platform, Type: providercore.ProviderTypeAPIKey})
+			snapshot := ProjectCompletionProvider(&providercore.Record{Platform: test.platform, Type: capability.ProviderTypeAPIKey})
 			require.Equal(t, test.explicitPrice, snapshot.RequiresExplicitClaudePricing)
 			require.Equal(t, test.resetForbidden, snapshot.ResetForbiddenCounterOnSuccess)
 		})
@@ -72,19 +74,19 @@ func TestProjectCompletionResultPreservesMultimodalImageInputTokens(t *testing.T
 		ImageCacheReadTokens: 128,
 		ImageOutputTokens:    1000,
 	}
-	openAIProjected := ProjectOpenAICompletionResult(&forwardcore.OpenAIResult{
-		Model:       "gemini-3.1-flash-image",
-		NativeUsage: &native,
-	}, &providercore.Record{Platform: providercore.PlatformGemini})
+	openAIProjected := ProjectOpenAICompletionResult(&gatewayexecution.Observation{
+		ModelIdentity: gatewayexecution.ModelIdentity{Model: "gemini-3.1-flash-image"},
+		Accounting:    protocol.InputDisjoint, UsageState: protocol.UsageValid, NativeUsage: &native,
+	}, &providercore.Record{Platform: capability.PlatformGemini})
 	require.NotNil(t, openAIProjected)
 	require.Equal(t, 320, openAIProjected.Usage.ImageInputTokens)
 	require.Equal(t, 128, openAIProjected.Usage.ImageCacheReadTokens)
 	require.Equal(t, 1000, openAIProjected.Usage.ImageOutputTokens)
 
-	messagesProjected := ProjectMessagesCompletionResult(&forwardcore.MessagesResult{
+	messagesProjected := ProjectMessagesCompletionResult(&gatewayexecution.NativeResult{
 		Model: "gemini-3.1-flash-image",
 		Usage: native,
-	}, &providercore.Record{Platform: providercore.PlatformGemini})
+	}, &providercore.Record{Platform: capability.PlatformGemini})
 	require.NotNil(t, messagesProjected)
 	require.Equal(t, 320, messagesProjected.Usage.ImageInputTokens)
 	require.Equal(t, 128, messagesProjected.Usage.ImageCacheReadTokens)

@@ -8,8 +8,9 @@ import (
 	coderws "github.com/coder/websocket"
 	"github.com/tidwall/sjson"
 
+	"github.com/TokenFlux/TokenRouter/internal/gateway/clientmeta"
 	gatewayhttp "github.com/TokenFlux/TokenRouter/internal/gateway/httpapi"
-	gatewaymedia "github.com/TokenFlux/TokenRouter/internal/gateway/media"
+	gatewayimage "github.com/TokenFlux/TokenRouter/internal/gateway/image"
 	gatewayprovider "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
 	gatewayws "github.com/TokenFlux/TokenRouter/internal/gateway/ws"
 	protocolopenai "github.com/TokenFlux/TokenRouter/internal/protocol/openai"
@@ -70,7 +71,7 @@ func (p *wsRequestAdapter) Mutate(current []byte, path, value string) ([]byte, e
 	switch path {
 	case "type", "model":
 		payload[path] = value
-	case "client_metadata." + openai.WSTurnMetadataHeader:
+	case "client_metadata." + clientmeta.CodexTurnMetadataHeader:
 		openai.SetOpenAIWSTurnMetadata(payload, value)
 	default:
 		return nil, err
@@ -98,7 +99,7 @@ func (p *wsRequestAdapter) ClassifyPrevious(id string) string {
 // TurnMetadata returns the trimmed inbound Codex turn metadata header for
 // normalization.
 func (p *wsRequestAdapter) TurnMetadata() string {
-	return strings.TrimSpace(p.request.GetHeader(openai.WSTurnMetadataHeader))
+	return strings.TrimSpace(p.request.GetHeader(clientmeta.CodexTurnMetadataHeader))
 }
 
 // ImagePolicy returns current group image permission, explicit-tool action and
@@ -150,14 +151,14 @@ func (p *wsRequestAdapter) BridgeImages(normalized []byte) ([]byte, error) {
 		bridgeModified = true
 		gatewayprovider.LogOpenAIWSModeInfo("ingress_ws_codex_image_tool_injected provider_id=%d", p.provider.Record.ID)
 	}
-	if gatewayprovider.EnsureOpenAIResponsesImageGenerationToolChoiceAuto(payloadMap) {
+	if openai.EnsureOpenAIResponsesImageGenerationToolChoiceAuto(payloadMap) {
 		bridgeModified = true
 		gatewayprovider.LogOpenAIWSModeInfo("ingress_ws_codex_image_tool_choice_auto provider_id=%d", p.provider.Record.ID)
 	}
 	if openai.NormalizeOpenAIResponsesImageGenerationTools(payloadMap) {
 		bridgeModified = true
 	}
-	if gatewayprovider.ApplyCodexImageGenerationBridgeInstructions(payloadMap) {
+	if openai.ApplyCodexImageGenerationBridgeInstructions(payloadMap) {
 		bridgeModified = true
 		gatewayprovider.LogOpenAIWSModeInfo("ingress_ws_codex_image_bridge_instructions_added provider_id=%d", p.provider.Record.ID)
 	}
@@ -201,7 +202,7 @@ func (p *wsRequestAdapter) FeatureDenied() {
 // ImageDeniedMessage returns the fixed explanation for forbidden Responses
 // image generation.
 func (p *wsRequestAdapter) ImageDeniedMessage() string {
-	return gatewaymedia.ImageGenerationPermissionMessage
+	return gatewayimage.ImageGenerationPermissionMessage
 }
 
 // ImageBilling resolves image model, pricing tier and input size from the

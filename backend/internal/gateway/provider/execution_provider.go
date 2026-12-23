@@ -40,6 +40,9 @@ type ExecutionProvider struct {
 	Record provider.Record `json:"-"`
 	// request attempt route
 	Route requeststate.AttemptRoute `json:"-"`
+	// Set only on a private text dispatch copy after the provider refresh.
+	// Never set this on a scheduler snapshot or a reusable session target.
+	boundTextPlan bool
 }
 
 // FinalizeRequestHeaders installs the provider's final authentication and
@@ -136,37 +139,6 @@ func ExecutionProviders(values []provider.Record) []ExecutionProvider {
 	return out
 }
 
-// ExecutionRecords copies each execution Record into a provider-module slice
-// using CopyRecordInto. Nil input stays nil, empty input stays empty, and
-// every output record receives the process clock and location loader.
-func ExecutionRecords(values []ExecutionProvider) []provider.Record {
-	if values == nil {
-		return nil
-	}
-	out := make([]provider.Record, len(values))
-	for i := range values {
-		provider.CopyRecordInto(&out[i], &values[i].Record)
-		out[i].Now = time.Now
-		out[i].LoadLocation = time.LoadLocation
-	}
-	return out
-}
-
-// ExecutionRecordPointers converts a target slice through ExecutionRecord,
-// retaining nil input and nil elements. Each nonnil target receives the same
-// supported-container copying and clock setup as an individual record
-// conversion.
-func ExecutionRecordPointers(values []*ExecutionProvider) []*provider.Record {
-	if values == nil {
-		return nil
-	}
-	out := make([]*provider.Record, len(values))
-	for i, value := range values {
-		out[i] = ExecutionRecord(value)
-	}
-	return out
-}
-
 // ExecutionModelPolicy combines a copied provider record with the target's
 // current attempt route for model checks. A nil target produces a policy with
 // both values unset; route assignment uses the route value as supplied.
@@ -197,20 +169,6 @@ func ExecutionProtocolTarget(value *ExecutionProvider) provider.ProtocolTarget {
 		out.Protocol = value.Route.Protocol()
 	}
 	return out
-}
-
-// NormalizeExecutionProtocols applies provider protocol normalization to the
-// reduced record and transfers its credentials and extras back to value. The
-// transfer occurs even when normalization returns an error, retaining any
-// partial changes made by that operation.
-func NormalizeExecutionProtocols(value *ExecutionProvider) error {
-	record := ExecutionProtocolRecord(value)
-	err := provider.NormalizeProviderProtocols(record)
-	if value != nil && record != nil {
-		value.Record.Credentials = record.Credentials
-		value.Record.Extra = record.Extra
-	}
-	return err
 }
 
 // ExecutionSnapshot builds the candidate snapshot used for protocol and model

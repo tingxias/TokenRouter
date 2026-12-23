@@ -8,10 +8,10 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/billing/pricing"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/admission"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/completion"
-	"github.com/TokenFlux/TokenRouter/internal/gateway/forward"
+	gatewayexecution "github.com/TokenFlux/TokenRouter/internal/gateway/execution"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/failover"
 	"github.com/TokenFlux/TokenRouter/internal/pkg/apperror"
 	"github.com/TokenFlux/TokenRouter/internal/routing"
-	"github.com/TokenFlux/TokenRouter/internal/scheduler"
 )
 
 // entry_rules.go selects retry payloads and billing models and classifies local
@@ -43,13 +43,6 @@ func EntryFallbackSeed(userID, keyID int64, groupID *int64) string {
 	return fmt.Sprintf("openai_ws_ingress:%d:%d:%d", group, userID, keyID)
 }
 
-// entrySeedHash derives the scheduler hash used to isolate a previous response
-// identifier.
-func entrySeedHash(seed string) string {
-	value, _ := scheduler.DeriveSessionHashes(seed)
-	return value
-}
-
 // EntryNextAttemptMessage selects copied request bytes for a replacement
 // provider attempt. An initial-attempt failure uses current because that
 // payload already belongs to the request being retried.
@@ -79,7 +72,7 @@ func EntryNextAttemptMessage(current, retry []byte, currentTurn bool) ([]byte, b
 // execution. When mapping provides a nonblank MappedModel without setting
 // Mapped, that group-stage model still feeds GroupMappedModel so identity
 // group mappings stay authoritative over provider-mapped upstream names.
-func EntryBillingModel(result *forward.OpenAIResult, mapping routing.GroupMappingResult, requested, upstream string) string {
+func EntryBillingModel(result *gatewayexecution.Observation, mapping routing.GroupMappingResult, requested, upstream string) string {
 	requested = strings.TrimSpace(requested)
 	upstream = strings.TrimSpace(upstream)
 	initialBilling := ""
@@ -109,7 +102,7 @@ func EntryBillingModel(result *forward.OpenAIResult, mapping routing.GroupMappin
 // result metadata. Nil, non-WS, and missing-terminal results default to
 // success; a declared WS terminal succeeds only for response.completed or
 // response.done.
-func entrySucceeded(r *forward.OpenAIResult) bool {
+func entrySucceeded(r *gatewayexecution.Observation) bool {
 	if r == nil || !r.OpenAIWSMode || r.UpstreamTerminalEvent == "" {
 		return true
 	}
@@ -148,15 +141,13 @@ func EntryLocalRoutingCause(err error) error {
 }
 
 // EntryShouldReportFailure excludes nil, local routing, session preemption, and
-// reasoning-cap or model-attribute failures from provider feedback. Other errors return true;
-// RunEntry combines this classification with its separate clean-client-close
-// handling.
+// non-provider faults from provider feedback. RunEntry combines this
+// classification with its separate clean-client-close handling.
 func EntryShouldReportFailure(err error) bool {
-	if err == nil || routing.IsModelAttributeError(err) || errors.Is(err, ErrEntryLocalRoutingRejected) || IsSessionPreemptedError(err) {
+	if err == nil || errors.Is(err, ErrEntryLocalRoutingRejected) || IsSessionPreemptedError(err) {
 		return false
 	}
-	var policy *routing.ReasoningEffortOverLimitError
-	return !errors.As(err, &policy)
+	return failover.IsProviderFault(err, 0)
 }
 
 // EntryModelAttributeClose translates local attribute errors into a client close.

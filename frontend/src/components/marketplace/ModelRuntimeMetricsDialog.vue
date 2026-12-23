@@ -129,19 +129,21 @@
             <Skeleton v-if="loading && !metricsData" :width="84" :height="28" />
             <span
               v-else
-              class="min-w-0 truncate text-xl font-semibold tracking-tight tabular-nums text-gray-950 dark:text-dark-50"
+              class="max-w-full shrink-0 truncate text-base font-semibold tracking-tight tabular-nums text-gray-950 sm:text-xl dark:text-dark-50"
             >
               {{ formatRuntimeMetricValue(metricKey, summaryValue(metricKey)) }}
             </span>
             <UsageSparkline
               v-if="metricsData"
-              class="h-7 w-16 shrink-0"
+              class="h-6 w-10 min-w-0 sm:h-7 sm:w-16"
               :class="
                 selectedMetric === metricKey
                   ? 'text-gray-900 dark:text-dark-100'
                   : 'text-gray-400 dark:text-dark-500'
               "
               :values="metricSeries(metricKey)"
+              :low-samples="alignedPoints.map((point) => isLowSample(point, metricKey))"
+              :span-gaps="false"
             />
           </div>
         </button>
@@ -163,10 +165,33 @@
             </span>
           </div>
 
-          <div class="flex flex-wrap items-center gap-3 text-xs text-gray-500 dark:text-dark-400">
+          <div
+            v-if="hasSelectedMetricData"
+            class="flex flex-wrap items-center gap-3 text-xs text-gray-500 dark:text-dark-400"
+          >
             <span class="inline-flex items-center gap-1.5">
               <span class="h-0.5 w-3 rounded-full bg-primary-500"></span>
               {{ t('marketplace.runtimeMetrics.trendLegend') }}
+            </span>
+            <span
+              v-if="hasLowSamples"
+              class="inline-flex items-center gap-1.5"
+              data-testid="runtime-metrics-low-sample-legend"
+            >
+              <svg
+                width="20"
+                height="10"
+                viewBox="0 0 20 10"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.5"
+                class="text-primary-600 dark:text-primary-500"
+                aria-hidden="true"
+              >
+                <path d="M0 5h7M13 5h7" stroke-dasharray="3 2" opacity="0.55" />
+                <circle cx="10" cy="5" r="3" />
+              </svg>
+              {{ t('marketplace.runtimeMetrics.lowSampleLegend') }}
             </span>
             <span class="inline-flex items-center gap-1.5">
               <span
@@ -230,7 +255,10 @@
 
       <!-- Subtle low-sample caveat alerts users when few observations exist without exposing volume. -->
       <p
-        v-if="metricsData?.low_sample"
+        v-if="
+          selectedAverage !== null &&
+          (isLowSample(metricsData?.summary, selectedMetric) || metricsData?.low_sample)
+        "
         data-testid="runtime-metrics-low-sample"
         class="text-xs text-amber-600 dark:text-amber-400"
       >
@@ -255,6 +283,7 @@ import UsageSparkline from '@/components/user/dashboard/UsageSparkline.vue'
 import { groupBrandSource } from '@/utils/marketplaceCatalog'
 import { vSegmented } from '@/directives/segmented'
 import { getAvailableMarketplaceModelMetrics, getMarketplaceModelMetrics } from '@/api/marketplace'
+import { useAuthStore } from '@/stores/auth'
 import type {
   MarketplaceGroup,
   MarketplaceModel,
@@ -262,16 +291,17 @@ import type {
   MarketplaceModelRuntimeMetricsPoint,
   MarketplaceRuntimeMetricKey,
 } from '@/api/marketplace.types'
+import { enumerateMetricBucketKeys } from '@/utils/dateRange'
+import { getBrowserTimezone } from '@/utils/timezone'
 import ModelRuntimeMetricsChart from './ModelRuntimeMetricsChart.vue'
 import {
   alignMetricBuckets,
-  enumerateMetricBucketKeys,
+  clearRuntimeMetricsCache,
   formatLocalQueryTime,
   formatRuntimeMetricValue,
   getCachedRuntimeMetrics,
-  metricValueFromPoint,
-  metricValueFromSummary,
-  resolveBrowserTimezone,
+  isLowSample,
+  metricValue,
   resolveCustomMetricsRange,
   resolvePresetMetricsRange,
   setCachedRuntimeMetrics,
@@ -306,6 +336,7 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n()
+const authStore = useAuthStore()
 
 // Preset, range, selection, and request state remain local to this mounted
 // dialog; activeController aborts superseded requests across switches and close.
@@ -357,21 +388,26 @@ const alignedPoints = computed<MarketplaceModelRuntimeMetricsPoint[]>(() => {
 })
 
 const selectedAverage = computed(() =>
-  metricValueFromSummary(metricsData.value?.summary, selectedMetric.value),
+  metricValue(metricsData.value?.summary, selectedMetric.value),
 )
 
 const hasSelectedMetricData = computed(() =>
-  alignedPoints.value.some((point) => metricValueFromPoint(point, selectedMetric.value) !== null),
+  alignedPoints.value.some((point) => metricValue(point, selectedMetric.value) !== null),
+)
+
+// Only explain the dashed line when the active metric has a flagged observation.
+const hasLowSamples = computed(() =>
+  alignedPoints.value.some((point) => isLowSample(point, selectedMetric.value)),
 )
 
 // summaryValue returns one metric's weighted period average or null.
 function summaryValue(metricKey: MarketplaceRuntimeMetricKey): number | null {
-  return metricValueFromSummary(metricsData.value?.summary, metricKey)
+  return metricValue(metricsData.value?.summary, metricKey)
 }
 
 // metricSeries returns bucket values for one summary card sparkline.
 function metricSeries(metricKey: MarketplaceRuntimeMetricKey): Array<number | null> {
-  return alignedPoints.value.map((point) => metricValueFromPoint(point, metricKey))
+  return alignedPoints.value.map((point) => metricValue(point, metricKey))
 }
 
 // reconcileSelectedMetric keeps selectedMetric inside enabledMetrics and picks
@@ -380,14 +416,11 @@ function reconcileSelectedMetric(data: MarketplaceModelRuntimeMetrics | null): v
   const allowed = enabledMetrics.value
   if (allowed.length === 0) return
   const currentAllowed = allowed.includes(selectedMetric.value)
-  if (
-    currentAllowed &&
-    (!data || metricValueFromSummary(data.summary, selectedMetric.value) !== null)
-  ) {
+  if (currentAllowed && (!data || metricValue(data.summary, selectedMetric.value) !== null)) {
     return
   }
   if (data) {
-    const firstWithData = allowed.find((key) => metricValueFromSummary(data.summary, key) !== null)
+    const firstWithData = allowed.find((key) => metricValue(data.summary, key) !== null)
     if (firstWithData) {
       selectedMetric.value = firstWithData
       return
@@ -414,7 +447,7 @@ async function loadMetrics(forceRefresh = false): Promise<void> {
 
   abortActiveRequest()
   const token = ++requestToken
-  const tz = resolveBrowserTimezone()
+  const tz = getBrowserTimezone()
   const range = activeRange.value
   const params = {
     model: props.model.id,
@@ -423,10 +456,13 @@ async function loadMetrics(forceRefresh = false): Promise<void> {
     granularity: range.granularity,
     timezone: tz,
   }
-  const cacheKey = `${props.isAuthenticated ? 'auth' : 'pub'}:${props.group.id}:${params.model}:${params.start_time}:${params.end_time}:${params.granularity}:${tz}`
+  const userId = authStore.user?.id
+  const canUseCache = !props.isAuthenticated || userId != null
+  const cacheScope = props.isAuthenticated ? `auth:${userId}` : 'pub'
+  const cacheKey = `${cacheScope}:${props.group.id}:${params.model}:${params.start_time}:${params.end_time}:${params.granularity}:${tz}`
 
   errorMessage.value = ''
-  if (!forceRefresh) {
+  if (!forceRefresh && canUseCache) {
     const cached = getCachedRuntimeMetrics(cacheKey)
     if (cached) {
       metricsData.value = cached
@@ -444,11 +480,17 @@ async function loadMetrics(forceRefresh = false): Promise<void> {
       ? await getAvailableMarketplaceModelMetrics(props.group.id, params, controller.signal)
       : await getMarketplaceModelMetrics(props.group.id, params, controller.signal)
     if (token !== requestToken) return
-    setCachedRuntimeMetrics(cacheKey, data)
+    if (canUseCache) {
+      setCachedRuntimeMetrics(cacheKey, data)
+    }
     metricsData.value = data
     reconcileSelectedMetric(data)
   } catch (err: unknown) {
     if (token !== requestToken || controller.signal.aborted) return
+    // A failed refresh invalidates only this view. Never restore its previous
+    // hints or measurements when retrying or reopening the dialog.
+    metricsData.value = null
+    clearRuntimeMetricsCache(cacheKey)
     const message = err instanceof Error ? err.message : ''
     errorMessage.value = message || t('marketplace.runtimeMetrics.loadFailed')
   } finally {

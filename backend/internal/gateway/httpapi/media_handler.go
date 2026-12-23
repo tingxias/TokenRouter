@@ -15,15 +15,19 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/TokenFlux/TokenRouter/internal/billing/pricing"
-	"github.com/TokenFlux/TokenRouter/internal/gateway/media"
+	gatewaygeneration "github.com/TokenFlux/TokenRouter/internal/gateway/generation"
+	gatewayprovider "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/requeststate"
+	gatewayvideo "github.com/TokenFlux/TokenRouter/internal/gateway/video"
+	openaiprotocol "github.com/TokenFlux/TokenRouter/internal/protocol/openai"
 	"github.com/TokenFlux/TokenRouter/internal/routing"
+	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 	"github.com/TokenFlux/TokenRouter/internal/upstream"
 	"github.com/TokenFlux/TokenRouter/internal/upstream/grok"
 )
 
-// media_handler.go prepares image and Grok video requests, including admission
-// and saved video ownership resolution.
+// media_handler.go prepares image, Grok video, and Seedance task requests,
+// including admission and saved video ownership resolution.
 // Image generation keeps its parsed model and original body beside the group
 // route used for provider selection. Permission and moderation run before
 // local image admission; user admission then precedes the funding check and
@@ -31,13 +35,13 @@ import (
 // facts and owns subsequent provider attempts.
 //
 // Grok video lookup starts from a saved task identifier, so it reads no
-// generation body and restores the task's provider ownership before forwarding.
-// Seedance follows the same ownership rule for Ark task status and deletion,
-// while task creation requires an explicitly enabled provider protocol and
-// preserves the native request envelope. An unresolved composite Key can regain
-// its saved group through lookup, while creation uses current image permission
-// and moderation. Rewritten forwarding bytes remain separate from original
-// request data retained for completion billing.
+// generation body and restores the task's provider ownership before
+// forwarding. An unresolved composite Key can regain its saved group through
+// that lookup, while generation requests use current image permission and
+// moderation. Rewritten forwarding bytes remain separate from the original
+// body retained for completion, and video creation carries one creation start
+// timestamp across attempts. Seedance creates tasks with one provider attempt
+// and binds status or delete requests to the provider that created the task.
 
 // MediaAccess supplies authenticated Key and group facts used by media HTTP
 // entry.
@@ -85,7 +89,7 @@ type MediaHTTPFailure struct {
 // media attempt adapters.
 type GenerationHTTPInput struct {
 	Grok     bool         // explicit Grok entry flag
-	Seedance bool         // explicit Ark Seedance task entry flag
+	Seedance bool         // explicit Ark task entry flag
 	Subject  MediaSubject // authenticated user admission facts
 	// Parsed and Body retain the parsed image input and original request
 	// bytes. The request adapter shares that storage across serial attempts
@@ -95,8 +99,7 @@ type GenerationHTTPInput struct {
 	Body   []byte                 // original media request bytes
 	// RequestModel keeps the parsed model; RoutingModel is the entry's
 	// selection model, which Images group-maps before construction.
-	// SessionHash retains an explicit client identity or a saved-video
-	// correlation identity.
+	// SessionHash retains an explicit client identity.
 	// RequestModel: parsed request model. RoutingModel: provider selection
 	// model.
 	// SessionHash: retained selection session hash.
@@ -112,11 +115,10 @@ type GenerationHTTPInput struct {
 	// ContentType: forwarding media content type.
 	// VideoCreated: video creation start time.
 	Endpoint, RequestID, ContentType, VideoCreated string
-	SeedanceOperation                              string
-	// BoundProviderID pins video lookup to its saved provider when
-	// positive. Ordinary generation leaves it zero and selects from current
-	// eligible providers.
-	BoundProviderID int64
+	// SeedanceOperation identifies create, status, or delete. BoundProviderID
+	// retains the provider that owns a task follow-up request.
+	SeedanceOperation string
+	BoundProviderID   int64
 }
 
 // MediaHTTPPorts binds admission, routing and request-local attempt creation
@@ -212,7 +214,9 @@ type MediaHTTPPorts interface {
 	// authentication and input facts for serial media attempts. The stream
 	// flag remains shared with HTTP admission, and successful completion is
 	// captured before request teardown.
-	NewGenerationPorts(*gin.Context, GenerationHTTPInput, *zap.Logger, *bool) media.GenerationPorts
+	NewGenerationPorts(*gin.Context, GenerationHTTPInput, *zap.Logger, *bool) gatewaygeneration.GenerationPorts
+	// AccessVideo reads saved state or content only from the authorized owner.
+	AccessVideo(*gin.Context, grok.GrokMediaEndpoint, string, int64, *zap.Logger, *bool)
 	// MaxSwitches returns the configured media provider transition
 	// allowance for this request.
 	MaxSwitches() int
@@ -230,10 +234,6 @@ type MediaHTTPPorts interface {
 	// Key identity. Callers require a positive returned ID for lookup; an
 	// error or absent identity produces the same client not-found response.
 	ResolveVideoProvider(context.Context, *int64, string, int64, int64) (int64, error)
-	// RewriteSeedance replaces the top-level model while preserving the Ark
-	// content payload and its JSON representation. Callers pass a validated
-	// creation body and a nonempty mapped model.
-	RewriteSeedance([]byte, string) []byte
 }
 
 // MediaHandler orders media HTTP admission before delegating provider
@@ -268,7 +268,7 @@ func (h *MediaHandler) readBody(c *gin.Context) ([]byte, bool) {
 }
 
 // Images admits a parsed image request and delegates serial provider attempts
-// to media.RunImages. Authentication and required services precede body
+// to gatewaygeneration.Run. Authentication and required services precede body
 // reading; group mapping determines selection capability before image
 // permission and moderation. Entry registers image and user cleanup at request
 // exit; shared user admission also releases its reservation on cancellation.
@@ -373,7 +373,8 @@ func (h *MediaHandler) Images(c *gin.Context) {
 	}
 	ctx := h.ports.ImageContext(c)
 	input := GenerationHTTPInput{Subject: subject, ContentType: c.GetHeader("Content-Type"), Parsed: parsed, Body: body, RequestModel: requestModel, RoutingModel: routingModel, SessionHash: sessionHash, Mapping: mapping}
-	media.RunImages(ctx, media.GenerationRequest{Body: body, Stream: parsed.Stream, MaxSwitches: h.ports.MaxSwitches(), RoutingStarted: routingStarted}, h.ports.NewGenerationPorts(c, input, log, &streamStarted))
+	plan := capability.PlanExecution(parsed.Protocol(), parsed.Protocol(), parsed.ImageIntent())
+	gatewaygeneration.Run(ctx, gatewaygeneration.GenerationRequest{Operation: plan.Operation, Body: body, Stream: parsed.Stream, MaxSwitches: h.ports.MaxSwitches(), RoutingStarted: routingStarted}, h.ports.NewGenerationPorts(c, input, log, &streamStarted))
 }
 
 // GrokVideoGeneration dispatches the request to Grok video creation
@@ -416,11 +417,9 @@ func (h *MediaHandler) SeedanceTaskDelete(c *gin.Context) {
 // SeedanceTask admits Ark task creation, status, and delete requests before
 // delegating one provider attempt. Creation validates the native JSON envelope,
 // applies current image permission and moderation, then selects an explicitly
-// enabled Seedance provider while preserving its content array. Status and
-// delete restore the user, Key, group, and provider bound to the task at
-// creation, including unresolved composite-Key ownership. Every operation
-// disables provider retries because an accepted asynchronous mutation may have
-// succeeded even when its response is ambiguous.
+// enabled Seedance provider. Status and delete restore the task's saved owner.
+// All operations disable provider switching and same-provider retries because
+// an accepted task mutation may have succeeded when its response is ambiguous.
 func (h *MediaHandler) SeedanceTask(c *gin.Context, operation, taskID string) {
 	done, accepted := h.BeginRequest(c, "openai")
 	if !accepted {
@@ -486,7 +485,7 @@ func (h *MediaHandler) SeedanceTask(c *gin.Context, operation, taskID string) {
 
 	boundProviderID := int64(0)
 	compositeLookup := lookup && access.Composite && access.GroupID == nil
-	cacheTaskID := media.SeedanceTaskCacheID(taskID)
+	cacheTaskID := gatewayvideo.SeedanceTaskCacheID(taskID)
 	if compositeLookup {
 		var err error
 		access, boundProviderID, err = h.ports.ResolveCompositeVideo(c, cacheTaskID, subject.UserID)
@@ -539,7 +538,7 @@ func (h *MediaHandler) SeedanceTask(c *gin.Context, operation, taskID string) {
 	}
 	sessionHash := h.ports.ExplicitSession(c, seed)
 	if lookup {
-		sessionHash = media.SeedanceMediaVideoRequestSessionHash(taskID, subject.UserID, access.ID)
+		sessionHash = gatewayvideo.SeedanceMediaVideoRequestSessionHash(taskID, subject.UserID, access.ID)
 		if boundProviderID <= 0 {
 			var err error
 			boundProviderID, err = h.ports.ResolveVideoProvider(c.Request.Context(), access.GroupID, cacheTaskID, subject.UserID, access.ID)
@@ -556,10 +555,8 @@ func (h *MediaHandler) SeedanceTask(c *gin.Context, operation, taskID string) {
 		routingModel = requestModel
 	}
 	forwardBody := body
-	if mapping.Mapped && strings.TrimSpace(mapping.MappedModel) != "" {
-		// Keep the original Ark JSON for completion, applying the group model
-		// only to the body forwarded to the provider.
-		forwardBody = h.ports.RewriteSeedance(body, mapping.MappedModel)
+	if create && mapping.Mapped && strings.TrimSpace(mapping.MappedModel) != "" {
+		forwardBody = openaiprotocol.ReplaceModelInBody(body, mapping.MappedModel)
 	}
 	input := GenerationHTTPInput{
 		Seedance:          true,
@@ -569,19 +566,18 @@ func (h *MediaHandler) SeedanceTask(c *gin.Context, operation, taskID string) {
 		RoutingModel:      routingModel,
 		SessionHash:       sessionHash,
 		Mapping:           mapping,
-		Endpoint:          operation,
 		RequestID:         taskID,
 		ContentType:       contentType,
 		SeedanceOperation: operation,
 		BoundProviderID:   boundProviderID,
 	}
-	media.RunGrokMedia(ctx, media.GenerationRequest{
-		Body:            forwardBody,
-		MaxSwitches:     h.ports.MaxSwitches(),
-		RoutingStarted:  time.Now(),
-		Generation:      create,
-		NoRetry:         true,
-		BoundProviderID: boundProviderID,
+	requestOperation := capability.GenerateVideo
+	if lookup {
+		requestOperation = capability.VideoStatus
+	}
+	gatewaygeneration.Run(ctx, gatewaygeneration.GenerationRequest{
+		Operation: requestOperation, Body: forwardBody, MaxSwitches: h.ports.MaxSwitches(),
+		NoRetry: true, RoutingStarted: time.Now(),
 	}, h.ports.NewGenerationPorts(c, input, log, &streamStarted))
 }
 
@@ -592,9 +588,7 @@ func (h *MediaHandler) SeedanceTask(c *gin.Context, operation, taskID string) {
 //
 // An unresolved composite lookup restores the saved group and provider before
 // execution, and that case skips the subsequent funding check. Other requests
-// check funding after user admission. Lookup replaces explicit-session
-// selection with the task's user-and-Key correlation hash and positive saved
-// provider ID. Group mapping rewrites forwarding bytes while original input
+// check funding after user admission. Lookup bypasses scheduling after resolving the task owner. Group mapping rewrites forwarding bytes while original input
 // stays retained, and one video creation timestamp is carried through the
 // attempt adapter. New video requests also validate the resolution before
 // admission so their eventual usage label fits persistent storage.
@@ -622,8 +616,9 @@ func (h *MediaHandler) GrokMedia(c *gin.Context, endpoint, requestID string) {
 	if !h.ports.Dependencies(c, log) {
 		return
 	}
-	lookup := endpoint == "video_status" || endpoint == "video_content"
-	generation := media.IsVideoCreate(endpoint) || endpoint == "images_generations" || endpoint == "images_edits"
+	operation := gatewayprovider.GrokMediaPlan(grok.GrokMediaEndpoint(endpoint)).Operation
+	lookup := operation.Lifecycle() == capability.ResourceLifecycle
+	generation := operation.Lifecycle() == capability.JobLifecycle || operation.IsImage()
 	var body []byte
 	contentType := c.GetHeader("Content-Type")
 	if !lookup {
@@ -637,7 +632,7 @@ func (h *MediaHandler) GrokMedia(c *gin.Context, endpoint, requestID string) {
 		}
 	}
 	parsed := h.ports.ParseGrok(contentType, body)
-	if media.IsVideoCreate(endpoint) {
+	if operation.Lifecycle() == capability.JobLifecycle {
 		if err := pricing.ValidateVideoBillingResolution(parsed.VideoResolution); err != nil {
 			h.ports.Error(c, 400, "invalid_request_error", err.Error())
 			return
@@ -708,16 +703,7 @@ func (h *MediaHandler) GrokMedia(c *gin.Context, endpoint, requestID string) {
 			return
 		}
 	}
-	seed := body
-	if len(seed) == 0 && strings.TrimSpace(requestID) != "" {
-		seed = []byte(requestID)
-	}
-	sessionHash := h.ports.ExplicitSession(c, seed)
-	// Use task, user and Key correlation for lookup rather than a
-	// caller-supplied session hint, so retrieval cannot migrate a saved
-	// task to another provider.
 	if lookup {
-		sessionHash = media.GrokMediaVideoRequestSessionHash(requestID, subject.UserID, access.ID)
 		if bound <= 0 {
 			var err error
 			bound, err = h.ports.ResolveVideoProvider(c.Request.Context(), access.GroupID, requestID, subject.UserID, access.ID)
@@ -727,19 +713,22 @@ func (h *MediaHandler) GrokMedia(c *gin.Context, endpoint, requestID string) {
 				return
 			}
 		}
+		h.ports.AccessVideo(c, grok.GrokMediaEndpoint(endpoint), strings.TrimSpace(requestID), bound, log, &streamStarted)
+		return
 	}
+	sessionHash := h.ports.ExplicitSession(c, body)
 	ctx, mapping := h.ports.Plan(c, routingModel, false)
-	forwardBody, forwardType, err := media.RewriteMappedMediaBody(body, contentType, mapping.Mapped, mapping.MappedModel)
+	forwardBody, forwardType, err := gatewaygeneration.RewriteMappedMediaBody(body, contentType, mapping.Mapped, mapping.MappedModel)
 	if err != nil {
 		h.ports.Error(c, 400, "invalid_request_error", "Failed to rewrite request model")
 		return
 	}
 	created := ""
-	if media.IsVideoCreate(endpoint) {
-		created = media.GrokVideoPendingCreatedAtNow()
+	if operation.Lifecycle() == capability.JobLifecycle {
+		created = gatewayvideo.GrokVideoPendingCreatedAtNow()
 	}
-	input := GenerationHTTPInput{Grok: true, Subject: subject, Body: body, RequestModel: requestModel, RoutingModel: routingModel, SessionHash: sessionHash, Mapping: mapping, Endpoint: endpoint, RequestID: requestID, ContentType: forwardType, BoundProviderID: bound, VideoCreated: created}
-	media.RunGrokMedia(ctx, media.GenerationRequest{Body: forwardBody, MaxSwitches: h.ports.MaxSwitches(), RoutingStarted: time.Now(), Generation: generation, VideoLookup: lookup, BoundProviderID: bound}, h.ports.NewGenerationPorts(c, input, log, &streamStarted))
+	input := GenerationHTTPInput{Grok: true, Subject: subject, Body: body, RequestModel: requestModel, RoutingModel: routingModel, SessionHash: sessionHash, Mapping: mapping, Endpoint: endpoint, RequestID: requestID, ContentType: forwardType, VideoCreated: created}
+	gatewaygeneration.Run(ctx, gatewaygeneration.GenerationRequest{Body: forwardBody, MaxSwitches: h.ports.MaxSwitches(), RoutingStarted: time.Now(), Operation: operation}, h.ports.NewGenerationPorts(c, input, log, &streamStarted))
 }
 
 // recoverMedia intercepts a panic when deferred directly by a media entry. It

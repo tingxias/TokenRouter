@@ -5,7 +5,9 @@
 ## 章节导航
 
 - [目录解析](#目录解析)：修改 `/models`、默认模型或可请求交集时读取。
+- [Codex 原生模型清单](#codex_model_catalog)：分组开关、编码模型准入、最小元数据和客户端配置。
 - [市场可见性](#市场可见性)：修改公开分组过滤、品牌或排序时读取。
+- [模型运行数据](#marketplace_runtime_metrics)：核对指标、样本阈值及展示规则时读取。
 - [目录元数据查询](#目录元数据查询)：修改名称写法、档位别名和能力来源时读取。
 - [原厂归属](#model_catalog_origins)：维护厂商别名、区域入口和原厂筛选时读取。
 - [目录价格换算](#目录价格换算)：修改 models.dev 报价换算、补充文件或发布校验时读取。
@@ -24,20 +26,21 @@
 
 `routing.RequestableResolver` 从以下来源收集具体型号作为候选：
 
-- 提供商白名单、提供商映射（含[提供商组合映射](../domains/routing_and_billing.md#provider_effort_model_mapping)）与分组映射的具体来源和目标。目录查询汇总普通与各档位分支通过白名单的模型；运行时无 effort 请求仅按普通映射校验。
+- 提供商白名单、提供商映射（含[提供商组合映射](../domains/routing_and_billing.md#provider_effort_model_mapping)）与分组映射的具体来源和目标。普通映射和档位映射保留各自的可达条件，未指定 effort 的请求只走普通分支。
 - 分组策略和已启用自定义模型列表中的具体型号。
 - Qoder、Bedrock 等平台执行规则提供的有限型号集合。
 
 解析按以下顺序执行：
 
 1. 为本次查询准备当前提供商的只读模型规则，复用映射、精确白名单索引、通配规则和协议集合；分组策略和计费来源各读取一次（多分组页面可预取并共享提供商记录）。
-2. 在候选中匹配通配符，并执行分组策略、协议和提供商资格校验。
-3. 在 Key 层追加可用的精确别名与复合前缀。
+2. 按[分组准入](../domains/gateway_policy_controls.md#group_routing_policy)排除不合格账号和客户端入口，匹配通配符，应用分组映射、白名单和协议转换。先用请求侧相同的推理映射和上限规则排除不可达分支，再汇总最终型号和查价身份。
+3. 每条 `RequestableRoute` 同时携带最终目标和档位选择条件。目录、客户端导出及市场共用 `RequestableModel`；预览只取目标。属性相同的两条路线仍可能有不同的档位条件，不能按目标合并选择规则。
+4. 网关按自定义列表筛选并排序，再执行 [Key 单跳重定向](../domains/api_key_routing.md#model_list_projection)，最后应用协议展示规则。
 
 候选规则与边界：
 
 - 目录候选规模与 models.dev 条目数无关，名称、价格和属性只按已选中型号查询。`gateway.models_list_cache_ttl_seconds` 仅保留配置解析兼容，旧的候选短缓存已停用。
-- 提供商缺失、解析失败，或既无具体型号配置又无平台可枚举型号时，返回空目录；管理员可配置白名单、模型映射，或同步上游后保存。
+- 提供商缺失，或既无具体型号配置又无平台可枚举型号时，返回空目录。管理员可配置白名单、模型映射，或同步上游后保存。资格解析失败时网关返回 503，不用空目录代替故障。
 - `model_whitelist` 缺失或为空时允许任意模型 ID，目录未收录的型号也可进入请求处理。非空白名单在提供商一跳 `model_mapping` 之后检查最终模型，支持精确匹配和末尾通配符；历史非空白名单继续生效。
 - OpenAI OAuth 资格、Bedrock 区域路由、Qoder 站点资格和协议检查各自独立执行。
 - 模型 ID 是客户端请求键，display name 是展示名，pricing model 是查价键，三者可以不同。Key 级重定向和分组映射须保证 `/v1/models`、`/models`、实际调度与响应模型恢复一致，目标不可请求的别名不出现在列表中。
@@ -74,24 +77,31 @@
 - 导出遇到 Key 级映射（精确或最长末尾通配符）时按一跳目标整理模型和协议，复合 Key 示例加回绑定前缀；导出不会按品牌或模型名追加 `/antigravity` 等强制平台路径，`tf` CLI 回环协议保持原格式。
 
 <a id="magpie_key_import"></a>
-#### Magpie 桌面端导入
+#### Magpie 桌面导入
 
-在 API 密钥行的「更多」菜单中选择「导入到 Magpie」，用户可在桌面端预览并确认保存。包含密钥的 `magpie://import` 地址仅在点击时生成。
+- 「导入到 Magpie」仅适用于绑定单个分组的普通 Key。未绑定分组、复合 Key 和仅限 Claude Code 的分组不生成导入链接。
+- 页面按分组协议权限生成 Chat Completions、Responses、Anthropic Messages 和 Gemini 端点。网关地址优先使用站点设置值，否则使用当前控制台地址，并保留反向代理路径。
+- 公共 HTTP、格式异常的地址和无效 Key 会拒绝导入。点击后，页面直接将包含 Key 的导入 URL 交给桌面应用，不渲染为页面链接，也不写入日志或分析事件。
 
-导入实现参考 [sub2api](https://github.com/ranxi2001/sub2api/blob/1aa0ec09184bafadbe749630c30056fc42853252/frontend/src/utils/magpieImport.ts)。
+<a id="codex_model_catalog"></a>
+## Codex 原生模型清单
 
-参数遵循 [Magpie 导入协议](https://github.com/yetone/magpie/blob/5cec8fcccced9a4035a7456ef36bd3a61d8906c2/internal/provider/importurl.go)。
+分组「模型」页的 `routing_policy.features_config.codex_model_catalog` 为独立布尔开关，缺省开启。关闭仅移除该组的 Codex 清单条目，保留标准列表与手动请求资格。接口协商和体积限制见 [HTTP 接口](http_api.md#codex_model_discovery)。
 
-| 分组开放的协议 | Magpie 端点参数 | API 根地址后缀 |
-| --- | --- | --- |
-| OpenAI Chat Completions | `chat` | `/v1` |
-| OpenAI Responses | `responses` | `/v1` |
-| Anthropic Messages | `anthropic` | 根地址 |
-| Gemini GenerateContent | `gemini` | `/v1beta` |
+### 资格和能力
 
-导入使用系统设置中的 API 端点，未设置时使用控制台地址。公网端点要求 HTTPS，本机和私有网络可使用 HTTP。仅导入绑定单个分组且开放表中至少一项协议的普通密钥。仅限 Claude Code 的分组与复合密钥无法导入。
+- 与标准列表共享本地候选、分组顺序、自定义列表和 [Key 权限](../domains/api_key_routing.md#model_list_projection)。复合 Key 先按绑定逐组验证授权和指定订阅，再按开关选组。精确别名和命中通配规则的具体名称继承一跳目标的资格与属性，最后加前缀。通配来源不展开。
+- 仅考虑允许 Responses HTTP 的分组和实际承接该入口的路线（含转换），不将 Chat、WS 或 Compact 入口的属性混入。默认请求须有可用路线，各路线须明确支持文本输入输出、工具调用及正数上下文。沿用 [属性解析](#model_attributes) 和同一请求快照，不查询上游。
+- 先检查未指定 effort 的普通路线，再用分组映射后的型号匹配推理策略。工具条件按出站状态求值，显式 `none` 关闭思考，其他固定档位开启思考，省略或被组合映射剥离时采用路线默认值。省略会被改写、降档、拒绝、目标不支持或无法调用工具的选择。预算型思考不换算为档位。
+- 窗口、模态、默认档位与指令只汇总普通请求或至少一个可选档位能到达的路线。仅 high 可达的目标不会影响上限为 medium 的清单。订阅、计费、传输和最终请求准入仍由网关执行。
+- 模态只发布各路线共同接受的 text、image、audio，音频还须通过 Responses 编码能力检查。上下文取共同的最小已知窗口并受输入上限约束。仅所有路线声明一致且可选的默认推理档位才下发。
 
-应用内显示名称取密钥名和站点名。供应商 ID 由控制台地址、API 根地址和密钥 ID 派生，改名或轮换密钥后重新导入会指向同一条配置。模型列表由 Magpie 向接入的端点查询。
+### 客户端行为
+
+- 完整公开请求名作为 `slug`，别名和带前缀的名称同时用作展示名。优先级沿用目录顺序。固定发送 Codex 所需的可见性、API 标记、Shell、工具截断、verbosity、推理选项和空实验工具数组，已验证的工具路线使用 freeform 补丁工具。
+- `model_messages.instructions_template` 只取已确认 OpenAI 目标的[内置模板](openai_upstream.md#codex_instructions)。跨厂商、模板不一致或未知型号使用中性编码指令。上游返回的指令、权限配置和内部路由身份均不对外传递。
+- 远程清单替代客户端内置清单，同名型号不合并。未发送的压缩阈值、加速档、审批、多代理、Lite、持续推理等配置采用客户端通用默认行为，可能与原生型号预设不同。
+- Codex 默认导出保留原有两种鉴权方式。旧版可从密钥使用说明单独复制同源的 `model_catalog_url` 到 provider 配置中。分组关闭后，删除该行以恢复客户端默认发现。复合 Key 保持 HTTP 限制。
 
 <a id="marketplace_visibility"></a>
 ## 市场可见性
@@ -107,11 +117,10 @@
 - 响应字段 `is_exclusive` 标识专属分组。前端在品牌标签前显示金色皇冠「专属」胶囊并将专属分组置顶，两类内部按后台顺序和 ID 排序，不因临时价格或实时错误重排。
 - 公开市场不读取个人分组权限，个人市场排除 `DisabledPublicGroups` 中的公开分组（与创建 API Key 的分组绑定规则一致），价格沿用分组报价（不叠加个人倍率或团队范围）。切换账户立即清空旧目录，请求代次与账户身份校验阻止迟到响应写回。
 - 展示品牌优先取 `display_brand`，为空时取分组名。公开分组返回描述、品牌、倍率和模型数，不暴露单一上游平台；模型保留自身厂商与能力信息，与展示品牌无关。
+- 前端 `utils/providerBrand.ts` 统一维护分组品牌选项、别名、图标索引与配色。分组预设保存展示名，也可输入自定义名称。模型属性与默认价格按服务标识筛选，共用品牌样式的地区和套餐保留各自的标识与选项。
 - 分组「基本信息」的两个展示开关独立，随创建、编辑、复制保存到 `routing_policy.features_config`。仅布尔值 `true` 表示隐藏。「模型广场展示」下的 `hide_marketplace_max_discount` 对应市场响应的 `hide_max_discount`，最高优惠标签还要求存在有效折扣。
 - 「计费与状态 → 向用户显示倍率」使用 `hide_marketplace_rate_multiplier`。市场、可用分组和密钥、使用记录内嵌分组通过 `hide_rate_multiplier` 传递显示偏好。关闭时，模型广场、密钥分组标签、选组和换组菜单、使用记录费用详情均隐藏该组的基础、个人和实际计费倍率。接口保留数值，报价、结算、兑换和管理端展示不变。
 - 用户使用记录和[新生成的 CSV](http_api.md#usage_export_tasks_api) 按请求记录的分组读取当前显示偏好，不使用密钥当前绑定。若记录有分组 ID 但已无法加载分组，也隐藏倍率。用户 CSV 保留列结构，隐藏行的倍率单元格留空。
-- 分组「基本信息」的「模型广场展示」区另提供按需运行数据开关，存在 `routing_policy.features_config.marketplace_runtime_metrics`（含 `ttft`、`tps`、`cache_hit_rate`、`avg_duration` 四项布尔值，默认全部关闭）。市场接口将已开启项按固定顺序下发为 `runtime_metrics`；为空时前端隐藏卡片标题旁的图表入口，服务端拒绝对应查询。
-- 按需运行数据经 `/api/v1/marketplace/groups/:group_id/models/metrics`（公开）与 `.../available/groups/:group_id/models/metrics`（个人，`private, no-store`）按 `(group_id, model)` 查询（≤90 天，`hour` ≤7 天），仅返回已开启指标的加权均值与时间桶曲线（隐藏请求数，样本 `< 10` 标 `low_sample=true`）。
 
 模型属性与协议展示：
 
@@ -122,6 +131,16 @@
 - 模型广场在模型名旁的信息浮层顶部展示协议（有属性或协议时显示信息图标）：原生协议带绿色描边，悬停显示端点和是否原生，默认选中「全部协议」，点击可切换完整属性；独立 DeepSeek 工具卡片的信息浮层直接展示原生协议芯片与 HTTP 端点，不渲染 LLM 上下文和推理属性行。卡片始终显示总体模态并集，浮层内固定位置并将所选协议明确不支持的模态置灰，未知模态以中性色和「未知」提示；关闭浮层重置选择；无 `protocol_attributes` 时显示静态协议标签。
 - 未登录用户无法读取管理员协议目录，前端在 `utils/marketplaceProtocols.ts` 维护协议顺序、品牌和端点，由单元测试通过 `protocol-catalog.json` 与后端核对一致。
 - TypeSafe 品牌键为 `typesafe`，`jev`、`jev-latest` 和 `typesafe/jev-latest` 共用该图标与筛选键，SystemOne 协议图标也使用 TypeSafe。
+
+<a id="marketplace_runtime_metrics"></a>
+## 模型运行数据
+
+- 分组「基本信息」的「模型广场展示」区另提供按需运行数据开关，存在 `routing_policy.features_config.marketplace_runtime_metrics`（含 `ttft`、`tps`、`cache_hit_rate`、`avg_duration` 四项布尔值，默认全部关闭）。市场接口将已开启项按固定顺序下发为 `runtime_metrics`；为空时前端隐藏卡片标题旁的图表入口，服务端拒绝对应查询。
+- 公开接口 `/api/v1/marketplace/groups/:group_id/models/metrics` 和个人接口 `.../available/groups/:group_id/models/metrics`（`private, no-store`）按分组和模型查询，最长 90 天，按小时查询最长 7 天。只返回已开启的指标，不公开阈值、样本数或 Token 总量。
+- [综合设置](configuration.md#runtime_settings)中的 `marketplace_metrics_min_samples`（默认 5）和 `marketplace_metrics_min_input_tokens`（默认 10000）适用于全站。两项仅接受 0 至 9007199254740991 的整数，0 关闭对应判断。缺失、无效或读取失败时逐项回退默认值。
+- 查询在读取[预聚合与明细](../operations/pre_aggregation.md)的缓存结果后应用当前设置，无需回填。浏览器缓存最多 60 秒，可手动刷新。
+- 区间与各时间桶独立判断。TTFT、TPS、总耗时分别比较自身有效样本数。缓存命中率为缓存读取量除以普通输入、缓存写入与读取之和，用户请求数或该分母任一低于对应阈值即标记。等于阈值时不标记。
+- `summary` 和 `points[]` 的可选 `low_sample_metrics` 只列出有值且样本不足的已开启指标。顶层 `low_sample` 兼容区间请求数大于零且低于最低样本数的判断。主图和小趋势图弱化这些时段，不改变实测值或加权均值。实测零保留，无数据断线。
 
 <a id="model_catalog_metadata_lookup"></a>
 ## 目录元数据查询
@@ -231,7 +250,6 @@ v2 目录按提供商和完整型号解析服务记录，通过 `canonical_id` �
 - v2 的 `context.gt` 与 `context.gte` 统一转换为内部区间边界，覆盖项按上下文边界合并。各阶梯保留绝对输入、输出和缓存价，按 `(min, max]` 展示与结算；价格配置手动区间优先，关闭内置长上下文规则时不应用目录阶梯。
 - xAI 在达到上下文阈值时即切档，转换层将其内部分界点减 1（例如阈值 200,000 对应基础档上限 199,999），供结算、市场与默认价格页统一使用；原始目录阈值不变，其他供应商仍须严格超过阈值才切档。
 - Fast 和 Ultrafast 使用目录档位金额或倍率（价格配置显式倍率优先），Fast 保留明确零价。独立日期倍率与所选档位叠加，手填金额的桶沿用自定义报价，其余桶按当天目录规则计价。OpenAI 日期规则按美国太平洋时间取值，其余按 UTC。v2 数值倍率作用于全部 token 桶，对象倍率仅作用于指定桶；无法从计价输入确定的区域和组合条件沿用基础报价与手动规则。
-- v2 `cost.multipliers` 中可映射为 UTC 时段的工作日规则会生成目录分时价格，支持周一至周五或全周筛选，以及 `any`/`all` 表达的非重叠小时区间。`not.holiday` 不参与判定，因此工作日节假日仍按峰时倍率计价；含地区等其他请求维度的单条倍率不会转换，同一型号出现多条可映射的时段倍率时不生成目录分时规则。
 - GPT 的 `cost.text.input.cache.write` 保留 30m 与 12h 绝对价，Claude 5m 与 1h 沿用对应字段。Azure 旧 Cognitive Services 与 Vertex Claude 限定名按 v2 同服务记录解析，保持独立定价身份。
 
 ### 媒体单价与特例规则
@@ -279,10 +297,9 @@ v2 目录按提供商和完整型号解析服务记录，通过 `canonical_id` �
 公开与个人广场均按分组报价。列表查询直接依据分组的 OpenAI 加速策略与 Anthropic 特性策略，按目标型号、认证方式和协议求出各路线的出站档位，再取并集。报价使用跟随请求的 Key 策略；Key 的例外按实际请求结算。[OpenAI 档位策略](openai_upstream.md#openai_fast_policy)
 
 - 裁剪在公开报价副本上执行，不影响目录原始规则与实际结算；若自定义价卡的多个上下文区间仅在被隐藏的服务档位上存在差异，模型广场会自动合并为单一区间展示。
-- token 单价已含分组倍率，并以所附分时规则的 1x 时段和普通推理档位为基准。`time_pricing` 包含时区、`weekdays_only` 和各时段倍率。价卡自带分时规则时下发价卡规则。目录价下发目录分时规则。仅配置时段倍率的价卡如果沿用目录价，单价会先按报价时刻应用目录倍率，再随报价下发价卡规则。正数且非 1 的 `max_reasoning_effort_multiplier` 单独下发。
-- 模型广场在详细定价中提供分时、Max 和服务档位选择。所选时段倍率作用于全部 token 单价。规则未覆盖全天或只在周一至周五生效时提供 1x「其他时段」。详情按原规则时区选中当前时段。UTC 规则换算为北京时间（UTC+8）展示，跨午夜的区间标记次日，涉及次日的工作日时段注明原规则在北京时间的工作日边界。其他时区沿用规则设定。
-- 共享价格配置与提供商统计 API 支持统一写入价 `cache_write_price`，以及独立的 5m、1h、30m、12h TTL 分档价。公开报价下发实际生效的分档，显式为 `0` 的档位仍显示为免费。
-- 仅有正数统一写入价时显示通用缓存写入项；仅有缓存读取价时省略写入项。覆盖与结算规则见[缓存写入分档](../domains/routing_and_billing.md#cache_write_pricing)。
+- token 基础单价对应分时 1x 时段与非 `max` 档位。校验通过的价格配置分时规则（分组条目覆盖优先）随报价下发 `time_pricing`（时区、`weekdays_only`、各时段倍率），正数且非 1 的 `max_reasoning_effort_multiplier` 单独下发。
+- 模型广场将分时、Max 与服务档位并列切换，选中后视图内全部 token 单价乘对应倍率；未覆盖全天或仅工作日生效时增加 1x「其他时段」，默认选中规则时区此刻时段并注明时区与生效日。目录分时规则按报价生成时刻直接乘入单价。
+- 共享价格配置与提供商统计支持统一 `cache_write_price` 及 TTL 分档字段 `cache_write_{5m,1h,30m,12h}_price`（见[缓存写入分档](../domains/routing_and_billing.md#cache_write_pricing)）；公开报价下发对应字段，显式 `0` 展示免费行。
 
 ### 图片、视频、按次与缺价展示
 
@@ -346,7 +363,8 @@ v2 目录按提供商和完整型号解析服务记录，通过 `canonical_id` �
 
 ### 市场汇总、客户端导出与管理接口
 
-- 模型广场在目录转换与批量属性查询间保留完整路线（Compact 用专用映射查询最终型号）。服务身份和执行条件相同的路线共享解析结果；原始中继地址参与服务身份识别并保留在路线中，未识别中继与官方服务分开缓存，协议、认证、站点、端点和 Ollama 上限差异仍区分缓存。
+- 同一次请求内，资格检查、协议清单、客户端导出和模型广场按分组共用 `ModelAttributeSession`。服务身份和执行条件相同的路线只解析一次属性；每次返回当前路线的地址、定价头和账号模型视图。展示名在副本上本地化，原始解析结果保持不变。
+- 可见分组批量预取属性档案，预取失败时逐组加载并在请求内保留结果或错误。单组资格查询失败不影响其他组，也不会针对同一组再次读档案。模型广场保留完整路线用于报价和原生能力判断，Compact 使用专用映射。
 - 市场通过 `ResolveMarketplaceGroups` 汇总总体并集并按客户端协议生成 `protocol_attributes`：模态、媒体选项和推理档位取去重并集，长度与媒体数量上限取最大已知值；布尔能力任一路线支持则为真，无支持且有未知则未知，全明确不支持为 `false`。
 - `route_differences` 与去重 `variants` 标明路线差异（未知证据、互斥条件、不连续预算、interleaved 差异）；响应不暴露内部目标地址或认证信息。
 - 客户端配置导出使用 `Common` 汇总共同能力与已知最小上限（API Key 别名读取一跳目标属性）；市场批量读取分组档案共用同一目录版本，属性读取失败时保留模型和价格、属性显示未知。

@@ -15,7 +15,7 @@ import type {
   OpsNotificationCenterConfigUpdate,
   OpsNotificationEvent,
 } from '@/api/admin/ops.types'
-import { useAppStore } from '@/stores'
+import { useAppStore } from '@/stores/app'
 
 // OpsNotificationChannelsSettings.vue manages operations-only email and Feishu delivery routes from System Settings. It preserves the existing notification-center API and secret-presence model, while alert thresholds and report schedules remain in Ops settings.
 const props = defineProps<{

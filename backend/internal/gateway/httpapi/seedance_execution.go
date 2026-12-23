@@ -14,7 +14,8 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
 
-	forwardcore "github.com/TokenFlux/TokenRouter/internal/gateway/forward"
+	gatewayexecution "github.com/TokenFlux/TokenRouter/internal/gateway/execution"
+	gatewayfailover "github.com/TokenFlux/TokenRouter/internal/gateway/failover"
 	gatewayprovider "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
 	"github.com/TokenFlux/TokenRouter/internal/ops"
 	"github.com/TokenFlux/TokenRouter/internal/pkg/logredact"
@@ -43,7 +44,7 @@ func (s *OpenAIAuxiliary) ForwardSeedanceTask(
 	operation, taskID string,
 	body []byte,
 	contentType string,
-) (*forwardcore.OpenAIResult, error) {
+) (*gatewayexecution.Observation, error) {
 	started := time.Now()
 	if s == nil || s.Requests == nil || s.Requests.Credentials == nil ||
 		s.Requests.Transport == nil || s.Requests.Failure == nil || s.Output == nil || c == nil {
@@ -177,7 +178,7 @@ func (s *OpenAIAuxiliary) ForwardSeedanceTask(
 		c.Data(response.StatusCode, contentType, responseBody)
 	}
 
-	result := &forwardcore.OpenAIResult{
+	result := &gatewayexecution.Observation{
 		RequestID:        strings.TrimSpace(response.Header.Get("x-request-id")),
 		UpstreamHeaders:  response.Header.Clone(),
 		ResponseHeaders:  response.Header.Clone(),
@@ -234,7 +235,7 @@ func (s *OpenAIAuxiliary) handleSeedanceHTTPError(
 	response *http.Response,
 	body []byte,
 	model string,
-) (*forwardcore.OpenAIResult, error) {
+) (*gatewayexecution.Observation, error) {
 	message := logredact.SanitizeUpstreamQueries(strings.TrimSpace(upstream.ExtractErrorMessage(body)))
 	decision := s.Output.ApplyHTTPFailure(ctx, response, provider, body, model)
 	AppendOpsUpstreamError(c, ops.OpsUpstreamErrorEvent{
@@ -247,7 +248,7 @@ func (s *OpenAIAuxiliary) handleSeedanceHTTPError(
 		Message:            message,
 	})
 	if decision.ShouldFailover(gatewayprovider.ExecutionErrorPolicy(provider), response.StatusCode, gatewayprovider.ShouldFailoverOpenAIResponse(response.StatusCode, message, body)) {
-		return nil, &forwardcore.UpstreamFailoverError{
+		return nil, &gatewayfailover.UpstreamFailoverError{
 			Platform:                provider.Record.Platform,
 			StatusCode:              response.StatusCode,
 			ResponseBody:            body,

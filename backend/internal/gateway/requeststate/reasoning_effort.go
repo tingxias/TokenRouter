@@ -10,7 +10,6 @@ import (
 
 	"github.com/TokenFlux/TokenRouter/internal/protocol"
 	"github.com/TokenFlux/TokenRouter/internal/protocol/openai"
-	"github.com/TokenFlux/TokenRouter/internal/routing"
 )
 
 // reasoning_effort.go extracts requested and recorded reasoning effort from
@@ -68,11 +67,7 @@ func ExtractGeminiReasoningEffortFromBody(body []byte) *string {
 	if len(body) == 0 {
 		return nil
 	}
-	raw := firstNonBlankStringField(
-		body,
-		"generationConfig.thinkingConfig.thinkingLevel",
-		"generation_config.thinking_config.thinking_level",
-	)
+	raw := firstNonBlankStringField(body, effortPaths(protocol.ProtocolGeminiGenerateContent, body)...)
 	if raw == "" {
 		return nil
 	}
@@ -135,26 +130,11 @@ func RequestedResponsesEffortFromSelection(body []byte, selected openai.Response
 
 // canonicalEffort returns a recognized client label for an explicit selection.
 func canonicalEffort(raw string) *string {
-	value := routing.NormalizeRequestedOpenAIReasoningEffort(raw)
+	value := protocol.NormalizeReasoningEffort(raw)
 	if value == "" {
 		return nil
 	}
 	return &value
-}
-
-// ExtractOpenAIServiceTier normalizes a string service_tier from a decoded
-// request, mapping fast to priority. Nil maps, nonstring values, blanks and
-// unknown labels return nil; recognized tier evidence does not establish
-// provider capability.
-func ExtractOpenAIServiceTier(reqBody map[string]any) *string {
-	if reqBody == nil {
-		return nil
-	}
-	raw, ok := reqBody["service_tier"].(string)
-	if !ok {
-		return nil
-	}
-	return openai.NormalizeServiceTier(raw)
 }
 
 // ExtractOpenAIServiceTierFromBody normalizes service_tier read from request
@@ -165,59 +145,6 @@ func ExtractOpenAIServiceTierFromBody(body []byte) *string {
 		return nil
 	}
 	return openai.NormalizeServiceTier(gjson.GetBytes(body, "service_tier").String())
-}
-
-// ExtractOpenAIReasoningEffort returns the normalized reporting value selected
-// by the decoded-object dependency. A supplied nested string takes precedence
-// even when blank, none, minimal or unknown normalization yields nil; only
-// missing or nonstring nested evidence permits the flat field.
-func ExtractOpenAIReasoningEffort(reqBody map[string]any) *string {
-	// The decoded dependency retains nested string presence even when reporting
-	// drops its label; do not substitute a conflicting flat effort after that decision.
-	if value, present := openai.GetOpenAIReasoningEffortFromReqBody(reqBody); present {
-		if value == "" {
-			return nil
-		}
-		return &value
-	}
-
-	return nil
-}
-
-// CanonicalRequestedReasoningEffortFromReqBody captures a recognized pre-policy
-// choice from a decoded request, including none and minimal. The first nonblank
-// string among OpenAI, Anthropic output_config, and Gemini thinkingLevel fields
-// wins; missing and unrecognized choices return nil, and request-model spelling
-// does not supply a choice.
-func CanonicalRequestedReasoningEffortFromReqBody(reqBody map[string]any) *string {
-	if reqBody == nil {
-		return nil
-	}
-	raw := nestedMapString(reqBody, "reasoning", "effort")
-	// A missing or blank nested string leaves the flat client spelling available
-	// for requested-choice capture, whose precedence differs from effective map reporting.
-	if raw == "" {
-		raw = nestedMapString(reqBody, "reasoning_effort")
-	}
-	// Anthropic output effort and Gemini thinkingLevel spellings follow OpenAI
-	// fields so every inbound protocol shares one pre-policy capture path.
-	if raw == "" {
-		raw = nestedMapString(reqBody, "output_config", "effort")
-	}
-	if raw == "" {
-		raw = nestedMapString(reqBody, "generationConfig", "thinkingConfig", "thinkingLevel")
-	}
-	if raw == "" {
-		raw = nestedMapString(reqBody, "generation_config", "thinking_config", "thinking_level")
-	}
-	if raw != "" {
-		canonical := routing.NormalizeRequestedOpenAIReasoningEffort(raw)
-		if canonical == "" {
-			return nil
-		}
-		return &canonical
-	}
-	return nil
 }
 
 // ValidateOpenAIReasoningEffort rejects case-insensitive trimmed ultra values
@@ -260,30 +187,12 @@ func ExtractRoutingReasoningEffortForContext(ctx context.Context, body []byte, c
 	if len(body) == 0 {
 		return ""
 	}
-	var paths []string
+	paths := effortPaths(clientProtocol, body)
 	switch clientProtocol {
-	case protocol.ProtocolAnthropicMessages:
-		paths = []string{"output_config.effort", "reasoning.effort"}
-	case protocol.ProtocolOpenAIChatCompletions:
-		paths = []string{"reasoning_effort", "reasoning.effort"}
 	case protocol.ProtocolOpenAIResponses, protocol.ProtocolResponsesWebSocket, protocol.ProtocolResponsesCompact:
 		selected := openai.SelectedReasoning(body, ResponsesFeatures(ctx).Codex)
 		if selected.Persistent() || selected.UpdatePath != "" {
 			return protocol.NormalizeReasoningEffort(selected.Effort)
-		}
-		paths = []string{"reasoning.effort", "reasoning_effort"}
-	case protocol.ProtocolGeminiGenerateContent:
-		paths = []string{
-			"generationConfig.thinkingConfig.thinkingLevel",
-			"generation_config.thinking_config.thinking_level",
-		}
-	default:
-		paths = []string{
-			"reasoning.effort",
-			"reasoning_effort",
-			"output_config.effort",
-			"generationConfig.thinkingConfig.thinkingLevel",
-			"generation_config.thinking_config.thinking_level",
 		}
 	}
 	for _, path := range paths {
@@ -377,16 +286,17 @@ func StripWireReasoningEffortForContext(ctx context.Context, body []byte, wirePr
 		}
 		out, _ = deletePath(out, "reasoning_effort")
 	case protocol.ProtocolGeminiGenerateContent:
-		for _, spec := range [][3]string{
-			{"generationConfig.thinkingConfig.thinkingLevel", "generationConfig.thinkingConfig", "generationConfig"},
-			{"generation_config.thinking_config.thinking_level", "generation_config.thinking_config", "generation_config"},
-			// Antigravity v1internal wraps the Gemini payload under a top-level request object.
-			{"request.generationConfig.thinkingConfig.thinkingLevel", "request.generationConfig.thinkingConfig", "request.generationConfig"},
-			{"request.generation_config.thinking_config.thinking_level", "request.generation_config.thinking_config", "request.generation_config"},
-		} {
-			if next, changed := deletePath(out, spec[0]); changed {
-				next = deleteIfEmptyObject(next, spec[1])
-				out = deleteIfEmptyObject(next, spec[2])
+		for _, path := range effortPaths(wireProtocol, body) {
+			// Antigravity wraps the Gemini payload under request.
+			for _, prefix := range []string{"", "request."} {
+				field := prefix + path
+				next, removed := deletePath(out, field)
+				if !removed {
+					continue
+				}
+				thinking := field[:strings.LastIndexByte(field, '.')]
+				generation := thinking[:strings.LastIndexByte(thinking, '.')]
+				out = deleteIfEmptyObject(deleteIfEmptyObject(next, thinking), generation)
 			}
 		}
 	}
@@ -408,27 +318,4 @@ func firstNonBlankStringField(body []byte, paths ...string) string {
 		}
 	}
 	return ""
-}
-
-// nestedMapString traverses nested JSON-object maps along keys and returns the
-// trimmed leaf string value. Nil maps, empty key lists, missing entries,
-// non-map intermediate values, or non-string leaves return empty without
-// mutating root.
-func nestedMapString(root map[string]any, keys ...string) string {
-	if root == nil || len(keys) == 0 {
-		return ""
-	}
-	current := root
-	for _, key := range keys[:len(keys)-1] {
-		next, ok := current[key].(map[string]any)
-		if !ok {
-			return ""
-		}
-		current = next
-	}
-	leaf, ok := current[keys[len(keys)-1]].(string)
-	if !ok {
-		return ""
-	}
-	return strings.TrimSpace(leaf)
 }

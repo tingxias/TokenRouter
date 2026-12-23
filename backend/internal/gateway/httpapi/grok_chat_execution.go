@@ -16,10 +16,10 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/TokenFlux/TokenRouter/internal/egress"
-	"github.com/TokenFlux/TokenRouter/internal/gateway/forward"
+	gatewayexecution "github.com/TokenFlux/TokenRouter/internal/gateway/execution"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/moderationflow"
 	gatewayprovider "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
-	"github.com/TokenFlux/TokenRouter/internal/gateway/provider/openaiforward"
+	gatewayresponses "github.com/TokenFlux/TokenRouter/internal/gateway/provider/responses"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/requeststate"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/tierpolicy"
 	"github.com/TokenFlux/TokenRouter/internal/modelcatalog"
@@ -28,6 +28,7 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/pkg/logredact"
 	"github.com/TokenFlux/TokenRouter/internal/protocol"
 	"github.com/TokenFlux/TokenRouter/internal/protocol/convert"
+	"github.com/TokenFlux/TokenRouter/internal/protocol/ir"
 	protocolopenai "github.com/TokenFlux/TokenRouter/internal/protocol/openai"
 	providercore "github.com/TokenFlux/TokenRouter/internal/provider"
 	provideradapter "github.com/TokenFlux/TokenRouter/internal/provider/provider"
@@ -93,7 +94,7 @@ func (s *GrokExecutor) ChatResponses(
 	promptCacheKey string,
 	defaultMappedModel string,
 	tlsRouterMatch ...egress.TLSFingerprintRouterMatchResult,
-) (*forward.OpenAIResult, bool, error) {
+) (*gatewayexecution.Observation, bool, error) {
 	return s.ConvertedResponses(ctx, c, provider, protocol.ProtocolOpenAIChatCompletions, body, promptCacheKey, defaultMappedModel, tlsRouterMatch...)
 }
 
@@ -115,7 +116,7 @@ func (s *GrokExecutor) ConvertedResponses(
 	promptCacheKey string,
 	defaultMappedModel string,
 	tlsRouterMatch ...egress.TLSFingerprintRouterMatchResult,
-) (*forward.OpenAIResult, bool, error) {
+) (*gatewayexecution.Observation, bool, error) {
 	if source == "" {
 		source = protocol.ProtocolOpenAIChatCompletions
 	}
@@ -214,7 +215,7 @@ func (s *GrokExecutor) ConvertedResponses(
 		},
 		ClientModel:  originalModel,
 		ClientStream: clientStreamPtr,
-		Runtime:      convert.DefaultRuntime(),
+		Runtime:      ir.DefaultRuntime(),
 	})
 	if err != nil {
 		writeInvalid(err.Error(), "")
@@ -229,7 +230,7 @@ func (s *GrokExecutor) ConvertedResponses(
 
 	var deleteFields []string
 	if isResponsesShape {
-		deleteFields = openaiforward.CursorResponsesUnsupportedFields
+		deleteFields = gatewayresponses.CursorResponsesUnsupportedFields
 	}
 	injectInstructions := ""
 	if !isResponsesShape {
@@ -309,7 +310,7 @@ func (s *GrokExecutor) ConvertedResponses(
 	}
 
 	effectiveBody := responsesBody
-	var result *forward.OpenAIResult
+	var result *gatewayexecution.Observation
 	health := s.grokHealth()
 	target := &grok.ResponsesTarget{
 		ProviderID:    providerID,
@@ -344,7 +345,7 @@ func (s *GrokExecutor) ConvertedResponses(
 					return resp, nil
 				}
 				retryBody, changed, dropped := protocolopenai.StripResponsesEncryptedReasoningWithCount(effectiveBody)
-				if !changed {
+				if !changed || !upstream.TakeRepair(ctx, upstream.RepairEncrypted) {
 					resp.Body = io.NopCloser(bytes.NewReader(rawErr))
 					return resp, nil
 				}
@@ -390,7 +391,6 @@ func (s *GrokExecutor) ConvertedResponses(
 			if result == nil {
 				return upstream.ResponsesObservation{}, readErr
 			}
-			result.UpstreamResponseModel = compatResult.UpstreamResponseModel
 			httpCommitted := c != nil && c.Writer != nil && c.Writer.Written()
 			return upstream.ResponsesObservation{
 				UpstreamResponseModel: result.UpstreamResponseModel,
@@ -425,7 +425,7 @@ func (s *GrokExecutor) ConvertedResponses(
 	// rejected the response mid-stream or inside an HTTP 200 failure frame.
 	if GetOpsCyberPolicy(c) != nil {
 		if err == nil {
-			err = forward.ErrCyberPolicyForwarded
+			err = gatewayexecution.ErrCyberPolicyForwarded
 		}
 		return nil, true, err
 	}
@@ -589,7 +589,8 @@ func (s *GrokExecutor) handleConvertedHTTPError(
 	}
 	decision := gatewayprovider.ApplyGrokExecutionHealth(ctx, health, provider, resp.StatusCode, resp.Header, respBody, "", cooldownModel)
 	kind := "http_error"
-	if decision.ShouldFailover(gatewayprovider.ExecutionErrorPolicy(provider), resp.StatusCode, gatewayprovider.ShouldFailoverGrokResponse(resp.StatusCode, respBody)) {
+	failure := gatewayprovider.GrokFailure(provider, resp.StatusCode, resp.Header, respBody, decision)
+	if failure != nil {
 		kind = "failover"
 	}
 	AppendOpsUpstreamError(c, ops.OpsUpstreamErrorEvent{
@@ -618,18 +619,8 @@ func (s *GrokExecutor) handleConvertedHTTPError(
 		)
 	}
 
-	if kind == "failover" {
-		retryable, retryDelay, retryDeadline, retryMax := gatewayprovider.GrokSameProviderRetryMetadata(provider, resp.StatusCode, respBody)
-		return &forward.UpstreamFailoverError{
-			StatusCode:                resp.StatusCode,
-			ResponseBody:              respBody,
-			ResponseHeaders:           resp.Header.Clone(),
-			RetryableOnSameProvider:   retryable || decision.RetryableOnSameProvider(gatewayprovider.ExecutionErrorPolicy(provider), resp.StatusCode),
-			RequestScopedTransient:    retryable && resp.StatusCode == http.StatusTooManyRequests,
-			SameProviderRetryDelay:    retryDelay,
-			SameProviderRetryDeadline: retryDeadline,
-			SameProviderRetryMax:      retryMax,
-		}
+	if failure != nil {
+		return failure
 	}
 
 	if status, errType, errMsg, matched := ApplyErrorPassthroughRule(

@@ -185,7 +185,7 @@
             data-testid="marketplace-group-section"
           >
             <div
-              class="card-header flex flex-col gap-4 px-4 py-4 md:px-5 xl:flex-row xl:items-center xl:justify-between"
+              class="card-header mx-4 flex flex-col gap-4 py-4 md:mx-5 xl:flex-row xl:items-center xl:justify-between"
             >
               <div class="min-w-0 flex-1 space-y-3">
                 <div class="flex flex-wrap items-center gap-2">
@@ -402,11 +402,12 @@ import {
   providerBrandFilterKey,
   resolveProviderBrand,
 } from '@/utils/providerBrand'
-import { formatCompactTokenRange } from '@/utils/formatters'
+import { formatCompactTokenRange } from '@/utils/format'
 import {
   defaultNumberLocale,
   formatPriceNumber,
   getCachedNumberFormat,
+  imagePricingEntries,
   pricingKind,
   requestPricingEntries,
   requestUnitRowLabel,
@@ -422,7 +423,8 @@ import type {
   MarketplacePricingInterval,
 } from '@/api/marketplace.types'
 
-import { useAppStore, useAuthStore } from '@/stores'
+import { useAppStore } from '@/stores/app'
+import { useAuthStore } from '@/stores/auth'
 
 // ModelMarketplaceView.vue displays authorized model groups with searchable pricing
 // and capability details. Authenticated visitors use the application layout,
@@ -496,7 +498,7 @@ interface VisibleMarketplaceGroup {
   cards: readonly MarketplaceCardItem[] // Visible model cards and summary rows.
 }
 
-// CompactPricingMemo pairs a serialized locale and balance-unit key with per-model
+// CompactPricingMemo pairs a serialized locale and balance-unit key with per-quote
 // cached rows so compact summaries invalidate when UI locale, balance unit, or
 // default number locale changes while remaining reusable across search keystrokes.
 interface CompactPricingMemo {
@@ -717,9 +719,9 @@ function resolveCompactPricingCache(
   return compactPricingMemo.rowsByModel
 }
 
-// getCompactPricingRows returns memoized summary rows for a model in pricingCache.
+// getCompactPricingRows returns memoized summary rows for pricing in pricingCache.
 // Cache misses compute and store the formatted rows once so repeated search keystrokes
-// reuse the same array for unchanged model objects.
+// reuse the same array for unchanged quote objects.
 function getCompactPricingRows(
   pricingCache: WeakMap<MarketplaceGroup['models'][number], readonly PricingRow[]>,
   model: MarketplaceGroup['models'][number],
@@ -1264,36 +1266,20 @@ function videoPricingRows(pricing: MarketplaceModelPricing): PricingRow[] {
   }))
 }
 
-// imagePricingRows emits finite, nonnegative image prices. Explicit zero values
-// remain visible as free tiers, while 4K is shown only when the resolved model
-// attributes declare it as a supported size.
+// imagePricingRows emits finite, nonnegative image prices and hides 4K or 8K
+// tiers unless resolved model attributes declare those output sizes.
 function imagePricingRows(model: MarketplaceGroup['models'][number]): PricingRow[] {
-  const pricing = model.pricing
   const supportedSizes = model.attributes?.media?.image_sizes ?? []
-  const values = [
-    { key: '1k', label: '1K', price: pricing.image_price_1k },
-    { key: '2k', label: '2K', price: pricing.image_price_2k },
-  ]
-  if (supportedSizes.includes('4K')) {
-    values.push({ key: '4k', label: '4K', price: pricing.image_price_4k })
-  }
-  if (supportedSizes.includes('8K')) {
-    values.push({ key: '8k', label: '8K', price: pricing.image_price_8k })
-  }
-
-  return values.flatMap((item) => {
-    if (typeof item.price !== 'number' || !Number.isFinite(item.price) || item.price < 0) {
-      return []
-    }
-
-    return [
-      {
-        key: item.key,
-        label: item.label,
-        value: formatPerImage(item.price),
-      },
-    ]
-  })
+  return imagePricingEntries(model.pricing)
+    .filter((item) => {
+      const size = item.label.toUpperCase()
+      return (size !== '4K' && size !== '8K') || supportedSizes.includes(size)
+    })
+    .map((item) => ({
+      key: item.key,
+      label: item.label,
+      value: formatPerImage(item.price),
+    }))
 }
 
 // fetchMarketplace loads the catalog for the current authenticated identity.

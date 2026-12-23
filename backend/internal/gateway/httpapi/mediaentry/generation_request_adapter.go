@@ -3,7 +3,6 @@ package mediaentry
 import (
 	"context"
 	"errors"
-	"fmt"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -12,12 +11,13 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/apikey"
 	"github.com/TokenFlux/TokenRouter/internal/billing"
 	"github.com/TokenFlux/TokenRouter/internal/egress"
+	gatewayexecution "github.com/TokenFlux/TokenRouter/internal/gateway/execution"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/failover"
-	forwardcore "github.com/TokenFlux/TokenRouter/internal/gateway/forward"
+	gatewaygeneration "github.com/TokenFlux/TokenRouter/internal/gateway/generation"
 	gatewayhttp "github.com/TokenFlux/TokenRouter/internal/gateway/httpapi"
-	"github.com/TokenFlux/TokenRouter/internal/gateway/httpapi/openaiattempt"
-	gatewaymedia "github.com/TokenFlux/TokenRouter/internal/gateway/media"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/httpapi/attemptsupport"
 	gatewaycapture "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
+	gatewayvideo "github.com/TokenFlux/TokenRouter/internal/gateway/video"
 	"github.com/TokenFlux/TokenRouter/internal/identity/httpapi/authctx"
 	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry"
 	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry/logging"
@@ -48,7 +48,9 @@ import (
 // media loop to scheduling feedback and completion capture. Grok video creation
 // stores pending pricing and saved ownership for later status or content lookup.
 // Its task identifier remains separate from the stable financial request key
-// used when completion is observed.
+// used when completion is observed. Seedance task operations require the
+// opt-in endpoint capability and preserve task ownership across status and
+// delete requests.
 
 // generationRequestAdapter retains request identity and current media target
 // across serial attempts.
@@ -58,8 +60,6 @@ type generationRequestAdapter struct {
 	grok     bool
 	seedance bool
 	h        *Runtime // shared application media bindings
-	// seedanceOperation selects create, status, or delete for Ark task requests.
-	seedanceOperation string
 	// c, apiKey, subject and subscription retain authenticated request state.
 	// Completion captures their recording values before enqueueing, so asynchronous
 	// work does not read the Gin context or these request-local pointers.
@@ -94,13 +94,16 @@ type generationRequestAdapter struct {
 	// requestID: existing video task identifier. contentType: forwarding content type.
 	// videoCreated: video creation start time.
 	requestID, contentType, videoCreated string
-	boundProviderID                      int64 // saved video owner provider
+	// seedanceOperation selects the Ark task action. boundProviderID carries
+	// saved ownership for status and delete operations.
+	seedanceOperation string
+	boundProviderID   int64
+
 	// selection and decision are replaced together by SelectGeneration. Subsequent
 	// methods use this retained target instead of their snapshot parameter, so
 	// callers perform one selection and its callbacks serially per request.
 	selection *gatewaycapture.SelectionResult // retained current provider target
 	decision  scheduler.PlatformDecision      // current provider scheduling observations
-	oauth429  failover.OAuth429State          // request-local OAuth recovery state
 	// writerBefore tracks preattempt output, excluding JSON padding for OpenAI
 	// Images while using physical writer size on the Grok execution path.
 	writerBefore int
@@ -111,22 +114,22 @@ type generationRequestAdapter struct {
 // ordinary Images use their parsed capability. Missing selection or provider
 // returns false with any selection error, and later callbacks use this
 // retained target.
-func (p *generationRequestAdapter) SelectGeneration(ctx context.Context, excluded map[int64]struct{}) (gatewaymedia.GenerationSelection, bool, error) {
+func (p *generationRequestAdapter) SelectGeneration(ctx context.Context, excluded map[int64]struct{}) (gatewaygeneration.GenerationSelection, bool, error) {
 	var err error
-	if p.seedance {
-		// Ark status and deletion reuse the creation provider so retries cannot
-		// resolve the same task ID against a different provider account.
-		ctx = apikey.WithForcePlatform(ctx, capability.PlatformOpenAI)
-		if p.boundProviderID > 0 {
-			selectBound := p.h.bindings.Common.Selection.SelectBoundProviderForCapability
-			if selectBound == nil {
-				err = scheduler.ErrNoAvailableProviders
-			} else {
-				p.selection, p.decision, err = selectBound(ctx, p.apiKey.GroupID, p.sessionHash, p.boundProviderID, p.routingModel, egress.OpenAIUpstreamTransportHTTPSSE, providercore.OpenAIEndpointCapabilitySeedance, capability.PlatformOpenAI)
-			}
-		} else {
-			p.selection, p.decision, err = p.h.bindings.Common.Selection.SelectProviderWithSchedulerForCapability(ctx, p.apiKey.GroupID, "", p.sessionHash, p.routingModel, excluded, egress.OpenAIUpstreamTransportHTTPSSE, providercore.OpenAIEndpointCapabilitySeedance, false, false, capability.PlatformOpenAI)
+	if p.seedance && p.seedanceOperation == "create" {
+		p.selection, p.decision, err = p.h.bindings.Common.Selection.SelectProviderWithSchedulerForCapability(
+			ctx, p.apiKey.GroupID, "", p.sessionHash, p.routingModel, excluded,
+			egress.OpenAIUpstreamTransportHTTPSSE, providercore.OpenAIEndpointCapabilitySeedance,
+			false, false, capability.PlatformOpenAI,
+		)
+	} else if p.seedance {
+		if p.boundProviderID <= 0 || p.h.bindings.Common.Selection.SelectBoundProviderForCapability == nil {
+			return gatewaygeneration.GenerationSelection{}, false, scheduler.ErrNoAvailableProviders
 		}
+		p.selection, p.decision, err = p.h.bindings.Common.Selection.SelectBoundProviderForCapability(
+			ctx, p.apiKey.GroupID, p.sessionHash, p.boundProviderID, p.routingModel,
+			egress.OpenAIUpstreamTransportHTTPSSE, providercore.OpenAIEndpointCapabilitySeedance, capability.PlatformOpenAI,
+		)
 	} else if !p.grok || p.endpoint == upstreamgrok.GrokMediaEndpointImagesGenerations || p.endpoint == upstreamgrok.GrokMediaEndpointImagesEdits {
 		if p.grok {
 			ctx = apikey.WithForcePlatform(ctx, capability.PlatformGrok)
@@ -136,18 +139,22 @@ func (p *generationRequestAdapter) SelectGeneration(ctx context.Context, exclude
 		p.selection, p.decision, err = p.h.bindings.Common.Selection.SelectProviderWithSchedulerForCapability(ctx, p.apiKey.GroupID, "", p.sessionHash, p.routingModel, excluded, egress.OpenAIUpstreamTransportHTTPSSE, grokMediaRequiredCapability(p.endpoint), false, false, capability.PlatformGrok)
 	}
 	if p.selection == nil || p.selection.Provider == nil {
-		return gatewaymedia.GenerationSelection{}, false, err
+		return gatewaygeneration.GenerationSelection{}, false, err
 	}
-	return gatewaymedia.GenerationSelection{Provider: gatewaycapture.ExecutionSnapshot(p.selection.Provider), RetryLimit: p.selection.Provider.View().GetPoolModeRetryCount()}, true, err
+	retryLimit := p.selection.Provider.View().GetPoolModeRetryCount()
+	if p.seedance {
+		retryLimit = 0
+	}
+	return gatewaygeneration.GenerationSelection{Provider: gatewaycapture.ExecutionSnapshot(p.selection.Provider), RetryLimit: retryLimit}, true, err
 }
 
 // ActivateGeneration installs selected-target metadata before provider
 // admission using retained selection state. Ordinary Images adapts its
 // endpoint when the target is Grok, and pool-mode selection can supply a
 // session hash before Ops records the target.
-func (p *generationRequestAdapter) ActivateGeneration(_ gatewaymedia.GenerationSelection) {
+func (p *generationRequestAdapter) ActivateGeneration(_ gatewaygeneration.GenerationSelection) {
 	provider := p.selection.Provider
-	if !p.seedance && !p.grok && p.usesGrok() {
+	if !p.grok && p.usesGrok() {
 		p.endpoint = upstreamgrok.GrokMediaEndpointImagesGenerations
 		if p.parsed != nil && p.parsed.IsEdits() {
 			p.endpoint = upstreamgrok.GrokMediaEndpointImagesEdits
@@ -156,10 +163,8 @@ func (p *generationRequestAdapter) ActivateGeneration(_ gatewaymedia.GenerationS
 	if !p.usesGrok() {
 		p.logSchedule()
 	}
-	p.sessionHash = openaiattempt.EnsureOpenAIPoolModeSessionHash(p.sessionHash, provider)
-	if p.seedance {
-		p.reqLog.Debug("seedance.provider_selected", zap.Int64("provider_id", provider.Record.ID), zap.String("provider_name", provider.Record.Name))
-	} else if !p.usesGrok() {
+	p.sessionHash = attemptsupport.EnsureOpenAIPoolModeSessionHash(p.sessionHash, provider)
+	if !p.usesGrok() {
 		p.reqLog.Debug("openai.images.provider_selected", zap.Int64("provider_id", provider.Record.ID), zap.String("provider_name", provider.Record.Name))
 	}
 	gatewayhttp.SetOpsSelectedProvider(p.c, provider.Record.RoutingSnapshot())
@@ -169,18 +174,24 @@ func (p *generationRequestAdapter) ActivateGeneration(_ gatewaymedia.GenerationS
 // current target. Call it after usable selection; missing billing
 // observations can require the optional runtime probe, and the media loop
 // handles rejection before acquisition.
-func (p *generationRequestAdapter) GenerationEligible(ctx context.Context, _ gatewaymedia.GenerationSelection) (bool, string, error) {
+func (p *generationRequestAdapter) GenerationEligible(ctx context.Context, _ gatewaygeneration.GenerationSelection) (bool, string, error) {
 	if p.seedance {
 		return true, "", nil
 	}
-	return p.h.ensureGrokMediaProviderEligibility(ctx, p.selection.Provider)
+	eligible, reason, err := p.h.ensureGrokMediaProviderEligibility(ctx, p.selection.Provider)
+	// The scheduler may already own capacity before the eligibility probe.
+	if !eligible && p.selection.Acquired && p.selection.ReleaseFunc != nil {
+		p.selection.ReleaseFunc()
+		p.selection.ReleaseFunc = nil
+	}
+	return eligible, reason, err
 }
 
 // AcquireGeneration obtains the retained target's provider capacity using
 // parsed image stream mode when available. Call it after selection and
 // activation; false means HTTP admission handled rejection, while the media
 // loop owns returned cleanup.
-func (p *generationRequestAdapter) AcquireGeneration(_ context.Context, _ gatewaymedia.GenerationSelection) (func(), bool) {
+func (p *generationRequestAdapter) AcquireGeneration(_ context.Context, _ gatewaygeneration.GenerationSelection) (func(), bool) {
 	stream := false
 	if p.parsed != nil {
 		stream = p.parsed.Stream
@@ -207,11 +218,11 @@ func (p *generationRequestAdapter) StartGenerationKeepalive() func() {
 // output distinct from actual media response content. Classified upstream
 // failures contribute retry evidence, while image errors retain their own
 // retryable, status, category and code observations for terminal handling.
-func (p *generationRequestAdapter) ForwardGeneration(ctx context.Context, _ gatewaymedia.GenerationSelection, body []byte) gatewaymedia.GenerationOutcome {
+func (p *generationRequestAdapter) ForwardGeneration(ctx context.Context, _ gatewaygeneration.GenerationSelection, body []byte) gatewaygeneration.GenerationOutcome {
 	selected := telemetry.RequestProvider(p.c.Request.Context())
 	ctx = telemetry.WithRequestProvider(ctx, selected.ProviderID, selected.Header)
 	provider := p.selection.Provider
-	var result *forwardcore.OpenAIResult
+	var result *gatewayexecution.Observation
 	var err error
 	// JSON padding or SSE comments can commit HTTP before image content exists.
 	// Exclude both formats so those bytes do not close the provider retry window.
@@ -234,10 +245,10 @@ func (p *generationRequestAdapter) ForwardGeneration(ctx context.Context, _ gate
 		}
 	}
 	after := gatewayhttp.HeartbeatAdjustedWrittenSize(p.c)
-	outcome := gatewaymedia.GenerationOutcome{Result: result, Err: err, OutputChanged: after != p.writerBefore}
-	if failure, ok := errors.AsType[*forwardcore.UpstreamFailoverError](err); ok {
+	outcome := gatewaygeneration.GenerationOutcome{Result: result, Err: err, OutputChanged: after != p.writerBefore}
+	if failure, ok := errors.AsType[*failover.UpstreamFailoverError](err); ok {
 		outcome.Failure = failure.RetryFailure()
-		outcome.ReportFailure = failure.ShouldReportProviderScheduleFailure()
+		outcome.ReportFailure = failover.IsProviderFault(failure, failure.StatusCode)
 	}
 	if imageErr, ok := errors.AsType[*openai.OpenAIImagesUpstreamError](err); ok {
 		outcome.ImageError = true
@@ -255,36 +266,31 @@ func (p *generationRequestAdapter) ForwardGeneration(ctx context.Context, _ gate
 // Grok selects its media scheduling model and passes no error detail; other
 // targets derive the OpenAI scheduling model and retain an error on failed
 // feedback.
-func (p *generationRequestAdapter) ReportGeneration(ctx context.Context, _ gatewaymedia.GenerationSelection, result *forwardcore.OpenAIResult, success bool, err error) {
+func (p *generationRequestAdapter) ReportGeneration(ctx context.Context, _ gatewaygeneration.GenerationSelection, result *gatewayexecution.Observation, success bool, err error) {
 	// Client cancellation does not reflect provider health; skip negative
 	// feedback for both Grok and OpenAI media targets.
-	if !success && (errors.Is(err, context.Canceled) || (ctx != nil && ctx.Err() != nil)) {
+	if !success && ctx != nil && ctx.Err() != nil {
+		return
+	}
+	if p.selection == nil {
 		return
 	}
 	provider := p.selection.Provider
+	model := attemptsupport.OpenAIProviderScheduleModel(p.c, provider, p.requestModel, false, result)
 	if p.usesGrok() {
-		p.h.bindings.Common.Selection.ReportOpenAIProviderScheduleResult(provider, grokMediaScheduleModel(provider, p.routingModel, result), success, nil)
-		return
+		model = grokMediaScheduleModel(provider, p.routingModel, result)
 	}
 	if success {
-		p.h.bindings.Common.Selection.ReportOpenAIProviderScheduleResult(provider, openaiattempt.OpenAIProviderScheduleModel(p.c, provider, p.requestModel, false, result), true, nil)
+		reportMediaScheduleResult(ctx, p.h.bindings.Common.Selection, p.selection, provider, model, true, nil)
 		return
 	}
-	p.h.bindings.Common.Selection.ReportOpenAIProviderScheduleResult(provider, openaiattempt.OpenAIProviderScheduleModel(p.c, provider, p.requestModel, false, result), false, nil, err)
+	reportMediaScheduleResult(ctx, p.h.bindings.Common.Selection, p.selection, provider, model, false, nil, err)
 }
 
 // SwitchGeneration records provider-transition feedback for the retained
 // current selection.
-func (p *generationRequestAdapter) SwitchGeneration(gatewaymedia.GenerationSelection) {
+func (p *generationRequestAdapter) SwitchGeneration(gatewaygeneration.GenerationSelection) {
 	p.h.bindings.Common.Selection.RecordOpenAIProviderSwitchForSelection(p.selection)
-}
-
-// StopGeneration429 applies the Runtime's OAuth stopping policy to the
-// current target. The policy mutates request-local oauth429 state, so callers
-// invoke it serially after transition count advances and before another
-// selection.
-func (p *generationRequestAdapter) StopGeneration429(_ gatewaymedia.GenerationSelection, status, count int) bool {
-	return p.h.bindings.Platform.Stop429(p.selection.Provider, status, count, &p.oauth429)
 }
 
 // GenerationClientGone reports shared HTTP failure handling's observed client
@@ -297,10 +303,10 @@ func (p *generationRequestAdapter) GenerationClientGone() bool {
 // active media component.
 func (p *generationRequestAdapter) logSchedule() {
 	name := "openai.images"
-	if p.usesGrok() {
+	if p.seedance {
+		name = "openai.seedance"
+	} else if p.usesGrok() {
 		name = "grok_media"
-	} else if p.seedance {
-		name = "seedance"
 	}
 	d := p.decision
 	p.reqLog.Debug(name+".provider_schedule_decision", zap.String("layer", d.Layer), zap.Bool("sticky_session_hit", d.StickySessionHit), zap.Int("candidate_count", d.CandidateCount), zap.Int("top_k", d.TopK), zap.Int64("latency_ms", d.LatencyMs), zap.Float64("load_skew", d.LoadSkew))
@@ -317,12 +323,12 @@ func (p *generationRequestAdapter) logSchedule() {
 // observations are written in milliseconds before stage-specific logging,
 // keeping response handling and upstream latency represented separately in
 // Ops.
-func (p *generationRequestAdapter) ObserveGeneration(e gatewaymedia.GenerationEvent) {
+func (p *generationRequestAdapter) ObserveGeneration(e gatewaygeneration.GenerationEvent) {
 	name := "openai.images"
-	if p.usesGrok() {
+	if p.seedance {
+		name = "openai.seedance"
+	} else if p.usesGrok() {
 		name = "grok_media"
-	} else if p.seedance {
-		name = "seedance"
 	}
 	status := 0
 	if e.Outcome.Failure != nil {
@@ -346,7 +352,7 @@ func (p *generationRequestAdapter) ObserveGeneration(e gatewaymedia.GenerationEv
 		gatewayhttp.SetOpsLatencyMs(p.c, gatewayhttp.OpsRoutingLatencyMsKey, e.Elapsed.Milliseconds())
 	case "response":
 		elapsed := e.Elapsed.Milliseconds()
-		upstream, _ := openaiattempt.GetContextInt64(p.c, gatewayhttp.OpsUpstreamLatencyMsKey)
+		upstream, _ := attemptsupport.GetContextInt64(p.c, gatewayhttp.OpsUpstreamLatencyMsKey)
 		// Separate upstream wait from HTTP response handling when both timings are
 		// observed; retain the total when subtraction would exhaust the measured interval.
 		if upstream > 0 && elapsed > upstream {
@@ -374,14 +380,14 @@ func (p *generationRequestAdapter) ObserveGeneration(e gatewaymedia.GenerationEv
 }
 
 // EndGeneration presents terminal stage evidence using current target,
-// saved-video owner and writer baseline. A usable shared stream flag is
+// writer baseline. A usable shared stream flag is
 // required; absent selection yields provider ID zero while failure-specific
 // output remains in WriteGenerationFailure. A committed image SSE heartbeat
 // keeps terminal failures marked failed despite wire HTTP 200, while canceled
 // requests retain their existing lifecycle classification.
 // Call after provider recovery ends; successfully retained image results use
 // CompleteGeneration, including partial output with a tail error.
-func (p *generationRequestAdapter) EndGeneration(f gatewaymedia.GenerationFailure) {
+func (p *generationRequestAdapter) EndGeneration(f gatewaygeneration.GenerationFailure) {
 	if !p.usesGrok() &&
 		p.c.Request.Context().Err() == nil &&
 		(gatewayhttp.StopOpenAICompactSSEKeepaliveCommitted(p.c) || *p.streamStarted) {
@@ -399,14 +405,14 @@ func (p *generationRequestAdapter) EndGeneration(f gatewaymedia.GenerationFailur
 	if p.selection != nil && p.selection.Provider != nil {
 		id = p.selection.Provider.Record.ID
 	}
-	gatewayhttp.WriteGenerationFailure(f, gatewayhttp.MediaFailureContext{Grok: p.usesGrok(), Generation: p.seedance && p.seedanceOperation == "create" || p.endpoint.IsGenerationRequest(), StreamStarted: *p.streamStarted, BoundProviderID: p.boundProviderID, ProviderID: id, WriterBefore: p.writerBefore, Context: p.c, Log: p.reqLog}, p)
+	gatewayhttp.WriteGenerationFailure(f, gatewayhttp.MediaFailureContext{Grok: p.usesGrok(), Generation: p.endpoint.IsGenerationRequest() || (p.seedance && p.seedanceOperation == "create"), StreamStarted: *p.streamStarted, ProviderID: id, WriterBefore: p.writerBefore, Context: p.c, Log: p.reqLog}, p)
 }
 
 // CompleteGeneration records successful or retained partial media
 // observations for the current target. Grok completion requires a nonnil
 // result; Images completion also requires retained parsed input, and both
 // capture request facts before asynchronous recording begins.
-func (p *generationRequestAdapter) CompleteGeneration(ctx context.Context, _ gatewaymedia.GenerationSelection, result *forwardcore.OpenAIResult) {
+func (p *generationRequestAdapter) CompleteGeneration(ctx context.Context, _ gatewaygeneration.GenerationSelection, result *gatewayexecution.Observation) {
 	if p.seedance {
 		p.completeSeedance(ctx, result)
 	} else if p.usesGrok() {
@@ -429,16 +435,16 @@ func (p *generationRequestAdapter) CompleteGeneration(ctx context.Context, _ gat
 // fields are read before capture. The worker closure retains the completion
 // snapshot, recorder and a separate logger, so recording after HTTP exit does
 // not read Gin state.
-func (p *generationRequestAdapter) completeImages(result *forwardcore.OpenAIResult) {
+func (p *generationRequestAdapter) completeImages(result *gatewayexecution.Observation) {
 	h, c, apiKey, provider, requestModel, parsed, body, subscription, subject, groupMapping := p.h, p.c, p.apiKey, p.selection.Provider, p.requestModel, p.parsed, p.body, p.subscription, p.subject, p.groupMapping
+	var ttftMs *int
 	if result != nil {
 		if provider.Record.Platform == capability.PlatformOpenAI && provider.Record.Type == capability.ProviderTypeOAuth {
 			h.bindings.Common.Selection.UpdateCodexUsageSnapshotFromHeaders(c.Request.Context(), provider.Record.ID, result.ResponseHeaders)
 		}
-		h.bindings.Common.Selection.ReportOpenAIProviderScheduleResult(provider, openaiattempt.OpenAIProviderScheduleModel(c, provider, requestModel, false, result), true, result.Timings.TTFTMs())
-	} else {
-		h.bindings.Common.Selection.ReportOpenAIProviderScheduleResult(provider, openaiattempt.OpenAIProviderScheduleModel(c, provider, requestModel, false, result), true, nil)
+		ttftMs = result.Timings.TTFTMs()
 	}
+	reportMediaScheduleResult(c.Request.Context(), h.bindings.Common.Selection, p.selection, provider, attemptsupport.OpenAIProviderScheduleModel(c, provider, requestModel, false, result), true, ttftMs)
 
 	userAgent := c.GetHeader("User-Agent")
 	clientIP := clientip.GetClientIP(c)
@@ -490,7 +496,7 @@ func (p *generationRequestAdapter) completeImages(result *forwardcore.OpenAIResu
 	// Capture finishes before submission, keeping Gin reads on the request and
 	// letting mandatory recording use independent completion data after HTTP exit.
 	h.bindings.Common.Support.Submission.SubmitMandatory(c, func(ctx context.Context) {
-		if err := completionRecorder.Record(ctx, completionInput, true); err != nil {
+		if err := completionRecorder.Record(ctx, completionInput); err != nil {
 			completionLog.Error("openai.images.record_usage_failed", zap.Error(err))
 		}
 	})
@@ -502,44 +508,23 @@ func (p *generationRequestAdapter) completeImages(result *forwardcore.OpenAIResu
 // user, Key and selected provider. The stored start timestamp comes from HTTP
 // entry before provider attempts.
 //
-// Status and content lookup record a related task state with task and billing
-// aliases, then try preparing billable completion. The task ID identifies
-// upstream ownership, while StableGrokVideoBillingRequestID supplies the
-// financial identity shared across polling. Other eligible media results use
-// immediate recording with retained source bytes and group mapping. Callers
-// provide current selection, request authentication and a usable Runtime task
-// service.
-func (p *generationRequestAdapter) completeGrok(requestCtx context.Context, result *forwardcore.OpenAIResult) {
+// Saved video reads are handled separately by AccessVideo.
+func (p *generationRequestAdapter) completeGrok(requestCtx context.Context, result *gatewayexecution.Observation) {
 	if result == nil {
 		return
 	}
-	h, c, apiKey, reqLog, provider, requestModel, body, subscription, subject, groupMapping, endpoint, requestID, videoCreateStartedAt := p.h, p.c, p.apiKey, p.reqLog, p.selection.Provider, p.requestModel, p.body, p.subscription, p.subject, p.groupMapping, p.endpoint, p.requestID, p.videoCreated
-	if isGrokVideoCreateEndpoint(endpoint) && strings.TrimSpace(result.ResponseID) != "" {
-		// Creation stores pending pricing beside saved provider ownership. Later status
-		// or content observation claims completion before submitting the stable billing key.
-		pending := gatewaymedia.GrokVideoPendingBilling{
-			Model:                requestModel,
-			BillingModel:         firstNonEmptyString(result.BillingModel, requestModel),
-			UpstreamModel:        result.UpstreamModel,
-			VideoResolution:      result.VideoResolution,
-			VideoDurationSeconds: result.VideoDurationSeconds,
-			OriginalModel:        gatewayhttp.ClientRequestedModel(c, requestModel),
-			// Retain the preattempt creation start for later end-to-end duration observation.
-			CreatedAt: videoCreateStartedAt,
+	provider := p.selection.Provider
+	switch {
+	case isGrokVideoCreateEndpoint(p.endpoint):
+		if strings.TrimSpace(result.ResponseID) == "" {
+			return
 		}
-		h.bindings.VideoTasks().TrackCreated(requestCtx, apiKey.GroupID, result.ResponseID, subject.UserID, apiKey.ID, provider.Record.ID, pending, grokVideoObserver{log: reqLog})
-	}
-	// Correlate repeated task polling through one stable billing identity while
-	// retaining the upstream task alias and this Key's separate related-request record.
-	if endpoint == upstreamgrok.GrokMediaEndpointVideoStatus || endpoint == upstreamgrok.GrokMediaEndpointVideoContent {
-		taskID := strings.TrimSpace(requestID)
-		billingKey := gatewaymedia.StableGrokVideoBillingRequestID(taskID)
-		telemetry.RecordRelatedRequest(requestCtx, telemetry.RequestRecord{RequestID: telemetry.StableRequestID(fmt.Sprintf("%d/%s", apiKey.ID, billingKey)), State: firstNonEmptyString(result.VideoState, "running"), Aliases: []telemetry.RequestAlias{{Kind: "task", Value: taskID}, {Kind: "billing", Value: billingKey}}})
-		if billResult := prepareGrokVideoCompletionBilling(requestCtx, h, reqLog, apiKey, subject, taskID, result); billResult != nil {
-			recordGrokMediaUsage(c, h, reqLog, apiKey, subject, subscription, provider, billResult, billResult.Model, groupMapping, body, taskID)
-		}
-	} else if shouldRecordGrokMediaUsage(endpoint, requestModel, result) {
-		recordGrokMediaUsage(c, h, reqLog, apiKey, subject, subscription, provider, result, requestModel, groupMapping, body, requestID)
+		p.h.bindings.VideoTasks().Submit(requestCtx, gatewayvideo.Submission{
+			GroupID: p.apiKey.GroupID, UserID: p.subject.UserID, KeyID: p.apiKey.ID, ProviderID: provider.Record.ID,
+			Model: p.requestModel, OriginalModel: gatewayhttp.ClientRequestedModel(p.c, p.requestModel), StartedAt: p.videoCreated,
+		}, result, grokVideoObserver{log: p.reqLog})
+	case shouldRecordGrokMediaUsage(p.endpoint, p.requestModel, result):
+		recordGrokMediaUsage(p.c, p.h, p.reqLog, p.apiKey, p.subject, p.subscription, provider, result, p.requestModel, p.groupMapping, p.body, p.requestID)
 	}
 }
 
@@ -550,14 +535,14 @@ func (p *generationRequestAdapter) completeGrok(requestCtx context.Context, resu
 func (p *generationRequestAdapter) MediaClassify() gatewayhttp.MediaNoProvider {
 	platform := ""
 	routing := p.requestModel
-	if p.usesGrok() {
-		platform = capability.PlatformGrok
-		routing = p.routingModel
-	} else if p.seedance {
+	if p.seedance {
 		platform = capability.PlatformOpenAI
 		routing = p.routingModel
+	} else if p.usesGrok() {
+		platform = capability.PlatformGrok
+		routing = p.routingModel
 	}
-	result := openaiattempt.ClassifyNoProviderErrorFromGin(p.c, p.h.bindings.Common.Diagnoser, p.apiKey, p.requestModel, routing, platform)
+	result := attemptsupport.ClassifyNoProviderErrorFromGin(p.c, p.h.bindings.Common.Diagnoser, p.apiKey, p.requestModel, routing, platform)
 	return gatewayhttp.MediaNoProvider{ModelNotFound: result.ModelNotFound, Status: result.Status, Type: result.ErrType, Message: result.Message}
 }
 
@@ -595,7 +580,7 @@ func (p *generationRequestAdapter) MediaError(status int, typ, message string, s
 // here, and the supplied stream flag constrains the shared terminal
 // presentation.
 func (p *generationRequestAdapter) MediaFailover(err error, stream bool) {
-	if value, ok := errors.AsType[*forwardcore.UpstreamFailoverError](err); ok {
+	if value, ok := errors.AsType[*failover.UpstreamFailoverError](err); ok {
 		p.h.bindings.Common.Support.HandleFailoverExhausted(p.c, value, stream)
 	}
 }
@@ -610,7 +595,7 @@ func (p *generationRequestAdapter) MediaSimpleExhausted() {
 // absent. GetContextInt64 handles compatible stored integer forms; this
 // helper converts that observation to the HTTP status type.
 func (p *generationRequestAdapter) mediaStatus() int {
-	status, _ := openaiattempt.GetContextInt64(p.c, gatewayhttp.OpsUpstreamStatusCodeKey)
+	status, _ := attemptsupport.GetContextInt64(p.c, gatewayhttp.OpsUpstreamStatusCodeKey)
 	return int(status)
 }
 
@@ -632,8 +617,8 @@ func (p *generationRequestAdapter) MediaCyber(err error) {
 
 // MediaReportUnexpected reports the current target's failed scheduling result
 // using forwarding observations.
-func (p *generationRequestAdapter) MediaReportUnexpected(result *forwardcore.OpenAIResult, err error) {
-	p.ReportGeneration(p.c.Request.Context(), gatewaymedia.GenerationSelection{}, result, false, err)
+func (p *generationRequestAdapter) MediaReportUnexpected(result *gatewayexecution.Observation, err error) {
+	p.ReportGeneration(p.c.Request.Context(), gatewaygeneration.GenerationSelection{}, result, false, err)
 }
 
 // MediaCommunicated reports the adapter's evidence that an error response

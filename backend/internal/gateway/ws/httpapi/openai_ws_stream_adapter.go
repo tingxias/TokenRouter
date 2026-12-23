@@ -6,11 +6,12 @@ import (
 	"net/http"
 	"time"
 
-	forwardcore "github.com/TokenFlux/TokenRouter/internal/gateway/forward"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/failover"
 	gatewayhttp "github.com/TokenFlux/TokenRouter/internal/gateway/httpapi"
 	gatewayprovider "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/requeststate"
 	gatewayws "github.com/TokenFlux/TokenRouter/internal/gateway/ws"
+	"github.com/TokenFlux/TokenRouter/internal/protocol"
 	wire "github.com/TokenFlux/TokenRouter/internal/protocol/openai"
 	providercore "github.com/TokenFlux/TokenRouter/internal/provider"
 	provideradapter "github.com/TokenFlux/TokenRouter/internal/provider/provider"
@@ -30,7 +31,7 @@ type wsStreamAdapter struct {
 	*wsPassthroughAdapter // shared provider and payload helpers
 	// observer is replaced by BeginObservation for each pooled turn and stored
 	// in the Gin context. RelayTurn serializes its event updates and result reads.
-	observer    *forwardcore.ResponseObserver
+	observer    *requeststate.ResponseObserver
 	state       *gatewayws.IngressState // current session continuation state
 	groupID     int64                   // authenticated request routing group
 	turnEffort  string                  // normalized reasoning effort for the active turn
@@ -147,8 +148,8 @@ func (p *wsStreamAdapter) ShouldParseUsage(event string) bool {
 
 // ParseUsage applies terminal-response usage extraction to the supplied
 // mutable usage accumulator.
-func (p *wsStreamAdapter) ParseUsage(body []byte, usage *wire.ForwardUsage) {
-	wire.ParseWSResponseUsageFromCompletedEvent(body, usage)
+func (p *wsStreamAdapter) ParseUsage(body []byte, usage *wire.ForwardUsage) protocol.UsageState {
+	return wire.ObserveWSUsage(body, usage)
 }
 
 // MarkCyber records policy evidence and parsed usage for a pooled upstream
@@ -236,7 +237,7 @@ func (p *wsStreamAdapter) GenericError(status int) error {
 // body plus the supplied retry flag. Copying both mutable inputs lets entry
 // retain diagnostics after pooled frame storage or header views change.
 func (p *wsStreamAdapter) RawFailure(status int, headers map[string][]string, body []byte, retry bool) error {
-	return &forwardcore.UpstreamFailoverError{StatusCode: status, ResponseHeaders: upstream.CloneHeader(headers), ResponseBody: append([]byte(nil), body...), RetryableOnSameProvider: retry}
+	return &failover.UpstreamFailoverError{StatusCode: status, ResponseHeaders: upstream.CloneHeader(headers), ResponseBody: append([]byte(nil), body...), RetryableOnSameProvider: retry}
 }
 
 // Failure constructs the shared OpenAI upstream failure from status, headers,

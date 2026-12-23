@@ -5,14 +5,21 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"golang.org/x/sync/singleflight"
+
+	"github.com/TokenFlux/TokenRouter/internal/egress"
+	"github.com/TokenFlux/TokenRouter/internal/egress/urlpolicy"
 	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry/timing"
+	"github.com/TokenFlux/TokenRouter/internal/moderation/contract"
 	infraerrors "github.com/TokenFlux/TokenRouter/internal/pkg/apperror"
 	"github.com/TokenFlux/TokenRouter/internal/pkg/pagination"
+	"github.com/TokenFlux/TokenRouter/internal/settings"
 )
 
 // service.go orchestrates synchronous and asynchronous moderation checks,
@@ -54,7 +61,9 @@ const (
 	ContentModerationActionHashBlock = "hash_block" // recorded input hash block
 	// configured keyword block action.
 	ContentModerationActionKeywordBlock = "keyword_block"
-	ContentModerationActionError        = "error" // incomplete audit record action
+	// partially completed audit without a confirmed hit.
+	ContentModerationActionIncomplete = "incomplete"
+	ContentModerationActionError      = "error" // failed audit record action
 
 	// The keyword category gives local substring blocks a named score observation
 	// separate from external category evaluation.
@@ -153,12 +162,9 @@ const (
 	ContentModerationSourceTool  = "tool"  // returned tool content source
 	ContentModerationSourceMixed = "mixed" // aggregate user and tool input
 
-	// Unit labels distinguish retained text and images from request-level failures
-	// used when observe queue admission cannot proceed.
+	// Unit labels distinguish retained text and images.
 	ContentModerationItemTypeText  = "text"  // retained text unit kind
 	ContentModerationItemTypeImage = "image" // retained image unit kind
-	// whole-request audit failure kind.
-	ContentModerationItemTypeRequest = "request"
 
 	// Resolved audit proxy entries expire after this process-local lifetime,
 	// causing later misses to read the selected stored proxy again.
@@ -277,7 +283,7 @@ type ContentModerationLog struct {
 	// failed audit unit observations
 	FailedUnits []ContentModerationFailedUnit `json:"failed_units,omitempty"`
 	// retained hit image snapshots
-	Media []ContentModerationMedia `json:"media,omitempty"`
+	Media []contract.ContentModerationMedia `json:"media,omitempty"`
 	// UpstreamLatencyMS and QueueDelayMS retain supplied integer pointers during
 	// log construction. Callers keep those values immutable until queued or
 	// synchronous persistence has finished reading them.
@@ -421,7 +427,7 @@ type ContentModerationReviewRepository interface {
 	// authorized administrator. The service accepts only ready nonempty bytes,
 	// while the PostgreSQL query itself returns the stored retrieval status with
 	// content. A successful read supplies nonnil media for service validation.
-	GetMediaContent(ctx context.Context, id int64) (*ContentModerationMedia, error)
+	GetMediaContent(ctx context.Context, id int64) (*contract.ContentModerationMedia, error)
 }
 
 // ContentModerationHashCache stores and manages flagged-input identities used
@@ -466,12 +472,14 @@ type ContentModerationService struct {
 	// sending; Stop holds the write lock before closure. runtimeWG joins workers
 	// and cleanup, while synchronous requests and Background callbacks retain
 	// their separate owners.
-	runtimeMu      sync.RWMutex      // worker lifecycle and admission lock
-	runtimeStarted bool              // background startup has occurred
-	runtimeStopped bool              // queue admission permanently closed
-	runtimeDone    chan struct{}     // worker and cleanup stop signal
-	runtimeWG      sync.WaitGroup    // registered worker cleanup completion
-	settingRepo    SettingRepository // moderation policy setting storage
+	runtimeMu           sync.RWMutex        // worker lifecycle and admission lock
+	runtimeStarted      bool                // background startup has occurred
+	workersStarted      bool                // lazy worker goroutines have been launched
+	runtimeStopped      bool                // queue admission permanently closed
+	runtimeDone         chan struct{}       // worker and cleanup stop signal
+	runtimeWG           sync.WaitGroup      // registered worker cleanup completion
+	unsubscribeSettings func()              // optional settings.Store subscription cleanup
+	settingRepo         settings.Repository // moderation policy setting storage
 	// audit and Cyber persistence
 	repo      ContentModerationRepository
 	hashCache ContentModerationHashCache // shared flagged-input set adapter
@@ -481,12 +489,18 @@ type ContentModerationService struct {
 	// begins. Cache entry publication is atomic, but assignment of this repository
 	// field has no separate synchronization.
 	proxyRepo ProxyRepository // stored outbound proxy reader
+	// urlPolicy validates operator-supplied moderation base URLs in UpdateConfig
+	// and TestAPIKeys. The zero value requires HTTPS and rejects private literal
+	// hosts until SetURLPolicy installs application config.
+	urlPolicy egress.OperatorURLPolicy
 	// account authentication invalidation capability
 	authCacheInvalidator APIKeyAuthCacheInvalidator
 	emailService         RiskSender // risk notice delivery capability
 	runtime              Runtime    // assembled technical callback values
-	// immutable resolved proxy entry
+	// immutable resolved proxy entry and singleflight/revision guard
 	moderationProxyCache atomic.Pointer[moderationProxyURLCacheEntry]
+	proxyCacheVersion    atomic.Uint64
+	proxyLookupSF        singleflight.Group
 	// asyncQueue and workerCount have fixed maxima allocated by construction.
 	// Configured QueueSize is sampled during admission, and current WorkerCount
 	// gates each worker before dequeue rather than resizing the runtime.
@@ -526,6 +540,7 @@ type ContentModerationService struct {
 	// delays admission after an error.
 	// immutable hot-path policy entry
 	runtimeSnapshot  atomic.Pointer[contentModerationRuntimeSnapshot]
+	runtimeVersion   atomic.Uint64
 	runtimeRefreshMu sync.Mutex // snapshot reload and replace lock
 	// runtimeCacheTTL overrides the one-second snapshot lifetime only when
 	// positive. Bind it before concurrent reads because this duration has no
@@ -548,7 +563,7 @@ type ContentModerationService struct {
 // background refresh, and Cyber paths require their corresponding Runtime
 // callbacks.
 func NewContentModerationService(
-	settingRepo SettingRepository,
+	settingRepo settings.Repository,
 	repo ContentModerationRepository,
 	hashCache ContentModerationHashCache,
 	groupRepo GroupRepository,
@@ -567,24 +582,120 @@ func NewContentModerationService(
 		emailService:         emailService,
 		runtime:              runtime,
 		workerCount:          maxContentModerationWorkerCount,
-		asyncQueue:           make(chan contentModerationTask, maxContentModerationQueueSize),
 		keyHealth:            make(map[string]*contentModerationKeyHealth),
 		keySchedule:          make(map[string]int64),
+	}
+	if sub, ok := settingRepo.(settingUpdateSubscriber); ok && settingRepo != nil {
+		svc.unsubscribeSettings = sub.Subscribe(svc.InvalidateRuntimeCache)
 	}
 	return svc
 }
 
-// SetProxyRepository supplies proxy lookup and clears the current resolved-URL
-// entry. Bind it before concurrent audit work because the repository field
-// itself is assigned without synchronization; an already running lookup can
-// still publish its result after the cache clear.
+// InvalidateProxyCache increments the proxy cache revision and clears any
+// cached proxy URL so subsequent lookups reload and older in-flight lookups
+// cannot overwrite the invalidation.
+func (s *ContentModerationService) InvalidateProxyCache() {
+	if s == nil {
+		return
+	}
+	s.proxyCacheVersion.Add(1)
+	s.moderationProxyCache.Store(nil)
+}
+
+// InvalidateRuntimeCache increments the runtime and proxy cache revisions,
+// clears cached snapshots, and resets refresh backoff so the next read observes
+// fresh settings.
+func (s *ContentModerationService) InvalidateRuntimeCache() {
+	if s == nil {
+		return
+	}
+	s.runtimeVersion.Add(1)
+	s.runtimeSnapshot.Store(nil)
+	s.runtimeRefreshRetryAt.Store(0)
+	s.InvalidateProxyCache()
+}
+
+// SetProxyRepository supplies proxy lookup and invalidates the cached
+// resolved-URL entry along with its revision guard. Bind it before concurrent
+// audit work because the repository field itself is assigned without
+// synchronization.
 func (s *ContentModerationService) SetProxyRepository(proxyRepo ProxyRepository) {
 	if s != nil {
 		s.proxyRepo = proxyRepo
-		// Clear the resolved URL when binding its lookup source so later audit
-		// misses reload that selection through the newly supplied repository.
-		s.moderationProxyCache.Store(nil)
+		s.InvalidateProxyCache()
 	}
+}
+
+// SetURLPolicy configures operator base-URL validation for UpdateConfig and
+// TestAPIKeys. Bind it before concurrent requests begin; UpstreamHosts is
+// cloned so later caller slice mutations cannot alter the active policy.
+func (s *ContentModerationService) SetURLPolicy(policy egress.OperatorURLPolicy) {
+	if s == nil {
+		return
+	}
+	policy.UpstreamHosts = slices.Clone(policy.UpstreamHosts)
+	s.urlPolicy = policy
+}
+
+// validateBaseURL checks raw against the configured OperatorURLPolicy. When the
+// host allowlist is disabled and AllowPrivateHosts is false, it still blocks
+// localhost names and nonpublic literal IPs via urlpolicy.ValidateHTTPURL instead
+// of relying on syntax-only validation.
+func (s *ContentModerationService) validateBaseURL(raw string) (string, error) {
+	policy := s.urlPolicy
+	if !policy.Enabled && !policy.AllowPrivateHosts {
+		return urlpolicy.ValidateHTTPURL(raw, policy.AllowInsecureHTTP, urlpolicy.ValidationOptions{AllowPrivate: false})
+	}
+	return policy.Validate(raw)
+}
+
+// snapshotMedia retrieves review media using cfg.ProxyID when configured.
+// Proxy lookup or transport failures fail remote entries closed without falling
+// back to direct egress; inline data references remain local.
+func (s *ContentModerationService) snapshotMedia(ctx context.Context, cfg *ContentModerationConfig, media []contract.ContentModerationMedia) []contract.ContentModerationMedia {
+	if len(media) == 0 {
+		return append([]contract.ContentModerationMedia(nil), media...)
+	}
+	var resolveProxy func() (string, error)
+	if cfg == nil && s.settingRepo != nil {
+		loaded, err := s.loadConfig(ctx)
+		if err != nil {
+			resolveProxy = func() (string, error) { return "", err }
+		} else {
+			cfg = loaded
+		}
+	}
+	if resolveProxy == nil && cfg != nil && cfg.ProxyID != nil {
+		proxyID := *cfg.ProxyID
+		resolveProxy = func() (string, error) {
+			return s.resolveModerationProxyURL(ctx, proxyID)
+		}
+	}
+	if s.runtime.SnapshotMediaWithProxy != nil {
+		return s.runtime.SnapshotMediaWithProxy(ctx, media, resolveProxy)
+	}
+	if resolveProxy != nil {
+		snapshotErr := errors.New("moderation media snapshot proxy transport is unavailable")
+		if _, err := resolveProxy(); err != nil {
+			snapshotErr = err
+		}
+		return failRemoteSnapshotMedia(media, snapshotErr)
+	}
+	return append([]contract.ContentModerationMedia(nil), media...)
+}
+
+// failRemoteSnapshotMedia marks non-data media entries as failed with cause.
+func failRemoteSnapshotMedia(media []contract.ContentModerationMedia, cause error) []contract.ContentModerationMedia {
+	out := append([]contract.ContentModerationMedia(nil), media...)
+	for i := range out {
+		if strings.HasPrefix(strings.TrimSpace(out[i].OriginalRef), "data:") {
+			continue
+		}
+		out[i].SnapshotStatus = "error"
+		out[i].SnapshotError = cause.Error()
+		out[i].Content = nil
+	}
+	return out
 }
 
 // Check returns a request-admission decision after risk enablement, ordinary
@@ -634,9 +745,9 @@ func (s *ContentModerationService) Check(ctx context.Context, input ContentModer
 		return allow, nil
 	}
 	cfg := runtimeSnapshot.config
-	inGroupScope := cfg.includesGroup(input.GroupID)
-	inModelScope := cfg.includesModel(input.Model)
-	slog.Info("content_moderation.config_loaded",
+	inGroupScope := runtimeSnapshot.includesGroup(input.GroupID)
+	inModelScope := runtimeSnapshot.includesModel(input.Model)
+	slog.Debug("content_moderation.config_loaded",
 		"user_id", input.UserID,
 		"api_key_id", input.APIKeyID,
 		"group_id", contentModerationLogGroupID(input.GroupID),
@@ -654,7 +765,7 @@ func (s *ContentModerationService) Check(ctx context.Context, input ContentModer
 		"configured_models", cfg.ModelFilter.Models,
 		"in_model_scope", inModelScope,
 		"sample_rate", cfg.SampleRate,
-		"api_key_count", len(cfg.apiKeys()),
+		"api_key_count", len(runtimeSnapshot.apiKeyEntries),
 		"pre_hash_check_enabled", cfg.PreHashCheckEnabled,
 		"record_non_hits", cfg.RecordNonHits)
 	if !cfg.Enabled {
@@ -688,7 +799,7 @@ func (s *ContentModerationService) Check(ctx context.Context, input ContentModer
 		return allow, nil
 	}
 	if !inModelScope {
-		slog.Info("content_moderation.skip_model_out_of_scope",
+		slog.Debug("content_moderation.skip_model_out_of_scope",
 			"user_id", input.UserID,
 			"api_key_id", input.APIKeyID,
 			"group_id", contentModerationLogGroupID(input.GroupID),
@@ -748,11 +859,10 @@ func (s *ContentModerationService) Check(ctx context.Context, input ContentModer
 				scores := map[string]float64{contentModerationKeywordCategory: 1.0}
 				log := s.buildStructuredLog(input, cfg, ContentModerationActionKeywordBlock, true, contentModerationKeywordCategory, 1.0, scores, content, nil, nil, "", nil)
 				log.MatchedKeyword = keyword
-				// Queue rejection keeps the keyword block effective and attempts its risk
-				// record inline, including ordinary hit effects for this newly identified
-				// keyword.
+				// Queue rejection keeps the keyword block effective without performing
+				// synchronous DB/media persistence on the request goroutine.
 				if !s.enqueueRecord(input, cfg, log, hashText, false, true) {
-					s.persistContentModerationLog(ctx, cfg, log, hashText, false, true)
+					s.asyncErrors.Add(1)
 				}
 				return &ContentModerationDecision{
 					Allowed:         false,
@@ -798,17 +908,15 @@ func (s *ContentModerationService) Check(ctx context.Context, input ContentModer
 				"endpoint", input.Endpoint,
 				"protocol", input.Protocol,
 				"input_hash", hashText)
+			// Keep the input hash in server logs and decision.InputHash only;
+			// client-facing block messages must not expose hashes or rule details.
 			message := cfg.BlockMessage
-			if message != "" {
-				message = fmt.Sprintf("%s (hash: %s)", message, hashText)
-			}
 			scores := map[string]float64{"hash": 1.0}
 			log := s.buildStructuredLog(input, cfg, ContentModerationActionHashBlock, true, "hash", 1.0, scores, content, nil, nil, "", nil)
-			// Queue rejection records the repeated hash inline; ordinary violation side
-			// effects stay disabled because this recorded identity
-			// already selected the local block.
+			// Queue rejection drops persistence without blocking the request
+			// goroutine; ordinary violation side effects remain disabled.
 			if !s.enqueueRecord(input, cfg, log, hashText, false, false) {
-				s.persistContentModerationLog(ctx, cfg, log, hashText, false, false)
+				s.asyncErrors.Add(1)
 			}
 			return &ContentModerationDecision{
 				Allowed:    false,
@@ -851,26 +959,12 @@ func (s *ContentModerationService) Check(ctx context.Context, input ContentModer
 			"group_id", contentModerationLogGroupID(input.GroupID),
 			"endpoint", input.Endpoint,
 			"protocol", input.Protocol,
-			"queue_len", len(s.asyncQueue))
-		// A rejected observe task leaves the admission decision allowed. Attempt an
-		// incomplete request record inline so queue loss remains
-		// visible to administrator review.
+			"queue_len", s.queueLen())
+		// A rejected observe task leaves the admission decision allowed and records
+		// dropped/error counters without blocking the request goroutine on inline
+		// database writes or media snapshotting.
 		if !s.enqueueAsync(input, cfg, content, hashText) {
-			queueErr := errors.New("content moderation queue capacity exceeded")
-			auditInput := contentModerationAuditInput(content, cfg)
-			audit := &contentModerationAuditResult{
-				CategoryScores: make(map[string]float64),
-				FailedUnits: []ContentModerationFailedUnit{{
-					Type:  ContentModerationItemTypeRequest,
-					Index: 0,
-					Error: queueErr.Error(),
-				}},
-				TextUnitCount:  countContentModerationTextChunks(auditInput.Text, maxModerationInputRunes, contentModerationChunkOverlap),
-				ImageUnitCount: len(auditInput.ImageItems),
-				AuditComplete:  false,
-			}
-			log := s.buildStructuredLog(input, cfg, ContentModerationActionError, false, "", 0, nil, content, nil, nil, queueErr.Error(), audit)
-			s.persistContentModerationLog(ctx, cfg, log, hashText, false, false)
+			s.asyncErrors.Add(1)
 		}
 		return allow, nil
 	}
@@ -942,7 +1036,13 @@ func (s *ContentModerationService) checkSync(ctx context.Context, input ContentM
 		// With no successful unit, admission remains allowed while the incomplete
 		// record identifies failed audit work; this result is not confirmed safe content.
 		log := s.buildStructuredLog(input, cfg, ContentModerationActionError, false, "", 0, nil, content, &latency, queueDelay, result.ErrorText(), result)
-		s.persistContentModerationLog(ctx, cfg, log, hashText, false, false)
+		if queueDelay == nil {
+			if !s.enqueueRecord(input, cfg, log, hashText, false, false) {
+				s.asyncErrors.Add(1)
+			}
+		} else {
+			s.persistContentModerationLog(ctx, cfg, log, hashText, false, false)
+		}
 		return allow
 	}
 
@@ -952,6 +1052,8 @@ func (s *ContentModerationService) checkSync(ctx context.Context, input ContentM
 	if allowBlock && flagged && cfg.Mode == ContentModerationModePreBlock {
 		action = ContentModerationActionBlock
 		blocked = true
+	} else if !flagged && !result.AuditComplete {
+		action = ContentModerationActionIncomplete
 	}
 	if trackPreBlock {
 		s.recordPreBlockSyncMetric(latency, action)
@@ -981,11 +1083,11 @@ func (s *ContentModerationService) checkSync(ctx context.Context, input ContentM
 			log.Media = contentModerationHitMedia(auditInput, result.FlaggedImageIndexes)
 		}
 		if queueDelay == nil && cfg.Mode == ContentModerationModePreBlock {
-			// A decided synchronous audit prefers deferred recording; a rejected send
-			// persists inline so accepted queue capacity does not
-			// control its block decision.
+			// A decided synchronous audit delegates persistence to the async queue
+			// and records an error signal on rejection rather than blocking the
+			// request goroutine with inline DB or media snapshot I/O.
 			if !s.enqueueRecord(input, cfg, log, hashText, flagged, flagged) {
-				s.persistContentModerationLog(ctx, cfg, log, hashText, flagged, flagged)
+				s.asyncErrors.Add(1)
 			}
 		} else {
 			s.persistContentModerationLog(ctx, cfg, log, hashText, flagged, flagged)
@@ -1033,7 +1135,7 @@ func (s *ContentModerationService) recordPreBlockSyncMetric(latencyMS int, actio
 	switch action {
 	case ContentModerationActionBlock, ContentModerationActionHashBlock, ContentModerationActionKeywordBlock:
 		s.preBlockBlocked.Add(1)
-	case ContentModerationActionError:
+	case ContentModerationActionError, ContentModerationActionIncomplete:
 		s.preBlockErrors.Add(1)
 	default:
 		s.preBlockAllowed.Add(1)
@@ -1083,7 +1185,7 @@ func (s *ContentModerationService) GetLog(ctx context.Context, id int64) (*Conte
 // delivery. It validates positive ID and review capability, maps absent rows
 // using MissingRow, and rejects stored error, pending, or empty-content entries
 // as unavailable media.
-func (s *ContentModerationService) GetMediaContent(ctx context.Context, id int64) (*ContentModerationMedia, error) {
+func (s *ContentModerationService) GetMediaContent(ctx context.Context, id int64) (*contract.ContentModerationMedia, error) {
 	if id <= 0 {
 		return nil, infraerrors.BadRequest("INVALID_CONTENT_MODERATION_MEDIA_ID", "Invalid media ID")
 	}
@@ -1291,7 +1393,7 @@ func (s *ContentModerationService) persistContentModerationLog(ctx context.Conte
 		s.sendFlaggedNotificationSideEffects(ctx, cfg, log, autoBanJustApplied)
 	}
 	if len(log.Media) > 0 {
-		log.Media = s.runtime.SnapshotMedia(ctx, log.Media)
+		log.Media = s.snapshotMedia(ctx, cfg, log.Media)
 	}
 	if s.repo != nil {
 		if err := s.repo.CreateLog(ctx, log); err != nil {
@@ -1382,14 +1484,14 @@ func (s *ContentModerationService) sendFlaggedNotificationSideEffects(ctx contex
 	emailSent := false
 	if cfg.EmailOnHit {
 		if err := s.sendViolationEmail(ctx, cfg, log); err != nil {
-			slog.Warn("content_moderation.email_failed", "user_id", *log.UserID, "email", log.UserEmail, "error", err)
+			slog.Warn("content_moderation.email_failed", "user_id", contentModerationEmailUserID(log), "email", log.UserEmail, "error", err)
 		} else {
 			emailSent = true
 		}
 	}
 	if autoBanJustApplied {
 		if err := s.sendAccountDisabledEmail(ctx, cfg, log); err != nil {
-			slog.Warn("content_moderation.ban_email_failed", "user_id", *log.UserID, "email", log.UserEmail, "error", err)
+			slog.Warn("content_moderation.ban_email_failed", "user_id", contentModerationEmailUserID(log), "email", log.UserEmail, "error", err)
 		} else {
 			emailSent = true
 		}

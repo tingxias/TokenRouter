@@ -128,10 +128,6 @@ type AuditLogRepository interface {
 	// retained trace describes the history removed by this operation. A failed
 	// insertion leaves the prior records available for later administrative inspection.
 	ClearWithTrace(context.Context, *AuditLog) (int64, error)
-	// TruncateAll clears the audit table for repository compatibility and tests.
-	// Administrative callers use ClearWithTrace, which retains the authenticated
-	// actor and deleted count together in its clearing transaction.
-	TruncateAll(ctx context.Context) error
 	// DeleteBefore removes up to batchSize records older than cutoff and returns
 	// their count. A nonpositive batch size selects the repository default; callers repeat until empty.
 	DeleteBefore(ctx context.Context, cutoff time.Time, batchSize int) (int64, error)

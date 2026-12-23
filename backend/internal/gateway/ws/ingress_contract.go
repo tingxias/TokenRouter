@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"time"
 
-	forwardcore "github.com/TokenFlux/TokenRouter/internal/gateway/forward"
+	gatewayexecution "github.com/TokenFlux/TokenRouter/internal/gateway/execution"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/session"
 	wire "github.com/TokenFlux/TokenRouter/internal/protocol/openai"
 )
@@ -21,15 +21,12 @@ import (
 // ClientPayload retains normalized turn bytes and the model and retry inputs
 // that produced them.
 type ClientPayload struct {
-	// PayloadRaw is forwarded after normalization. ProviderIdentitySourceRaw
-	// retains a separate copy from before provider scoping; RawForHash can share
-	// the supplied trimmed client bytes and remains immutable during hashing or
-	// replay.
-	PayloadRaw                []byte // normalized provider request bytes
-	ProviderIdentitySourceRaw []byte // request before identity scoping
-	RawForHash                []byte // prompt-replaced client request bytes
-	PromptCacheKey            string // client prompt cache key
-	PreviousResponseID        string // client supplied continuation identifier
+	// ClientRaw precedes group policy and provider scoping. Replacements
+	// must start from the same client choices as the initial provider.
+	PayloadRaw         []byte // normalized provider request bytes
+	ClientRaw          []byte // immutable input for session hashing and failover
+	PromptCacheKey     string // client prompt cache key
+	PreviousResponseID string // client supplied continuation identifier
 	// OriginalModel, RoutingModel, and image billing metadata describe different
 	// consumers. Eligibility uses RoutingModel, response restoration uses
 	// OriginalModel, and image usage uses ImageBillingModel when generated output
@@ -57,9 +54,9 @@ type TurnCapture struct {
 	// Result can be nil on a failed or missing turn. Err and image observations
 	// together determine whether entry handles partial output and whether
 	// completion can be submitted.
-	Result        *forwardcore.OpenAIResult // available turn execution observations
-	Err           error                     // final turn execution failure
-	PayloadSource string                    // request capture source label
+	Result        *gatewayexecution.Observation // available turn execution observations
+	Err           error                         // final turn execution failure
+	PayloadSource string                        // request capture source label
 }
 
 // IngressHooks supplies admission and completion callbacks called by the
@@ -276,7 +273,7 @@ type IngressPort interface {
 	// replay-expanded body and cache identity. The result includes ordinary and
 	// replacement-provider output histories; errors can be wrapped with
 	// current-turn replay for entry failover.
-	Bridge(context.Context, ClientPayload, []byte, string, int) (*forwardcore.OpenAIResult, error)
+	Bridge(context.Context, ClientPayload, []byte, string, int) (*gatewayexecution.Observation, error)
 	// SetRequestState publishes the current turn-state header and session hash to
 	// the execution adapter.
 	SetRequestState(string, string)
@@ -297,7 +294,7 @@ type IngressPort interface {
 	// classified failure. Ingress owns lease release; pre-output transport
 	// failures and eligible missing-response errors may be retried before
 	// AfterTurn receives a final outcome.
-	Relay(int, ConnLease, ClientPayload) (*forwardcore.OpenAIResult, error)
+	Relay(int, ConnLease, ClientPayload) (*gatewayexecution.Observation, error)
 	// PinConn reserves the supplied provider connection for store-disabled session
 	// reuse and reports success. Ingress tracks only a successful pin and unpins
 	// that exact connection before release or changing its session reservation.
@@ -349,7 +346,6 @@ type IngressOptions struct {
 	ProviderID      int64  // selected upstream provider identifier
 	Platform        string // selected upstream platform label
 	GroupID         int64  // authenticated request group identifier
-	UseBridge       bool   // adapter selected bridge mode
 	Debug           bool   // detailed ingress diagnostics enabled
 	// PreviousRecovery, ResponseStickyTTL, and SessionStickyTTL are refreshed
 	// before each loop iteration when Refresh is configured. Other option values

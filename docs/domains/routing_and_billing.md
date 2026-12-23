@@ -86,7 +86,7 @@
 分组绑定、回退与白名单规则：
 
 - 普通 Key 必须绑定分组（历史未绑定 Key 保留凭据但新调用需先选分组）；系统无自动默认分组，也无不经分组的调度路径；未加入任何分组的提供商不参加调度。
-- 分组可为「客户端受限」「无效请求」「分组不可用」配置回退目标，Key 的 `fallback_when_group_unavailable` 使用管理员配置的不可用回退分组（未配置则结束请求）。每次换组重验用户、团队、复合 Key、订阅范围、模型和协议权限并检测循环，跨平台回退须在新分组上重验授权。
+- 分组可为「客户端受限」「分组不可用」配置回退目标，Key 的 `fallback_when_group_unavailable` 使用管理员配置的不可用回退分组（未配置则结束请求）。每次换组重验用户、团队、复合 Key、订阅范围、模型和协议权限并检测循环，跨平台回退须在新分组上重验授权。
 - 提供商模型范围：非空 `model_whitelist`（支持末尾通配符和单独 `*`）限定允许型号；为空或缺失时允许目录未知型号（映射可增加自定义名）。`model_mapping` 与 `effort_model_mapping` 执行单跳改写，最终型号仍须满足原生协议、端点、认证和媒体资格。
 - 目录职责边界：统一目录仅提供候选、属性和默认价格，不作为模型权限依据；模型前缀不代表提供商平台，协议透传也不代表支持所有模型。
 - <a id="provider_effort_model_mapping"></a>提供商组合映射（`Credentials["effort_model_mapping"]`，`sourceModel -> canonicalEffort -> targetModel`）：
@@ -104,12 +104,15 @@ Fast 与服务档位结算：
 - 分组通过 `openai_fast_policy` 配置跟随请求、强制 Fast、强制 Ultra Fast 或关闭加速；分组与 Key 级完整优先级及旧布尔字段兼容见 [Fast 与 Ultra Fast 策略](../interfaces/openai_upstream.md#openai_fast_policy)。
 - OpenAI 计费档位从低到高为 Standard、Fast、Ultrafast。上游明确报告更低档位时按该档位结算；Codex OAuth 返回的 `default` 可能仅为回显，沿用转发档位。
 
-推理档位上限与映射：
+<a id="group_reasoning_effort"></a>
+#### 分组推理档位
+
+固定档位策略对分组内所有提供商生效，覆盖原生和转换路线。OpenAI 原生 Responses 的[持续推理](../interfaces/openai_upstream.md#responses_native_features)独立授权，既不参与固定档位映射和上限比较，也不触发提供商档位组合映射。
 
 - 上限适用输入：`max_reasoning_effort` 与 `max_reasoning_effort_over_limit` 仅约束客户端显式传入的 `reasoning.effort`、`reasoning_effort`、`output_config.effort` 或 `thinkingConfig.thinkingLevel`（忽略桥接默认值）。
-- 先按分组模型范围映射（精确、前缀或后缀）计算有效档位，再按 `minimal < low < medium < high < xhigh < max` 比较：`downgrade`（默认）降为上限，`deny` 返回本地 403 业务限制错误。`none` 可出现在映射与审计中但不参与上限排序。
+- 用 Key 重定向及分组映射后的模型名匹配一条规则（精确优先、最长前后缀次之、全局最后），再按 `minimal < low < medium < high < xhigh < max` 比较：`downgrade`（默认）降为上限，`deny` 在选择提供商前拒绝超限请求（HTTP 403，Responses WS 1008）。`none` 可出现在映射与审计中但不参与上限排序。
 - 普通转发层不擅自改写推理档位，Usage Log 同时记录策略前请求档位与最终转发档位。复合 Key 按选定分组策略执行；HTTP Responses、Chat、Messages、Gemini 转换及 Responses WebSocket 每帧均执行同一判定，策略快照随认证缓存传播。
-- 推理映射与上限在执行时按选中提供商、目标协议和模型能力校验（Anthropic 原生与 OpenAI 范围各自校验，混合分组不能强推不支持的值；兼容桥区分 `xhigh` 与 `max` 且保持计费档位不变）。
+- 调度、提供商组合映射、价格预检和转发共用有效档位。同组重试复用已处理的请求，跨组回退从原始请求按目标组重新计算。适配器按上游能力编码，不重复应用分组映射。仅有思考预算、开关或协议转换默认值时不推算固定档位。
 
 观测回写与模块边界：
 
@@ -359,6 +362,8 @@ HTTP 请求复用鉴权时按付款人和最终分组筛选的订阅。Responses
 
 模块职责与准入顺序：网关完成阶段负责归一化供应商用量、确定模型与请求 ID 并组装 Usage Log；`billing` 负责资金准入、查价、分配和扣费提交。资金准入严格在 scheduler RPM 之前执行（Qoder 等待结束后只复查资金）；用户侧校验余额、订阅、团队与 Key 限额，提供商侧校验本地消费限额与上游配额。
 
+执行结果先冻结为完成快照。输入口径来自实际交换，按[原生用量与缓存](../interfaces/protocol_capabilities.md#client_usage_cache)分别处理含缓存总输入和已拆分输入。图片张数、视频时长、音频单位、搜索次数和 OCR 页数沿用各自计价依据，客户端格式转换不改写计费单位。
+
 事务与计费键边界：
 
 - 标准请求结算始终开启独立 PostgreSQL 事务，不隐式加入上下文中的外层事务；身份或权益流程需要同连接写入时显式传入外层事务，由外层负责提交、回滚、缓存失效与通知。
@@ -397,7 +402,7 @@ HTTP 请求复用鉴权时按付款人和最终分组筛选的订阅。Responses
 ### 完成快照、账本与异步日志
 
 - HTTP、SSE、媒体和 WS turn 提交后台完成任务前，同步捕获不可变主体、资金来源、报文、模型及所需计费字段快照（不保留凭据与原始请求体），不再读取会变化的请求对象。
-- 请求 ID 前缀优先级、上游自定义 Header、无 HTTP 请求 ID 的 WS、UTF-8 列宽截断、WS turn 固定时刻与额度更新均按既定规则执行；普通完成、Cyber 失败补记和 Live 零费用日志各自保持独立资格规则。
+- 请求 ID 前缀优先级、上游自定义 Header、无 HTTP 请求 ID 的 WS、UTF-8 列宽截断、WS turn 固定时刻与额度更新均按既定规则执行；普通完成与 Cyber 失败补记各自保持独立资格规则。
 - 完成队列驻留内存、不持久化；停止时同时等待排队任务和同步溢出任务，停止后不可扩缩容。队列或进程超时不代表资金已提交，资金状态以 billing 去重记录和事务结果为准。
 - 资金事务提交后尽力写入 Usage Log：日志失败不回滚已扣费用，重试写日志不重复扣费。结算失败时日志保留 token 与基础成本、`ActualCost` 记为 0 并返回错误（不算已扣费）。余额和提供商额度阈值通知优先使用事务返回的配额状态（缺失时回源读取），由 notification 异步投递，不参与资金提交。
 

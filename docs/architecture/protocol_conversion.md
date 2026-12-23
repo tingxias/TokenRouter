@@ -144,7 +144,7 @@ Antigravity 恢复重试把工具历史转为文本时记录 `tool_history_inlin
 
 | 字段组 | 主要字段 | 控制行为 |
 | --- | --- | --- |
-| 工具能力 | `Tools`、`ToolNameMaxBytes` | 声明原生支持的 `function`、`custom`、`namespace`、`client_search`、`hosted_web_search` 掩码及函数名字节上限 |
+| 工具能力 | `Tools`、`ToolNameMaxBytes`、`GoogleSearchStandaloneOnly`、`PreserveSearchToolMode` | 声明原生支持的 `function`、`custom`、`namespace`、`client_search`、`hosted_web_search` 掩码、函数名字节上限及 Google Search 独占和自动模式约束 |
 | 连续性与推理历史 | `ReplayScheme`、`ProviderID`、`ReasoningHistory`、`PlaceholderToken` | 指定端点签发与接受的令牌方案、账号绑定提供商 ID、明文推理回传范围（`none`、`tool_turns`、`all`）及无签名调用占位符 |
 | 推理预算与档位 | `Reasoning`、`StripEffort` | 提供模型支持的思考开关、档位集合、预算上下限与输出余量，并在需要时剥离出站线级 `effort` |
 | Schema 与参数过滤 | `SchemaDialect`、`DropTemperature`、`DropTopP`、`DropTopK`、`OmitStopSequences` | 选择 JSON Schema 清洗方言（标准透传、Gemini 大写类型子集、Antigravity 小写七键白名单加描述约束提示）并按模型属性剔除禁用的采样和停止序列参数 |
@@ -241,7 +241,7 @@ flowchart LR
 
 跨协议转标准 Gemini 时，缺少可恢复的上游 ID 就省略客户端调用 ID。Antigravity 的两个模型族在这种情况下保留客户端 ID，以维持调用配对。计数和兼容重试清空 `ReplayScheme` 时忽略调用记忆。
 
-客户端携带跨协议历史在后续轮次落入原生透传路径时，由 `convert.PrepareNativeReplay` 在出站前原地处理请求字节：
+客户端携带跨协议历史在后续轮次落入原生透传路径时，由 `convert.PrepareNativeReplayWithStatus` 在出站前原地处理请求字节：
 
 1. 先用 `bytes.Contains` 短路，再用流式 `jsontext.Decoder` 仅扫描协议推理令牌路径：
    - Messages assistant 思考块，以及 Responses（HTTP 或 WS `response.create`）的 `reasoning.encrypted_content`。
@@ -253,8 +253,8 @@ flowchart LR
 | 原生目标路径 | 方案或账号不匹配时的原地处理 |
 | --- | --- |
 | `passback` Messages | 信封携带文本 `t` 时保留 `thinking` 块并清空 `signature`，无文本时删除该块 |
-| 常规 Messages | 删除对应思考块；assistant `content` 变空时填入 `(assistant content removed)` 文本块；若启用了 `thinking` 且当前工具循环末条 assistant 失去前导思考块，将剩余 `thinking` 块降级为文本块并移除顶层 `thinking` |
-| Responses HTTP 与 WS | 仍有非空 `summary` 或 `content` 时仅删除 `encrypted_content`（`store: false` 同步移除合成 `id`），无可见内容时删除整条 `reasoning` 条目 |
+| 常规 Messages | 删除对应思考块；assistant `content` 变空时填入 `(assistant content removed)` 文本块；若启用了 `thinking` 且当前工具循环末条 assistant 失去前导思考块，将剩余 `thinking` 块降级为文本块，并移除顶层 `thinking` 及 `context_management.edits` 中的 `clear_thinking_20251015` |
+| Responses HTTP 与 WS | 仍有非空可见 `summary` 或 `content` 且其后存在关联助手消息或工具调用（可跳过相邻 `reasoning`）时，删除 `encrypted_content` 与 `"content": null`（`store: false` 同步移除合成 `id`），否则删除整条 `reasoning` 条目；密文失败重试复用同一剥离规则 |
 | Gemini GenerateContent | `antigravity_claude` 方案将含可见文本的异源或 `plain` `thought` 部件降级为普通文本并移除 `generationConfig.thinkingConfig`，其余 Gemini 方言删除异源或 `plain` `thought` 部件（`parts` 变空时补 `(assistant content removed)` 文本部件）；普通文本剥离异源 `thoughtSignature`，失去异源信封或原本无签名的步骤首个 `functionCall` 在非计数请求上补方言占位签名 |
 
 <a id="tool_adaptation"></a>
@@ -277,12 +277,23 @@ Responses 客户端支持 `custom` 自由语法工具、`namespace` 作用域工
 
 | 同协议接入点 | 请求侧降级顺序与状态 | 响应侧还原与协同规则 |
 | --- | --- | --- |
-| OpenAI API Key HTTP 透传 | 在兼容归一化之后、`PrepareNativeReplay` 解封之前按映射后模型方言降级工具并保存请求级 `ToolMap` | 流式与缓冲响应按 `ToolMap` 还原工具种类和命名空间，随后衔接 Codex 工具名逆映射 |
+| OpenAI API Key HTTP 透传 | 在兼容归一化之后、`PrepareNativeReplayWithStatus` 解封之前按映射后模型方言降级工具并保存请求级 `ToolMap` | 流式与缓冲响应按 `ToolMap` 还原工具种类和命名空间，随后衔接 Codex 工具名逆映射 |
 | 兼容 Responses API Key 转发（如 DeepSeek） | 按映射后模型方言降级客户端工具并保存 `ToolMap`，随后剥离非 OpenAI 平台的顶层 `prompt_cache_options` | 按当次 `ToolMap` 还原后，依次衔接原生命名空间还原与 Codex 工具名逆映射 |
 | Grok Responses 转发 | 先提升 `additional_tools` 条目再执行工具降级，保留 Grok 模型映射、不支持字段剥离与 `Compact` 摘要回合构造 | 流式包装工具还原流，缓冲与流事件兜底回调共用幂等还原 |
 | Responses WebSocket HTTP 桥 | 每轮（含本地直接返回的 `generate: false` 预热轮）在预热完成或真实输出提交后将含 `LoweredTools` 的 `ToolMap` 存入连接状态（未输出前切号保留上轮状态）；续聊省略 `tools` 或 `model` 时自动继承，显式 `tools: []` 时清空 | 按当轮快照 `ToolMap` 包装上游 SSE 流并过滤非错误心跳帧，还原后再写入重放采集器与下游 WS 帧 |
 
 四个接入点遇到客户端工具名称冲突或非法声明时直接返回本地 HTTP 400（WebSocket 关闭码 `1008`），并标记模型能力类本地拒绝以跳过外层切号与提供商健康扣分。
+
+<a id="google_search_adaptation"></a>
+### 搜索工具转换
+
+Responses、Messages 和 Chat 转 GenerateContent 时，在 `lowerTools` 展平命名空间、提升发现的声明和降级客户端工具后，按[提供商能力](../interfaces/gemini_upstream.md#gemini_mixed_tools)与最终函数集合选择至多一个托管搜索声明。客户端 `tool_search` 和同名普通函数仍按函数处理。
+
+- Responses 和 Chat 保留托管工具原文，同时将 `external_web_access` 解码为可选布尔值。显式 `false` 限制为缓存搜索，不得提升为实时 Google Search。`tool_choice: none`、指定函数或允许列表排除搜索时也不发送托管搜索。
+- 独占模式下遇到函数时移除可选搜索，按原始工具坐标记录 `hosted_tool_dropped`。搜索未发出时不派生混用标记。无函数时省略函数调用配置。
+- [Gemini 混合工具](https://aistudio.google.com/docs/tool-combination?generate-content=true)设置 `includeServerSideToolInvocations: true`。显式自动选择使用 `VALIDATED`，未指定时使用上游默认值。Antigravity 和 OpenCode 保留原有自动模式。纯函数保留原模式，限制函数名时使用支持名单的 `VALIDATED` 或 `ANY`。
+- 允许列表只写入仍可调用的函数名。移除选项或省略选择器时记录 `tool_choice_approximated`。限定列表中的函数全部失效时禁止调用函数，不能放宽到全部函数。
+- Google Search 不能通过 `allowedFunctionNames` 强制调用。指定托管搜索或要求调用且没有可选函数时返回本地 400，不发往上游。协议转换不为工具互斥增加重试。
 
 <a id="gateway_integration"></a>
 ## 网关接线形态
@@ -297,7 +308,7 @@ Chat 嵌套音频可转为 Responses 内联 data URL（保留同源 PCM 格式�
 | --- | --- | --- |
 | Responses（OpenAI 兼容平台） | 承接跨协议请求及 `/v1/chat/completions` 上带顶层 `input` 的 Cursor 请求；每轮编码完整对话历史并复用摘要链 `prompt_cache_key` | 执行 Todo 守卫与模型参数修正，经 Responses 合并流式/缓冲读取器输出 |
 | Chat（OpenAI 兼容平台） | 直接从 `trc1:plain` 信封恢复推理文本 | 按目标模型属性修正采样与参数，经 Raw Chat 合并流式/缓冲读取器输出 |
-| Messages（Anthropic、Vertex、Bedrock 与兼容端点） | 保持「客户端身份拟态 -> 缓存断点上限裁剪 -> 强制 1h TTL 注入」顺序 | 接入 Bedrock 区域路由、SigV4/API Key 签名与二进制 EventStream 转 SSE 桥，经 Messages 合并读取器输出 |
+| Messages（Anthropic、Vertex、Bedrock 与兼容端点） | 保持「客户端身份拟态 -> 缓存断点上限裁剪 -> 强制 1h TTL 注入」顺序 | 接入 Bedrock 区域路由、SigV4/API Key 签名与二进制 EventStream 转 SSE 桥，官方与兼容端点共用一次 IR 编码、签名恢复和关闭流程。由 `upstream/anthropic` 处理 SSE 或缓冲结果，保留原生用量分桶 |
 | Grok 跨协议转 Responses | Chat、Gemini 与 Messages 客户端统一设 `Dialect.OmitStoreAndInclude = true` | 按 OAuth 与 API Key 区分免费档伴生工具注入与缓存路由，复用 Responses 合并读取器 |
 | GenerateContent（Gemini 与 OpenCode Gemini） | 含带 `input` 的 Cursor Chat 单跳，按 `(APIKeyID, ProviderID, mappedModel)` 注入 `CallMemory`；`/v1/messages/count_tokens` 清空 `ReplayScheme` 与 `PlaceholderToken` 后包装为 `countTokens` 请求体 | 保留 AI Studio 归一化、Code Assist 包装及 Vertex/OpenCode 头适配，经 Gemini 合并读取器输出 |
 | Antigravity（`v1internal` GenerateContent） | 含带 `input` 的 Cursor Chat 单跳，按模型族推导 `SchemaAntigravity` 方言与 `(APIKeyID, ProviderID, mappedModel)` 作用域 `CallMemory` | 编码后依次执行身份补丁、请求体清洗与 `v1internal` 封装，经 Antigravity 合并读取器输出 |
@@ -311,7 +322,7 @@ Chat 嵌套音频可转为 Responses 内联 data URL（保留同源 PCM 格式�
 4. 跨 Claude 模型切号遭遇 HTTP 400 签名拒绝，或 Grok 同号遭遇失效 `xai` 密文 400 时，分别按字节流无损剥离历史推理签名或密文并在同提供商上重试一次。
 5. Gemini 上游返回签名相关 HTTP 400 时，重建清空 `ReplayScheme`、不传 `Calls` 且保留 `StripEffort` 与 `PlaceholderToken` 的兼容请求同号重试一次，原 `Exchange` 继续用于封装新响应令牌与 `CallMemory`。
 6. Antigravity 可恢复失败按模型族重试：`claude-*` 依次剥离思考、降级工具文本或修正非 `adaptive` 预算后重编，`gemini-*` 替换占位签名或切往 404 备用模型的 `Exchange`。
-7. Messages（含 Vertex、Bedrock 与兼容端点）、Responses（含三类 WS）和 Gemini GenerateContent 的原生生成与 token 计数入口，出站前统一调用 `PrepareNativeReplay` 解封同方案信封或清理异源信封。
+7. Messages（含 Vertex、Bedrock 与兼容端点）、Responses（含三类 WS）和 Gemini GenerateContent 的原生生成与 token 计数入口，出站前统一调用 `PrepareNativeReplayWithStatus` 解封同方案信封或清理异源信封。
 
 后台提供商连通性探针、跨协议计数预检、本地 token 估算与旧式 Responses 入口归一化同样直接复用上述编解码与转换管线。
 
@@ -323,6 +334,6 @@ Chat 嵌套音频可转为 Responses 内联 data URL（保留同源 PCM 格式�
 1. 在 `backend/internal/protocol/codec/<name>/` 创建纯包（去掉重复包名前缀），在 `wire.go` 定义不导出的私有线结构体并挂载 `json:",embed"` 未知成员映射，不复用外部共享报文结构体。
 2. 实现请求、非流式响应、流式编解码文件（仅作上游的协议只实现 `upstreamCodec` 所需方法），流解码器须通过 `ir.ValidateStream` 七条不变量，用量经 `wirejson` 校验后合并为不相交 `ir.Usage`。
 3. 在 `protocol/convert/registry.go` 的 `clientCodecs` 或 `upstreamCodecs` 显式表登记适配器，并在 `dialect.go` 补充默认方言能力。
-4. 在 `tools/architecture/catalog.go` 的 `leafDependencies` 登记新包依赖（`Production` 包含自身包路径），保持编解码器之间互不导入，并更新[后端模块地图](backend_modules.md#package_map)。
+4. 在 `tools/architecture/catalog.go` 的 `leafDependencies` 登记新包依赖（`Production` 含自身包路径），同步允许 `protocol/convert` 导入新编解码器。保持编解码器之间互不导入，并更新[后端模块地图](backend_modules.md#package_map)。
 5. 在 `protocol/testkit` 补充不依赖该编解码器的独立严格请求校验器、流语法校验器和客户端模拟器，在 `testdata/wire/<protocol>/` 补齐规范场景夹具。
 6. 按[协议转换测试与缺陷回归](../operations/development_workflow.md#protocol_conversion_testing)跑通 T2 定律、解码器 10 分钟 fuzz，以及 `convert` 跨协议定律、普查快照与基准测试。

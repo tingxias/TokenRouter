@@ -362,6 +362,7 @@ var (
 		{Name: "upstream_model", Type: field.TypeString, Size: 128, Default: ""},
 		{Name: "service_tier", Type: field.TypeString, Size: 32, Default: ""},
 		{Name: "operation", Type: field.TypeString, Size: 16},
+		{Name: "input_count", Type: field.TypeInt, Default: 0},
 		{Name: "requested_output_count", Type: field.TypeInt, Default: 1},
 		{Name: "image_pricing", Type: field.TypeJSON, Nullable: true},
 		{Name: "image_size", Type: field.TypeString, Size: 32, Default: "1K"},
@@ -403,6 +404,7 @@ var (
 		{Name: "started_at", Type: field.TypeTime, Nullable: true, SchemaType: map[string]string{"postgres": "timestamptz"}},
 		{Name: "completed_at", Type: field.TypeTime, Nullable: true, SchemaType: map[string]string{"postgres": "timestamptz"}},
 		{Name: "cancelled_at", Type: field.TypeTime, Nullable: true, SchemaType: map[string]string{"postgres": "timestamptz"}},
+		{Name: "transient_cleaned_at", Type: field.TypeTime, Nullable: true, SchemaType: map[string]string{"postgres": "timestamptz"}},
 	}
 	// CreativeRunsTable holds the schema information for the "creative_runs" table.
 	CreativeRunsTable = &schema.Table{
@@ -428,7 +430,7 @@ var (
 			{
 				Name:    "creativerun_status",
 				Unique:  false,
-				Columns: []*schema.Column{CreativeRunsColumns[27]},
+				Columns: []*schema.Column{CreativeRunsColumns[28]},
 				Annotation: &entsql.IndexAnnotation{
 					Where: "status IN ('queued', 'running')",
 				},
@@ -436,9 +438,17 @@ var (
 			{
 				Name:    "creativerun_user_id_workspace_id_idempotency_key",
 				Unique:  true,
-				Columns: []*schema.Column{CreativeRunsColumns[6], CreativeRunsColumns[7], CreativeRunsColumns[26]},
+				Columns: []*schema.Column{CreativeRunsColumns[6], CreativeRunsColumns[7], CreativeRunsColumns[27]},
 				Annotation: &entsql.IndexAnnotation{
 					Where: "workspace_id IS NOT NULL AND idempotency_key IS NOT NULL AND idempotency_key <> ''",
+				},
+			},
+			{
+				Name:    "creative_runs_transient_cleanup_idx",
+				Unique:  false,
+				Columns: []*schema.Column{CreativeRunsColumns[59], CreativeRunsColumns[0]},
+				Annotation: &entsql.IndexAnnotation{
+					Where: "transient_cleaned_at IS NULL AND status IN ('succeeded', 'failed', 'cancelled', 'result_lost') AND completed_at IS NOT NULL",
 				},
 			},
 		},
@@ -580,7 +590,6 @@ var (
 		{Name: "claude_code_only", Type: field.TypeBool, Default: false},
 		{Name: "claude_code_allowed_clients", Type: field.TypeJSON, SchemaType: map[string]string{"postgres": "jsonb"}},
 		{Name: "fallback_group_id", Type: field.TypeInt64, Nullable: true},
-		{Name: "fallback_group_id_on_invalid_request", Type: field.TypeInt64, Nullable: true},
 		{Name: "unavailable_fallback_group_id", Type: field.TypeInt64, Nullable: true},
 		{Name: "model_routing", Type: field.TypeJSON, Nullable: true, SchemaType: map[string]string{"postgres": "jsonb"}},
 		{Name: "model_routing_enabled", Type: field.TypeBool, Default: false},
@@ -592,7 +601,6 @@ var (
 		{Name: "protocol_fallbacks", Type: field.TypeJSON, SchemaType: map[string]string{"postgres": "jsonb"}},
 		{Name: "responses_image_policy", Type: field.TypeString, Default: "inherit"},
 		{Name: "default_image_model", Type: field.TypeString, Default: ""},
-		{Name: "allow_live", Type: field.TypeBool, Default: false},
 		{Name: "openai_fast_policy", Type: field.TypeString, Default: "follow_request"},
 		{Name: "openai_fast_allowed_tiers", Type: field.TypeJSON, SchemaType: map[string]string{"postgres": "jsonb"}},
 		{Name: "openai_fast_disallowed_action", Type: field.TypeString, Size: 20, Default: "downgrade"},
@@ -638,12 +646,12 @@ var (
 			{
 				Name:    "group_sort_order",
 				Unique:  false,
-				Columns: []*schema.Column{GroupsColumns[25]},
+				Columns: []*schema.Column{GroupsColumns[24]},
 			},
 			{
 				Name:    "group_session_isolation_enabled",
 				Unique:  false,
-				Columns: []*schema.Column{GroupsColumns[51]},
+				Columns: []*schema.Column{GroupsColumns[49]},
 			},
 			{
 				Name:    "idx_groups_duplicate_operation_id_active",
@@ -1075,6 +1083,7 @@ var (
 		{Name: "session_window_start", Type: field.TypeTime, Nullable: true, SchemaType: map[string]string{"postgres": "timestamptz"}},
 		{Name: "session_window_end", Type: field.TypeTime, Nullable: true, SchemaType: map[string]string{"postgres": "timestamptz"}},
 		{Name: "session_window_status", Type: field.TypeString, Nullable: true, Size: 20},
+		{Name: "version", Type: field.TypeInt64, Default: 1},
 		{Name: "proxy_id", Type: field.TypeInt64, Nullable: true},
 	}
 	// ProvidersTable holds the schema information for the "providers" table.
@@ -1085,7 +1094,7 @@ var (
 		ForeignKeys: []*schema.ForeignKey{
 			{
 				Symbol:     "providers_proxies_proxy",
-				Columns:    []*schema.Column{ProvidersColumns[29]},
+				Columns:    []*schema.Column{ProvidersColumns[30]},
 				RefColumns: []*schema.Column{ProxiesColumns[0]},
 				OnDelete:   schema.SetNull,
 			},
@@ -1109,7 +1118,7 @@ var (
 			{
 				Name:    "provider_proxy_id",
 				Unique:  false,
-				Columns: []*schema.Column{ProvidersColumns[29]},
+				Columns: []*schema.Column{ProvidersColumns[30]},
 			},
 			{
 				Name:    "provider_priority",

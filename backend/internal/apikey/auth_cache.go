@@ -3,9 +3,11 @@ package apikey
 import (
 	"time"
 
+	"github.com/TokenFlux/TokenRouter/internal/identity/contact"
 	"github.com/TokenFlux/TokenRouter/internal/protocol"
-	"github.com/TokenFlux/TokenRouter/internal/routing"
 	"github.com/TokenFlux/TokenRouter/internal/routing/accessview"
+	"github.com/TokenFlux/TokenRouter/internal/scheduler/policy"
+	"github.com/TokenFlux/TokenRouter/internal/team"
 )
 
 // auth_cache.go defines serialized authentication snapshots containing
@@ -60,7 +62,7 @@ type APIKeyAuthSnapshot struct {
 	// optional hydrated team snapshot.
 	Team *APIKeyAuthTeamSnapshot `json:"team,omitempty"`
 	// copied current membership data.
-	TeamMembership *TeamMembership `json:"team_membership,omitempty"`
+	TeamMembership *team.TeamMembership `json:"team_membership,omitempty"`
 	// optional ordinary group snapshot.
 	Group *APIKeyAuthGroupSnapshot `json:"group,omitempty"`
 	// Quota and QuotaUsed describe the total allowance and observed spending.
@@ -147,7 +149,7 @@ type APIKeyAuthUserSnapshot struct {
 	// optional configured balance threshold.
 	BalanceNotifyThreshold *float64 `json:"balance_notify_threshold,omitempty"`
 	// copied balance notice recipients.
-	BalanceNotifyExtraEmails []NotifyEmailEntry `json:"balance_notify_extra_emails,omitempty"`
+	BalanceNotifyExtraEmails []contact.Entry `json:"balance_notify_extra_emails,omitempty"`
 	// payer cumulative wallet recharge USD.
 	TotalRecharged float64 `json:"total_recharged"`
 	RPMLimit       int     `json:"rpm_limit"` // payer requests per minute
@@ -164,13 +166,13 @@ type APIKeyAuthUserSnapshot struct {
 // APIKeyAuthGroupSnapshot stores group policy fields reconstructed for a
 // gateway request.
 type APIKeyAuthGroupSnapshot struct {
-	ID            int64              `json:"id"`             // selected group record identifier
-	Name          string             `json:"name"`           // saved group display name
-	SchedulerType GroupSchedulerType `json:"scheduler_type"` // configured group scheduler mode
+	ID            int64                         `json:"id"`             // selected group record identifier
+	Name          string                        `json:"name"`           // saved group display name
+	SchedulerType accessview.GroupSchedulerType `json:"scheduler_type"` // configured group scheduler mode
 	// copied advanced scheduler overrides.
-	AdvancedSchedulerOverrides GroupAdvancedSchedulerOverrides `json:"advanced_scheduler_overrides"`
-	IsExclusive                bool                            `json:"is_exclusive"` // exclusive group access flag
-	Status                     string                          `json:"status"`       // group eligibility lifecycle state
+	AdvancedSchedulerOverrides policy.GroupAdvancedSchedulerOverrides `json:"advanced_scheduler_overrides"`
+	IsExclusive                bool                                   `json:"is_exclusive"` // exclusive group access flag
+	Status                     string                                 `json:"status"`       // group eligibility lifecycle state
 	// base user charge multiplier.
 	RateMultiplier float64 `json:"rate_multiplier"`
 	// cross-user affinity isolation flag.
@@ -178,7 +180,7 @@ type APIKeyAuthGroupSnapshot struct {
 	// group image generation allowance.
 	AllowImageGeneration bool `json:"allow_image_generation"`
 	// copied model and feature policy.
-	RoutingPolicy routing.GroupRoutingPolicy `json:"routing_policy"`
+	RoutingPolicy accessview.GroupRoutingPolicy `json:"routing_policy"`
 	// ClaudeCodeOnly and ClaudeCodeAllowedClients carry the group's official
 	// Claude Code client restriction and permitted launch surfaces.
 	// ClaudeCodeAllowedClients is serialized without omitempty so an explicit
@@ -187,9 +189,7 @@ type APIKeyAuthGroupSnapshot struct {
 	ClaudeCodeAllowedClients []protocol.ClaudeCodeClientType `json:"claude_code_allowed_clients"` // permitted Claude Code client surfaces
 	// restricted-client fallback group identifier.
 	FallbackGroupID *int64 `json:"fallback_group_id,omitempty"`
-	// FallbackGroupIDOnInvalidRequest identifies invalid-request fallback group
-	// identifier.
-	FallbackGroupIDOnInvalidRequest *int64 `json:"fallback_group_id_on_invalid_request,omitempty"`
+
 	// UnavailableFallbackGroupID identifies unavailable-group fallback target
 	// identifier.
 	UnavailableFallbackGroupID *int64 `json:"unavailable_fallback_group_id,omitempty"`
@@ -200,9 +200,6 @@ type APIKeyAuthGroupSnapshot struct {
 	ModelRouting map[string][]int64 `json:"model_routing,omitempty"`
 	// model candidate selection flag.
 	ModelRoutingEnabled bool `json:"model_routing_enabled"`
-	MCPXMLInject        bool `json:"mcp_xml_inject"` // saved MCP XML setting
-	// copied saved model scope labels.
-	SupportedModelScopes []string `json:"supported_model_scopes,omitempty"`
 	// AllowedProtocols is serialized even when empty because an empty configured
 	// list rejects client protocols. Snapshot cloning retains nil versus empty
 	// input through protocol admission reconstruction.
@@ -213,7 +210,6 @@ type APIKeyAuthGroupSnapshot struct {
 	// Responses image handling choice.
 	ResponsesImagePolicy string `json:"responses_image_policy"`
 	DefaultImageModel    string `json:"default_image_model"` // Empty inherits the default image model.
-	AllowLive            bool   `json:"allow_live"`          // group Live admission flag
 	ForceOpenAIFast      bool   `json:"force_openai_fast"`   // saved legacy acceleration flag
 	// OpenAIFastPolicy keeps the saved group choice for gateway processing.
 	// Ordinary Key snapshot construction applies the bound policy normalizer;
@@ -233,12 +229,10 @@ type APIKeyAuthGroupSnapshot struct {
 	AnthropicCacheBreakpointPolicy string `json:"anthropic_cache_breakpoint_policy,omitempty"` // configured Anthropic cache breakpoint policy
 	AnthropicCacheBreakpointMode   string `json:"anthropic_cache_breakpoint_mode,omitempty"`   // configured Anthropic cache breakpoint mode
 	AnthropicCacheTTLPolicy        string `json:"anthropic_cache_ttl_policy,omitempty"`        // configured Anthropic cache TTL policy
-	// configured default mapped model.
-	DefaultMappedModel string `json:"default_mapped_model,omitempty"`
 	// copied model-list display configuration.
-	ModelsListConfig         GroupModelsListConfig `json:"models_list_config,omitempty"`
-	RPMLimit                 int                   `json:"rpm_limit"`                            // group requests per minute
-	OpenAIPersistentDisabled bool                  `json:"openai_persistent_disabled,omitempty"` // persistent reasoning policy denial
+	ModelsListConfig         accessview.GroupModelsListConfig `json:"models_list_config,omitempty"`
+	RPMLimit                 int                              `json:"rpm_limit"`                            // group requests per minute
+	OpenAIPersistentDisabled bool                             `json:"openai_persistent_disabled,omitempty"` // persistent reasoning policy denial
 	// MaxReasoningEffort, MaxReasoningEffortOverLimit and ReasoningEffortMappings
 	// combine requested-effort rewrites with a cap and its action. The gateway
 	// resolves model-specific mappings before comparing the effective cap.
@@ -247,7 +241,7 @@ type APIKeyAuthGroupSnapshot struct {
 	// over-cap handling action choice.
 	MaxReasoningEffortOverLimit string `json:"max_reasoning_effort_over_limit,omitempty"`
 	// copied requested effort rewrites.
-	ReasoningEffortMappings []ReasoningEffortMapping `json:"reasoning_effort_mappings"`
+	ReasoningEffortMappings []accessview.ReasoningEffortMapping `json:"reasoning_effort_mappings"`
 }
 
 // APIKeyAuthCacheEntry represents a missing credential or a versioned positive
@@ -261,20 +255,3 @@ type APIKeyAuthCacheEntry struct {
 	// data as immutable.
 	Snapshot *APIKeyAuthSnapshot `json:"snapshot,omitempty"` // positive authentication data pointer
 }
-
-// GroupSchedulerType and the configuration aliases use routing's group types.
-type (
-	// GroupSchedulerType is the routing scheduler mode serialized in
-	// authentication group data.
-	GroupSchedulerType = accessview.GroupSchedulerType
-	// GroupAdvancedSchedulerOverrides is routing's optional advanced scheduling
-	// configuration carried by snapshots.
-	GroupAdvancedSchedulerOverrides = accessview.GroupAdvancedSchedulerOverrides
-	// GroupModelsListConfig is routing's configured model-list shape retained
-	// during authentication conversion.
-	GroupModelsListConfig = accessview.GroupModelsListConfig
-
-	// ReasoningEffortMapping is routing's requested-to-effective effort rule
-	// stored in group snapshots.
-	ReasoningEffortMapping = routing.ReasoningEffortMapping
-)

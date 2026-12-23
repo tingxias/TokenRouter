@@ -302,9 +302,7 @@
       <div
         class="overflow-hidden rounded-surface border border-gray-200 bg-surface dark:border-dark-600"
       >
-        <div
-          class="flex items-center justify-between border-b border-gray-100 px-4 py-3 dark:border-dark-700"
-        >
+        <div class="card-header mx-4 flex items-center justify-between py-3">
           <div class="flex items-center gap-2">
             <h4 class="text-sm font-semibold text-gray-900 dark:text-dark-50">
               {{ t('usage.exportPanel.taskListTitle') }}
@@ -577,8 +575,6 @@ import {
 // pending or running state, aborting in-flight list requests when closed or unmounted.
 // Downloads exchange a short-lived signed ticket and trigger native browser streaming
 // without buffering CSV bytes in JavaScript memory.
-
-export type { UsageExportFilterLabel }
 
 // Props defines the visibility, authorization mode, and inherited filter context passed
 // from the user or administrator UsageView host page.

@@ -10,14 +10,14 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/TokenFlux/TokenRouter/internal/apikey"
-	"github.com/TokenFlux/TokenRouter/internal/gateway/failover"
-	"github.com/TokenFlux/TokenRouter/internal/gateway/forward"
-	"github.com/TokenFlux/TokenRouter/internal/gateway/media"
+	gatewayexecution "github.com/TokenFlux/TokenRouter/internal/gateway/execution"
+	gatewayimage "github.com/TokenFlux/TokenRouter/internal/gateway/image"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/requeststate"
 	"github.com/TokenFlux/TokenRouter/internal/moderation"
 	"github.com/TokenFlux/TokenRouter/internal/pkg/requestcontext"
 	"github.com/TokenFlux/TokenRouter/internal/provider"
 	"github.com/TokenFlux/TokenRouter/internal/routing"
+	"github.com/TokenFlux/TokenRouter/internal/routing/accessview"
 )
 
 // errKeyLimitRetry drives the fixture's first-attempt failure so tests can
@@ -28,6 +28,7 @@ var errKeyLimitRetry = errors.New("retry provider")
 // keyLimitEntry records turn admission and slot lifetime while substituting
 // execution dependencies.
 type keyLimitEntry struct {
+	mappedModel  string             // optional admitted group identity
 	cancelClient context.CancelFunc // test client cancellation callback
 	// EntryPorts remains nil for unused dependencies, so an unexpected unstubbed
 	// call fails the fixture. Explicit methods below model the paths exercised by
@@ -101,6 +102,19 @@ type fixtureCloseError struct {
 	cause  error  // wrapped underlying admission error
 }
 
+type currentTurnRetryEntry struct {
+	*keyLimitEntry
+	reportedModels []string
+	switchCount    int
+	closedFailover *EntryFailure
+	nextID         int64
+}
+
+type currentTurnRetryTarget struct {
+	*keyLimitTarget
+	entry *currentTurnRetryEntry
+}
+
 // With discards supplied diagnostic fields and returns the fixture's quiet
 // logger.
 func (quietEntryLog) With(...EntryField) EntryLogger { return quietEntryLog{} }
@@ -165,9 +179,9 @@ func (p *keyLimitEntry) Moderate(context.Context, string, []byte) *moderation.De
 // leaving each scenario to reach its scripted admission outcome.
 func (p *keyLimitEntry) BlockedSession(context.Context, []byte) string { return "" }
 
-// Plan supplies an empty mapping with the retained fixture execution context.
+// Plan returns the configured group mapping with the fixture execution context.
 func (p *keyLimitEntry) Plan(ctx context.Context, _ string) (context.Context, routing.GroupMappingResult) {
-	return ctx, routing.GroupMappingResult{}
+	return ctx, routing.GroupMappingResult{MappedModel: p.mappedModel, Mapped: p.mappedModel != ""}
 }
 
 // ImageIntent keeps request and model unchanged while reporting no image
@@ -371,10 +385,6 @@ func (*keyLimitTarget) RecordMarked(context.Context, string, bool, []byte, routi
 // execution attempts.
 func (*keyLimitTarget) Switched() {}
 
-// Stop429 allows the fixture's retry path to continue within its configured
-// switch budget.
-func (*keyLimitTarget) Stop429(int, int, *failover.OAuth429State) bool { return false }
-
 // LogFailure discards diagnostics while the fixture asserts entry's slot and
 // callback state.
 func (*keyLimitTarget) LogFailure(error) {}
@@ -420,7 +430,7 @@ func (target *keyLimitTarget) Run(ctx context.Context, _ ClientSocket, first []b
 	}
 
 	if p.mode == "local_warmup" {
-		hooks.AfterTurn(TurnCapture{Turn: 1, Result: &forward.OpenAIResult{LocalWarmup: true, RequestID: "resp_warmup"}})
+		hooks.AfterTurn(TurnCapture{Turn: 1, Result: &gatewayexecution.Observation{ConversationResult: gatewayexecution.ConversationResult{LocalWarmup: true}, RequestID: "resp_warmup"}})
 		require.Zero(p.t, p.active)
 		return nil
 	}
@@ -434,7 +444,7 @@ func (target *keyLimitTarget) Run(ctx context.Context, _ ClientSocket, first []b
 	turnOneCapture := TurnCapture{Turn: 1}
 	if p.mode == "persistent_revoked" {
 		turnOneCapture.RequestBody = first
-		turnOneCapture.Result = &forward.OpenAIResult{LocalWarmup: true, RequestID: "resp_1"}
+		turnOneCapture.Result = &gatewayexecution.Observation{ConversationResult: gatewayexecution.ConversationResult{LocalWarmup: true}, RequestID: "resp_1"}
 	}
 	hooks.AfterTurn(turnOneCapture)
 	require.Zero(p.t, p.active, "空闲连接应释放 Key 槽")
@@ -503,7 +513,7 @@ func TestEntryClientDisconnectKeepsUpstream(t *testing.T) {
 // The returned slot is acquired with a no-op cleanup, matching the base fixture's
 // admission behavior while capturing the actual selection context.
 func (p *imageSelectionEntry) Select(ctx context.Context, _ string, _ string, _ string, _ map[int64]struct{}, _ bool, _ bool, _ string) (*EntrySelection, EntryDecision, error) {
-	requirements := media.ResponsesImageSelectionFromContext(ctx)
+	requirements := gatewayimage.ResponsesImageSelectionFromContext(ctx)
 	require.Equal(p.t, []string{"canvas"}, requirements.Models)
 	require.True(p.t, requirements.Codex)
 	p.selected = routing.ModelAttributesFromContext(ctx)
@@ -642,4 +652,77 @@ func TestEntryPersistentDenial(t *testing.T) {
 	require.True(t, revoked.denied)
 	require.Equal(t, 1008, revoked.closed)
 	require.Equal(t, PersistentReasoningDisabledReason, revoked.closeReason)
+}
+
+// TestEntryGroupEffortDenial rejects the active update under the group
+// model before reserving capacity, including when the root is below the cap.
+func TestEntryGroupEffortDenial(t *testing.T) {
+	p := &keyLimitEntry{t: t, mappedModel: "coding"}
+	group := &EntryGroup{EffortPolicy: routing.ReasoningEffortPolicy{Max: "medium", OverLimit: "deny", Mappings: []accessview.ReasoningEffortMapping{{Model: "coding", From: "medium", To: "high"}}}}
+	in := EntryInput{Key: &EntryKey{ID: 1, Group: group}, Codex: true}
+	RunEntry(t.Context(), p, in, nil, []byte(`{"type":"response.create","model":"client","reasoning":{"effort":"low"},"input":[{"type":"configuration_update","reasoning":{"effort":"medium"}}]}`))
+	require.True(t, p.denied)
+	require.Equal(t, 1008, p.closed)
+	require.Contains(t, p.closeReason, "high")
+	require.Zero(t, p.acquired)
+	require.Zero(t, p.attempts)
+}
+
+func (e *currentTurnRetryEntry) Plan(ctx context.Context, model string) (context.Context, routing.GroupMappingResult) {
+	return ctx, routing.GroupMappingResult{MappedModel: "mapped-" + model, Mapped: true}
+}
+
+func (e *currentTurnRetryEntry) Select(context.Context, string, string, string, map[int64]struct{}, bool, bool, string) (*EntrySelection, EntryDecision, error) {
+	e.nextID++
+	return &EntrySelection{
+		Provider:    &EntryProvider{ProviderSnapshot: provider.ProviderSnapshot{ID: e.nextID, Concurrency: 1, Type: "apikey"}},
+		Acquired:    true,
+		ReleaseFunc: func() {},
+		Target:      &currentTurnRetryTarget{keyLimitTarget: &keyLimitTarget{root: e.keyLimitEntry}, entry: e},
+	}, EntryDecision{}, nil
+}
+
+func (e *currentTurnRetryEntry) Failover(err error) (*EntryFailure, bool) {
+	if errors.Is(err, errKeyLimitRetry) {
+		return &EntryFailure{Err: err, StatusCode: 502, ReportScheduleFailure: true, RetryNext: true}, true
+	}
+	return nil, false
+}
+
+func (e *currentTurnRetryEntry) CloseFailover(f *EntryFailure) { e.closedFailover = f }
+
+func (t *currentTurnRetryTarget) MappedModel(_ context.Context, model string) string { return model }
+
+func (t *currentTurnRetryTarget) Report(model string, _ bool, _ *int) {
+	t.entry.reportedModels = append(t.entry.reportedModels, model)
+}
+
+func (t *currentTurnRetryTarget) Switched() { t.entry.switchCount++ }
+
+func (t *currentTurnRetryTarget) Run(_ context.Context, _ ClientSocket, _ []byte, _ *EntryHooks) error {
+	t.entry.attempts++
+	if t.entry.attempts == 1 {
+		return &CurrentTurnFailoverError{
+			cause:        errKeyLimitRetry,
+			retryPayload: []byte(`{"type":"response.create","model":"turn-two"}`),
+		}
+	}
+	return errKeyLimitRetry
+}
+
+// TestEntryFailoverPreservesGroupMappingOnCurrentTurnRetry verifies that a
+// later-turn failover retains the updated groupMappingWS and respects
+// MaxProviderSwitches through FailoverState.
+func TestEntryFailoverPreservesGroupMappingOnCurrentTurnRetry(t *testing.T) {
+	base := &keyLimitEntry{t: t}
+	entry := &currentTurnRetryEntry{keyLimitEntry: base}
+	in := EntryInput{
+		Key:                 &EntryKey{ID: 1, Group: &EntryGroup{}},
+		MaxProviderSwitches: 1,
+	}
+	RunEntry(t.Context(), entry, in, nil, []byte(`{"type":"response.create","model":"turn-one"}`))
+	require.Equal(t, 2, entry.attempts)
+	require.Equal(t, 1, entry.switchCount)
+	require.Equal(t, []string{"mapped-turn-two", "mapped-turn-two"}, entry.reportedModels)
+	require.NotNil(t, entry.closedFailover)
 }
