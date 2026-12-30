@@ -8,9 +8,12 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
 
+	"github.com/TokenFlux/TokenRouter/internal/gateway/errorpolicy"
 	gatewayhttp "github.com/TokenFlux/TokenRouter/internal/gateway/httpapi"
 	gatewayprovider "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
+	gatewaytestkit "github.com/TokenFlux/TokenRouter/internal/gateway/testkit"
 	providercore "github.com/TokenFlux/TokenRouter/internal/provider"
 	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 )
@@ -87,4 +90,100 @@ func TestMarkOpenAIWSClientVisibleFailure_ErrorAndSuccessBoundary(t *testing.T) 
 		_, ok := gatewayhttp.GetOpsStreamError(c)
 		require.False(t, ok)
 	})
+}
+
+// TestClientFailureFrameReplacesConflictingFields keeps the terminal identity
+// and original evidence when a rule changes the error category.
+func TestClientFailureFrameReplacesConflictingFields(t *testing.T) {
+	c, _ := gin.CreateTestContext(nil)
+	provider := &gatewayprovider.ExecutionProvider{Record: providercore.Record{Platform: capability.PlatformOpenAI}}
+	rule := gatewaytestkit.NonFailoverRule(413, "size limit", 429, "Try later")
+	rules := gatewaytestkit.ErrorRules([]*errorpolicy.ErrorPassthroughRule{rule})
+	t.Cleanup(rules.Stop)
+	gatewayhttp.BindErrorPassthroughService(c, rules)
+	raw := []byte(`{"type":"response.failed","status_code":413,"error":{"status":413,"message":"old message"},"response":{"id":"resp_1","status":"failed","error":{"status_code":413,"code":"too_big","param":"input","message":"size limit"}}}`)
+	client := clientFailureFrame(c, provider, raw)
+	require.Equal(t, "resp_1", gjson.GetBytes(client, "response.id").String())
+	require.Equal(t, "rate_limit_error", gjson.GetBytes(client, "response.error.type").String())
+	require.Equal(t, "Try later", gjson.GetBytes(client, "response.error.message").String())
+	require.False(t, gjson.GetBytes(client, "response.error.param").Exists())
+	require.Equal(t, 429, openAIWSErrorPolicyStatus(client))
+	require.Equal(t, int64(429), gjson.GetBytes(client, "status_code").Int())
+	require.Equal(t, "failed", gjson.GetBytes(client, "response.status").String())
+	require.NotContains(t, string(client), "old message")
+	require.NotContains(t, string(client), "413")
+	markOpenAIWSClientVisibleFailure(c, "response.failed", client, 200)
+	observed, ok := gatewayhttp.GetOpsStreamError(c)
+	require.True(t, ok)
+	require.Equal(t, 413, observed.EventStatus)
+	require.Equal(t, 429, observed.IntendedStatus)
+	require.Equal(t, new(200), observed.WireUpstreamStatus)
+	require.Equal(t, 413, openAIWSErrorPolicyStatus(raw))
+}
+
+// TestWSRootRejectionStatus uses the same explicit status for Ops and
+// recovery even when the nested error type would otherwise imply a 400.
+func TestWSRootRejectionStatus(t *testing.T) {
+	c, _ := gin.CreateTestContext(nil)
+	raw := []byte(`{"type":"error","status_code":413,"error":{"type":"invalid_request_error","message":"too large"}}`)
+	markOpenAIWSClientVisibleFailure(c, "error", raw, http.StatusOK)
+	got, ok := gatewayhttp.GetOpsStreamError(c)
+	require.True(t, ok)
+	require.Equal(t, 413, got.IntendedStatus)
+}
+
+// TestWSConflictingReasonWithCorrectType strips stale retry metadata even
+// when the error type itself agrees with the final status.
+func TestWSConflictingReasonWithCorrectType(t *testing.T) {
+	c, _ := gin.CreateTestContext(nil)
+	provider := &gatewayprovider.ExecutionProvider{Record: providercore.Record{Platform: capability.PlatformOpenAI}}
+	raw := []byte(`{"type":"error","status":413,"error":{"type":"invalid_request_error","code":"rate_limit_exceeded","param":"quota","message":"too large"}}`)
+	client := clientFailureFrame(c, provider, raw)
+	require.Equal(t, 413, openAIWSErrorPolicyStatus(client))
+	require.Equal(t, "invalid_request_error", gjson.GetBytes(client, "error.code").String())
+	require.False(t, gjson.GetBytes(client, "error.param").Exists())
+}
+
+// TestBridgeRetainsStatusOnBareFailure exercises the event synthesized at
+// EOF, where a source status would otherwise be lost before rule matching.
+func TestBridgeRetainsStatusOnBareFailure(t *testing.T) {
+	event := buildOpenAIWSHTTPBridgeFailedEvent("resp_client", "model", []byte(`{"type":"error","status_code":413,"error":{"type":"invalid_request_error","message":"too large"}}`), "")
+	require.Equal(t, 413, openAIWSErrorPolicyStatus(event))
+}
+
+// Native failover happens before client delivery. Only the failed provider
+// matches the monitoring exemption, even when the next frame has the same code.
+func TestWSFailoverKeepsTurnAndAttemptScope(t *testing.T) {
+	c := &gin.Context{}
+	gatewayhttp.SetOpenAIClientTransport(c, gatewayhttp.OpenAIClientTransportWS)
+	gatewayhttp.BeginOpsTurnRequest(c, 1, "child")
+	gatewayhttp.BeginOpsTurnAttempt(c, t.Context(), 1)
+	rules := gatewaytestkit.ErrorRules([]*errorpolicy.ErrorPassthroughRule{{
+		ID: 1, Enabled: true, MatchMode: errorpolicy.MatchModeAll, Platforms: []string{"openai"},
+		Keywords: []string{"internal-limit"}, ErrorCodes: []int{429}, PassthroughCode: true, SkipMonitoring: true,
+	}})
+	t.Cleanup(rules.Stop)
+	gatewayhttp.BindErrorPassthroughService(c, rules)
+	a := &wsStreamAdapter{wsPassthroughAdapter: &wsPassthroughAdapter{
+		request: c, provider: &gatewayprovider.ExecutionProvider{Record: providercore.Record{ID: 1, Platform: capability.PlatformOpenAI, LoadLocation: time.LoadLocation}},
+	}}
+	err := a.RawFailure(429, nil, []byte(`{"type":"error","error":{"status_code":429,"message":"internal-limit"}}`), false)
+	require.Error(t, err)
+	attempts := gatewayhttp.GetOpsUpstreamErrors(c)
+	require.Len(t, attempts, 1)
+	require.Equal(t, 429, attempts[0].EventStatus)
+	require.Zero(t, attempts[0].UpstreamStatusCode)
+	require.Nil(t, attempts[0].RuleBody)
+	require.True(t, attempts[0].SkipMonitoring)
+	gatewayhttp.BeginOpsTurnRequest(c, 1, "child")
+	gatewayhttp.BeginOpsTurnAttempt(c, t.Context(), 2)
+	frame := gatewayhttp.PrepareWebSocketFailure(c, "openai", 2, []byte(`{"type":"error","error":{"status_code":429,"message":"limited"}}`))
+	gatewayhttp.ObserveWebSocketDelivery(c, "error", frame, 0)
+	final, ok := gatewayhttp.GetOpsStreamError(c)
+	require.True(t, ok)
+	require.False(t, final.SkipMonitoring)
+	require.Equal(t, "child", final.RequestID)
+	require.Equal(t, int64(2), final.ProviderID)
+	require.Len(t, final.UpstreamErrors, 1)
+	require.Equal(t, "switch", final.UpstreamErrors[0].RecoveryAction)
 }

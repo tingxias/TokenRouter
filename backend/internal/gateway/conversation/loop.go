@@ -13,6 +13,14 @@ import (
 // loop.go owns the single serial selection loop. The admitted route
 // and request-wide recovery allowances survive every provider change.
 
+var ErrExecutionRejected = errors.New("text execution rejected by request operation")
+
+// Options separates configured ceilings from per-provider retry policy.
+type Options struct {
+	MaxSwitches int
+	Observe     failover.Observe
+}
+
 // Ports binds resource ownership and protocol-specific output to the loop.
 type Ports interface {
 	Context() context.Context
@@ -23,24 +31,16 @@ type Ports interface {
 	Acquire() bool
 	Release()
 	Forward() Outcome
-	RecoveryPorts
-	ResultPorts
-}
 
-// RecoveryPorts exposes the HTTP replay guard and provider health effects.
-type RecoveryPorts interface {
 	RetryReady(*failover.AttemptFailure) bool
 	Switched(*failover.AttemptFailure, int, int)
 	failover.TempUnscheduler[*failover.AttemptFailure]
-}
 
-// ResultPorts renders terminal errors and snapshots accepted results before
-// the request-scoped HTTP state can be reused.
-type ResultPorts interface {
 	SelectionFailure(error, int, *failover.AttemptFailure)
 	Exhausted(*failover.AttemptFailure)
 	OtherFailure(error)
 	Success()
+	// Complete snapshots accepted results before the request-scoped HTTP state can be reused.
 	Complete()
 	Completed(int)
 }
@@ -123,45 +123,51 @@ func Run(options Options, p Ports) (result execution.ExecutionResult, err error)
 		}
 		out := p.Forward()
 		result = execution.ExecutionResult{Attempts: result.Attempts + 1, Attempt: out.Attempt, Provider: selected.Provider, Plan: selected.Plan, PlanProvided: selected.PlanProvided}
-		if out.Stop || errors.Is(out.Err, admission.ErrModelPricingRejected) || admission.IsChatCostRejected(out.Err) {
+		if out.Stop || errors.Is(out.Err, admission.ErrModelPricingRejected) || admission.IsAPICostRejected(out.Err) {
 			return result, rejected(out.Err)
 		}
-		if out.Err == nil || out.Images && !out.NativePartial {
-			served = out.Attempt.Served || out.HasResult
+		if out.Err == nil && out.Completion == NoCompletion {
+			// Counting, local interceptions and empty diagnostics provide no generation receipt.
+			served = out.Attempt.Served
+			return result, nil
+		}
+		if out.Completion == Completed {
+			served = out.Attempt.Served || out.Completion == Completed
 			p.Success()
 			p.Complete()
 			p.Completed(state.SwitchCount)
 			return result, out.Err
 		}
-		if !out.NativePartial {
-			if failure := out.Failure; failure != nil {
-				if !p.RetryReady(failure) {
-					return result, out.Err
+		if failure := out.Failure; failure != nil && (out.Completion != Partial || !out.Attempt.Served) {
+			if !p.RetryReady(failure) {
+				return result, out.Err
+			}
+			decision := state.Recover(p.Context(), p, failover.Recovery{ProviderID: selected.Provider.ID, RetryLimit: selected.RetryLimit, FirstOutput: out.FirstOutputRecovery}, failure)
+			switch decision.Action {
+			case failover.RetrySameProvider:
+				pin = decision.ProviderID
+				if !failover.SleepWithContext(p.Context(), decision.Delay) {
+					p.CanAttempt()
+					return result, rejected(p.Context().Err())
 				}
-				decision := state.Recover(p.Context(), p, failover.Recovery{ProviderID: selected.Provider.ID, RetryLimit: selected.RetryLimit, FirstOutput: out.FirstOutputRecovery}, failure)
-				switch decision.Action {
-				case failover.RetrySameProvider:
-					pin = decision.ProviderID
-					if !failover.SleepWithContext(p.Context(), decision.Delay) {
-						p.CanAttempt()
-						return result, rejected(p.Context().Err())
-					}
-					continue
-				case failover.SwitchProvider:
-					p.Switched(failure, state.SwitchCount, state.MaxSwitches)
-					continue
-				default:
-					if !p.CanAttempt() {
-						return result, rejected(p.Context().Err())
-					}
-					p.Exhausted(failure)
-					return result, out.Err
+				continue
+			case failover.SwitchProvider:
+				p.Switched(failure, state.SwitchCount, state.MaxSwitches)
+				continue
+			default:
+				if !p.CanAttempt() {
+					return result, rejected(p.Context().Err())
 				}
+				p.Exhausted(failure)
+				return result, out.Err
 			}
 		}
 		p.OtherFailure(out.Err)
-		if out.HasResult {
-			served = out.Attempt.Served || out.Attempt.HasUsage
+		// A reader can return a diagnostic result for a rejected first frame.
+		// Only observed work (including an explicit zero-usage receipt) is
+		// eligible for partial completion.
+		if out.Completion == Partial {
+			served = true
 			p.Complete()
 		}
 		return result, out.Err

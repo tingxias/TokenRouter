@@ -2,6 +2,7 @@ package manifest
 
 import (
 	"encoding/json"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -10,6 +11,56 @@ import (
 // administrator value normalization. Descriptions remain declaration metadata,
 // while submitted values retain explicit zero and false settings and cannot
 // acquire undeclared keys or silently bypass their configured type constraints.
+
+// TestConfigGroupsRoundTrip keeps translations and group references in the
+// declaration while normalizing the same flat settings used by older plugins.
+func TestConfigGroupsRoundTrip(t *testing.T) {
+	m := validManifest(t)
+	m.Config.Groups = []ConfigGroup{{Key: "orders", Label: LocalizedText{"en": "Orders", "zh": "收购单"}}}
+	m.Config.Fields[0].Group = "orders"
+	m.Config.Fields = append(m.Config.Fields, Field{Key: "open", Type: "boolean", Label: LocalizedText{"en": "Open"}})
+	raw, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed, err := Parse(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(parsed.Config.Groups) != 1 || parsed.Config.Groups[0].Label.Localize("zh-Hans") != "收购单" || parsed.Config.Fields[0].Group != "orders" {
+		t.Fatal("localized configuration group was lost")
+	}
+	values, err := parsed.Config.Normalize(map[string]any{"open": false})
+	if err != nil || len(values) != 2 || values["open"] != false || values["reward"] != json.Number("0.1") {
+		t.Fatalf("unexpected flat settings: %v, %v", values, err)
+	}
+	if _, err := parsed.Config.Normalize(map[string]any{"orders": "value"}); err == nil {
+		t.Fatal("accepted group key as a setting")
+	}
+}
+
+// TestConfigGroupValidation identifies broken references and incomplete titles
+// before the administrator can load a form that hides any of its fields.
+func TestConfigGroupValidation(t *testing.T) {
+	group := ConfigGroup{Key: "orders", Label: LocalizedText{"en": "Orders"}}
+	for _, tc := range []struct {
+		groups []ConfigGroup
+		path   string
+	}{
+		{nil, "config.fields[0].group"},
+		{[]ConfigGroup{group, group}, "config.groups[1].key"},
+		{[]ConfigGroup{{Key: "bad key", Label: group.Label}}, "config.groups[0].key"},
+		{[]ConfigGroup{{Key: group.Key, Label: LocalizedText{"zh": "收购单"}}}, "config.groups[0].label.en"},
+		{[]ConfigGroup{{Key: group.Key, Label: LocalizedText{"en": strings.Repeat("x", 25)}}}, "config.groups[0].label.en"},
+	} {
+		m := validManifest(t)
+		m.Config.Groups = tc.groups
+		m.Config.Fields[0].Group = group.Key
+		if err := m.Validate(); err == nil || !strings.Contains(err.Error(), tc.path) {
+			t.Errorf("expected %s, got %v", tc.path, err)
+		}
+	}
+}
 
 // TestConfigDescriptionsRoundTrip preserves localized help through manifest parsing.
 // The explanation must remain metadata rather than become a submitted setting,
@@ -80,6 +131,28 @@ func TestConfigNormalizePreservesExplicitValues(t *testing.T) {
 	}
 }
 
+// TestConfigFieldLimit uses distinct keys so duplicate validation cannot
+// mask a missing or off-by-one size check.
+func TestConfigFieldLimit(t *testing.T) {
+	m := validManifest(t)
+	for len(m.Config.Fields) < 1024 {
+		f := m.Config.Fields[0]
+		f.Key = "field_" + strconv.Itoa(len(m.Config.Fields))
+		m.Config.Fields = append(m.Config.Fields, f)
+	}
+	if err := m.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	values, err := m.Config.Normalize(nil)
+	if err != nil || len(values) != 1024 || values["field_1023"] != json.Number("0.1") {
+		t.Fatalf("last field missing from normalized configuration: %v", err)
+	}
+	m.Config.Fields = append(m.Config.Fields, Field{Key: "extra", Type: "boolean", Label: LocalizedText{"en": "Extra"}})
+	if err := m.Validate(); err == nil || !strings.Contains(err.Error(), "at most 1024 fields") {
+		t.Fatalf("expected field limit: %v", err)
+	}
+}
+
 // TestConfigValidationRejectsInvalidSchemas checks field identity, type-specific
 // constraints, and defaults before administrator input is evaluated. Every
 // invalid schema must fail even when no values were supplied.
@@ -92,11 +165,6 @@ func TestConfigValidationRejectsInvalidSchemas(t *testing.T) {
 	}{
 		{"key", func(c *Config) { c.Fields[0].Key = "_invalid" }},
 		{"duplicate", func(c *Config) { c.Fields = append(c.Fields, c.Fields[0]) }},
-		{"count", func(c *Config) {
-			for len(c.Fields) < 51 {
-				c.Fields = append(c.Fields, c.Fields[0])
-			}
-		}},
 		{"type", func(c *Config) { c.Fields[0].Type = "object" }},
 		{"label", func(c *Config) { c.Fields[0].Label = LocalizedText{"zh": "名字"} }},
 		{"secret-default", func(c *Config) { c.Fields[0].Type = "secret" }},

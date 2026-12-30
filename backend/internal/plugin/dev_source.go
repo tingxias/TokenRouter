@@ -128,6 +128,9 @@ func (d *DevSource) loadDirectory(ctx context.Context, directory string) error {
 		LocalDirectory:  absolute,
 		VersionSnapshot: VersionSnapshot{Version: local.Manifest.Version, Source: SourceDev, Manifest: local.Manifest, GrantedPermissions: slices.Clone(local.Manifest.Permissions)},
 	}
+	if err := item.initializeCreditLimits(local.Manifest.UnlimitedCreditByDefault); err != nil {
+		return err
+	}
 	if err := d.configuration.Set(&item.VersionSnapshot, nil, false); err != nil {
 		return err
 	}
@@ -195,6 +198,18 @@ func (d *DevSource) List(ctx context.Context) ([]Installation, error) {
 	}
 	slices.SortFunc(result, func(a, b Installation) int { return strings.Compare(a.PluginID, b.PluginID) })
 	return result, nil
+}
+
+// KVStorage reads persistent storage even when the installation is in memory.
+// The owning service checks existence against this overlay first.
+func (d *DevSource) KVStorage(ctx context.Context, id string) (KVStorage, error) {
+	return d.store.KVStorage(ctx, id)
+}
+
+// SetKVQuota persists the namespace policy across development host restarts.
+// Ordinary development configuration and permissions remain memory-only.
+func (d *DevSource) SetKVQuota(ctx context.Context, id string, q KVQuota, actor int64) (KVStorage, error) {
+	return d.store.SetKVQuota(ctx, id, q, actor)
 }
 
 // Get returns a fresh development record or delegates to durable installation storage.

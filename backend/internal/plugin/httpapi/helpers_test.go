@@ -89,6 +89,18 @@ func (f *publicRuntimeFixture) Snapshots() []plugin.Loaded {
 	return result
 }
 
+// ResolvePage matches the current fixture declarations without a persistent index.
+func (f *publicRuntimeFixture) ResolvePage(address string) (plugin.Loaded, plugin.PageRoute, bool) {
+	for _, loaded := range f.loaded {
+		for _, r := range loaded.Installation.PageRoutes() {
+			if loaded.Installation.Enabled && r.Matches(address) {
+				return loaded, r, true
+			}
+		}
+	}
+	return plugin.Loaded{}, plugin.PageRoute{}, false
+}
+
 // AssetReference selects fixture archive metadata from the accepted current or previous manifest.
 func (f *publicRuntimeFixture) AssetReference(_ context.Context, id, version string) (plugin.PackageRef, error) {
 	loaded, found := f.loaded[id]
@@ -96,11 +108,11 @@ func (f *publicRuntimeFixture) AssetReference(_ context.Context, id, version str
 		return plugin.PackageRef{}, plugin.ErrPluginNotFound
 	}
 	if loaded.Installation.Version == version {
-		return plugin.PackageRef{PluginID: id, Version: version, Icon: loaded.Installation.Manifest.Icon}, nil
+		return plugin.PackageRef{PluginID: id, Version: version, Icon: loaded.Installation.Manifest.Icon, Source: loaded.Installation.Source}, nil
 	}
 	previous := loaded.Installation.Previous
 	if previous != nil && previous.Version == version {
-		return plugin.PackageRef{PluginID: id, Version: version, Icon: previous.Manifest.Icon}, nil
+		return plugin.PackageRef{PluginID: id, Version: version, Icon: previous.Manifest.Icon, Source: previous.Source}, nil
 	}
 	return plugin.PackageRef{}, plugin.ErrPluginNotFound
 }

@@ -174,22 +174,7 @@ func (s *NativeProtocolTest) exchange(run *TestRun, value *provider.Record, prob
 		}
 		return output.Error(run, message)
 	}
-	switch probe.route.Protocol {
-	case protocol.ProtocolAnthropicMessages:
-		if err := output.AdaptiveAnthropic(run, resp.Body); err != nil {
-			return err
-		}
-		output.SendEvent(run, provider.TestEvent{Type: "test_complete", Success: true})
-		return nil
-	case protocol.ProtocolOpenAIResponses:
-		return output.Responses(run, resp.Body)
-	case protocol.ProtocolOpenAIChatCompletions:
-		return output.ChatCompletions(run, resp.Body)
-	case protocol.ProtocolGeminiGenerateContent:
-		return output.Gemini(run, resp.Body)
-	default:
-		return output.Error(run, "Unsupported native probe protocol")
-	}
+	return output.Preview(run, resp.Body, probe.route.Protocol)
 }
 
 // nativeProbeEndpoint builds the selected protocol's streaming request URL.

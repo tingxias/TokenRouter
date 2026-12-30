@@ -44,8 +44,8 @@ import (
 // Pricing-currency conversion into the method's settlement currency precedes
 // fees, missing exchange rates fail closed before order creation, and a
 // selected currency difference recalculates gateway charge after instance
-// selection. Stripe retains validated billing information; other providers
-// discard it. OAuth-required output returns before local creation. Otherwise
+// selection. Only invoiced Stripe orders retain validated billing information.
+// OAuth-required output returns before local creation. Otherwise
 // the store commits the draft before InvokeProvider initiates payment and
 // persists its response. Unconfirmed EPUSDT or Infini initiation retains its
 // pending order and returns its identity for recovery. Other invocation errors
@@ -165,7 +165,10 @@ func (s *Checkout) CreateOrder(ctx context.Context, req CreateOrderRequest) (*Cr
 	if err := ValidateSelectedCreateOrderAmountCurrency(payAmountStr, sel); err != nil {
 		return nil, err
 	}
-	if sel.ProviderKey == TypeStripe {
+	if err := validateExpectedCharge(req, selectedCurrency, payAmountStr); err != nil {
+		return nil, err
+	}
+	if requiresBillingInfo(sel.ProviderKey, sel.Config) {
 		req.BillingInfo = TrimBillingInfo(req.BillingInfo)
 		if err := ValidateBillingInfo(req.BillingInfo, user.Email); err != nil {
 			return nil, err
@@ -825,6 +828,25 @@ func (s *Checkout) ValidateSelectedCreateOrderInstance(ctx context.Context, req 
 	return nil
 }
 
+// validateExpectedCharge compares only the currency-rounded total. Client data
+// can veto a changed charge but never determines the settlement amount.
+// @project-doc docs/interfaces/http_api.md#payment_quote_confirmation
+func validateExpectedCharge(req CreateOrderRequest, currency, total string) error {
+	if req.ExpectedPayAmount == nil && req.ExpectedCurrency == "" {
+		return nil
+	}
+	code, err := NormalizePaymentCurrency(req.ExpectedCurrency)
+	if err != nil || strings.TrimSpace(req.ExpectedCurrency) == "" || req.ExpectedPayAmount == nil || !IsValidPaymentAmount(*req.ExpectedPayAmount) {
+		return infraerrors.BadRequest("INVALID_PAYMENT_QUOTE", "expected charge and currency must be provided together")
+	}
+	if code != currency || FormatAmountForCurrency(*req.ExpectedPayAmount, code) != total {
+		return infraerrors.Conflict("PAYMENT_QUOTE_CHANGED", "payment total changed; review the updated quote").WithMetadata(map[string]string{
+			"pay_amount": total, "currency": currency, "amount": strconv.FormatFloat(req.Amount, 'f', -1, 64), "plan_id": strconv.FormatInt(req.PlanID, 10), "order_type": req.OrderType,
+		})
+	}
+	return nil
+}
+
 // CalculateCreateOrderPayAmount validates principal bounds and input currency
 // precision, computes configured fees, and returns the formatted and float
 // gateway charge. Both the settlement principal and the fee-inclusive gateway
@@ -1018,6 +1040,10 @@ func BuildWeChatPaymentOAuthStartURL(req CreateOrderRequest, scope string) (stri
 	}
 	q := u.Query()
 	q.Set("payment_type", strings.TrimSpace(req.PaymentType))
+	if req.ExpectedPayAmount != nil {
+		q.Set("expected_pay_amount", strconv.FormatFloat(*req.ExpectedPayAmount, 'f', -1, 64))
+		q.Set("expected_currency", req.ExpectedCurrency)
+	}
 	if req.Amount > 0 {
 		q.Set("amount", strconv.FormatFloat(req.Amount, 'f', -1, 64))
 	}

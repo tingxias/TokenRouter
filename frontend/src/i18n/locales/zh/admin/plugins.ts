@@ -4,6 +4,19 @@
 // data survives uninstalling an installed contribution.
 
 export default {
+  paths: {
+    title: '页面路径',
+    custom: '自定义路径',
+    redirect: '保留旧地址跳转',
+    aliases: '已保留的旧地址',
+    conflict: '路径 {path} 已被 {owner} 占用',
+    standalone: '独立应用',
+    embedded: '内嵌页面',
+    public: '访客可见',
+    user: '登录用户',
+    admin: '管理员',
+    save: '保存路径',
+  },
   updated: '插件已更新。',
   rollback: '回滚',
   rollbackTo: '回滚到 v{version}',
@@ -94,6 +107,23 @@ export default {
   disabledNotice: '服务器已关闭插件功能。仍可查看或卸载现有安装记录。',
   noConfiguration: '此插件没有配置项。',
   incompleteHint: '插件停用时，可以先保存未填完整的必填项。',
+  storage: {
+    title: '存储用量',
+    capacity: '存储容量',
+    keys: '键数量',
+    remaining: '剩余 {value}',
+    used: '已用 {value}',
+    ceiling: '存储配额',
+    maxKeys: '键数量上限',
+    maxKeysHint: '每条记录占用一个键，同一用户可占用多个键。更新已有记录不会增加键数量。',
+    maxBytes: '容量上限',
+    maxBytesHint: '此插件的所有用户共用这部分存储空间。单条记录的 JSON 值最多为 64 KiB。',
+    unit: '容量单位',
+    invalid: '请输入 0 到 {max} 之间的整数。',
+    hint: '容量按键名和 JSON 文本的字节数计算。过期记录清理后才释放空间。',
+    policy: '任一上限设为 0 或达到上限后，将停止新增键。已有有效记录仍可修改和删除。',
+    blocked: '按此配额无法再新增键。调低上限不会删除已有记录。',
+  },
   limitsTitle: '插件使用上限',
   logsEmpty: '暂无近期日志。',
   logsHint: '保留最近 500 行，宿主重启后清空。完整记录可在宿主日志文件中查找。',
@@ -119,7 +149,9 @@ export default {
   },
   limits: {
     amountUnit: '金额单位：{unit}。',
-    zeroHint: '设为 0 将禁止对应操作。',
+    zeroHint: '限额设为 0 将禁止对应操作。',
+    unlimited: '不限制',
+    unlimitedFor: '{field}不限制',
     allowedPlans: '允许发放的订阅套餐',
     plansHint: '不选择任何套餐则禁止发放订阅。',
     noPlans: '暂无可选套餐。',
@@ -216,6 +248,11 @@ export default {
       name: '读取用量统计',
       description: '读取用户用量汇总、批量统计和排行。',
     },
+    paymentSelf: {
+      name: '读取本人充值和订阅汇总',
+      description:
+        '查询当前用户是否有实付充值或订阅订单，以及指定时间以来的充值到账总额和订阅月限额合计。',
+    },
     paymentRead: {
       name: '读取订单',
       description: '读取用户订单摘要。',
@@ -257,6 +294,9 @@ export default {
     platform: '安装包平台',
     manifestDigest: 'Manifest SHA-256',
     enableAfterInstall: '安装后立即启用',
+    unlimitedCredit: '钱包加款不限额',
+    unlimitedCreditHint:
+      '允许插件向用户加款，不限制单笔金额、每人每日金额和插件每日总额。安装后可在「额度」中分别设置。',
     trustWarning: '请仅安装可信发布者的安装包。插件代码可以访问宿主环境。',
     install: '安装',
     dropHint: '将 .tar.gz 安装包拖到这里，或',
@@ -325,6 +365,7 @@ export default {
     tabs: {
       overview: '概览',
       config: '配置',
+      storage: '存储',
       limits: '额度',
       logs: '日志',
       versions: '版本',
@@ -340,7 +381,6 @@ export default {
     delisted: '此插件已从来源下架，已安装的版本仍可继续使用。',
     otherSource: '此插件已从其他来源安装。如需改用这个来源，请在安装审阅中开启“强制覆盖安装”。',
     configTitle: '插件配置',
-    configHint: '保存后立即生效，插件不需要重启。',
     noConfigurationHint: '发布者没有为这个插件声明可配置项。',
     limitsHint: '这些上限只作用于当前插件；操作将超过某项上限时，会被拒绝。',
   },

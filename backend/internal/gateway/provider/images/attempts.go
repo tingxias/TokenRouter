@@ -10,10 +10,15 @@ import (
 	"time"
 
 	"github.com/TokenFlux/TokenRouter/internal/gateway/completion"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/errorpolicy"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/failover"
 	gatewaygeneration "github.com/TokenFlux/TokenRouter/internal/gateway/generation"
 	gatewayimage "github.com/TokenFlux/TokenRouter/internal/gateway/image"
 	gatewayprovider "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/provider/credentials"
+	gatewaygrok "github.com/TokenFlux/TokenRouter/internal/gateway/provider/grok"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/provider/health"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/provider/transport"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/requeststate"
 	"github.com/TokenFlux/TokenRouter/internal/pkg/logredact"
 	"github.com/TokenFlux/TokenRouter/internal/protocol"
@@ -47,6 +52,10 @@ import (
 // conversion and the creative worker keep the same input IR across attempts.
 // A local encoding failure does not count against the selected provider.
 func (d *Dependencies) ExecuteIR(ctx context.Context, target *gatewayprovider.ExecutionProvider, req *ir.Request) *AttemptDiagnostics {
+	return d.executeIR(ctx, target, req, nil)
+}
+
+func (d *Dependencies) executeIR(ctx context.Context, target *gatewayprovider.ExecutionProvider, req *ir.Request, exchange *taskExchange) *AttemptDiagnostics {
 	if target == nil || d == nil {
 		return &AttemptDiagnostics{TerminalErr: gatewayimage.NonRetryableError("image execution provider is missing")}
 	}
@@ -58,6 +67,7 @@ func (d *Dependencies) ExecuteIR(ctx context.Context, target *gatewayprovider.Ex
 			TerminalErr: gatewayimage.NonRetryableError("encode image request: %v", err),
 		}
 	}
+	a.exchange = exchange
 	var diag AttemptDiagnostics
 	switch target.Record.Platform {
 	case capability.PlatformOpenAI:
@@ -78,6 +88,9 @@ func (d *Dependencies) ExecuteIR(ctx context.Context, target *gatewayprovider.Ex
 		}
 		diag.FailoverErr = nil
 		diag.Retryable = false
+	}
+	if exchange != nil && !diag.invalidOutput {
+		exchange.resolve(&diag)
 	}
 	diag.FixedImageTier = a.fixedTier
 	diag.SentQuality = a.quality
@@ -201,7 +214,7 @@ func (d *Dependencies) executeOpenAIAttempt(
 		} else {
 			upstreamReq.Header.Set("Accept", "application/json")
 		}
-		gatewayprovider.BindExecutionHeadersWithModel(ctx, target, upstreamModel)(upstreamReq.Header)
+		transport.BindExecutionHeadersWithModel(ctx, target, upstreamModel)(upstreamReq.Header)
 	}
 	if upstreamReq.URL != nil {
 		diag.UpstreamURL = logredact.SafeUpstreamURL(upstreamReq.URL.String())
@@ -233,6 +246,9 @@ func (d *Dependencies) executeOpenAIAttempt(
 		},
 	}
 
+	if a.exchange != nil {
+		responseOpts.OnInterrupted = func() { a.exchange.interrupted.Store(true) }
+	}
 	retryAgent := false
 	streamPrefix := "image_generation"
 	if protocolID == protocol.ProtocolImagesEdits {
@@ -249,7 +265,9 @@ func (d *Dependencies) executeOpenAIAttempt(
 		Options:        responseOpts,
 		Enter:          d.Enter,
 		Do: func(req *http.Request) (*http.Response, error) {
-			return d.Transport.DoWithTLS(req, proxyURL, target.Record.ID, target.Record.Concurrency, d.Requests.TLSProfile(target))
+			return a.exchange.send(req, func(req *http.Request) (*http.Response, error) {
+				return d.Transport.DoWithTLS(req, proxyURL, target.Record.ID, target.Record.Concurrency, d.Requests.TLSProfile(target))
+			})
 		},
 		TransportError: func(transportErr error) error {
 			if errors.Is(transportErr, context.Canceled) || errors.Is(transportErr, context.DeadlineExceeded) || ctx.Err() != nil {
@@ -284,7 +302,7 @@ func (d *Dependencies) executeOpenAIAttempt(
 					diag.ErrorCode = driverErr.Code
 					diag.ErrorType = driverErr.ErrorType
 					diag.RawMessage = driverErr.Message
-					d.applyPassthroughRule(target.Record.Platform, resp.StatusCode, respBody, &diag)
+					d.applyPassthroughRule(target.Record.Platform, resp.StatusCode, respBody, a.prompt, &diag)
 					diag.TerminalErr = gatewayimage.ClassifyUpstreamFailure(diag.StatusCode, diag.ErrorCode, diag.ErrorType, diag.RawMessage, a.prompt, false)
 					return diag.TerminalErr
 				}
@@ -382,10 +400,10 @@ func (d *Dependencies) resolveOpenAIHTTPResponseFailure(
 	recovered, err := gatewaygeneration.ResolveImageHTTPFailure(resp.StatusCode, upstreamMsg, gatewaygeneration.ImageResponseFailurePorts{
 		Recover: recoverFn,
 		CyberMessage: func() (string, bool) {
-			if !gatewayprovider.IsOpenAICyberWarningPayload(body, upstreamMsg) {
+			if !health.IsOpenAICyberWarningPayload(body, upstreamMsg) {
 				return "", false
 			}
-			return gatewayprovider.ExtractOpenAICyberWarningMessage(body, upstreamMsg), true
+			return health.ExtractOpenAICyberWarningMessage(body, upstreamMsg), true
 		},
 		Observe: func(_, message string) {
 			if strings.TrimSpace(message) != "" {
@@ -412,27 +430,30 @@ func (d *Dependencies) resolveOpenAIHTTPResponseFailure(
 			return classified
 		},
 		ApplyPolicy: func() {
-			decision = gatewayprovider.ApplyOpenAIResponseHealth(ctx, d.OpenAIHealth, target, resp.StatusCode, resp.Header, body, false, upstreamModel)
+			decision = health.ApplyOpenAIResponseHealth(ctx, d.OpenAIHealth, target, resp.StatusCode, resp.Header, body, false, upstreamModel)
 		},
 		Generic: func() bool { return decision.ShouldReturnGenericError() },
 		Failover: func() bool {
-			return decision.ShouldFailover(gatewayprovider.ExecutionErrorPolicy(target), resp.StatusCode, gatewayprovider.ShouldFailoverOpenAIResponse(resp.StatusCode, upstreamMsg, body))
+			return decision.ShouldFailover(health.ExecutionErrorPolicy(target), resp.StatusCode, health.ShouldFailoverOpenAIResponse(resp.StatusCode, upstreamMsg, body))
 		},
 		NewFailover: func() error {
-			retrySame := decision.RetryableOnSameProvider(gatewayprovider.ExecutionErrorPolicy(target), resp.StatusCode)
+			retrySame := decision.RetryableOnSameProvider(health.ExecutionErrorPolicy(target), resp.StatusCode)
 			if !oauth {
 				retrySame = !decision.StopScheduling && target.View().IsPoolMode() && target.View().IsPoolModeRetryableStatus(resp.StatusCode)
 			}
 			var failoverErr *failover.UpstreamFailoverError
 			switch {
+			case health.IsOpenAIRequestBodyTooLargeError(resp.StatusCode, upstreamMsg, body):
+				failoverErr = health.NewOpenAIUpstreamFailure(target, resp.StatusCode, resp.Header, body, upstreamMsg, false)
 			case oauth && resp.StatusCode == http.StatusTooManyRequests:
-				failoverErr = (gatewayprovider.OpenAIFailoverPolicy{Health: d.OpenAIHealth}).NewProviderFailure(
+				failoverErr = (health.OpenAIFailoverPolicy{Health: d.OpenAIHealth}).NewProviderFailure(
 					target, resp.StatusCode, resp.Header, body, upstreamMsg, false, retrySame,
 				)
-			case !oauth && gatewayprovider.IsOpenAIHTTPUpstreamAccessStateError(resp.StatusCode, upstreamMsg, body):
-				failoverErr = gatewayprovider.NewOpenAIUpstreamFailure(resp.StatusCode, resp.Header, body, upstreamMsg, retrySame)
+			case !oauth && health.IsOpenAIHTTPUpstreamAccessStateError(resp.StatusCode, upstreamMsg, body):
+				failoverErr = health.NewOpenAIUpstreamFailure(target, resp.StatusCode, resp.Header, body, upstreamMsg, retrySame)
 			default:
 				failoverErr = &failover.UpstreamFailoverError{
+					Platform:                target.Record.Platform,
 					StatusCode:              resp.StatusCode,
 					ResponseBody:            body,
 					RetryableOnSameProvider: retrySame,
@@ -443,7 +464,7 @@ func (d *Dependencies) resolveOpenAIHTTPResponseFailure(
 			return failoverErr
 		},
 		Rewrite: func() (gatewaygeneration.ErrorResponse, bool) {
-			matched := d.applyPassthroughRule(target.Record.Platform, resp.StatusCode, body, diag)
+			matched := d.applyPassthroughRule(target.Record.Platform, resp.StatusCode, body, prompt, diag)
 			if !matched {
 				return gatewaygeneration.ErrorResponse{}, false
 			}
@@ -500,17 +521,17 @@ func (d *Dependencies) handleOpenAIOAuthBodyError(
 	if code, message, ok := openai.OpenAIUpstreamStreamReadErrorDetails(err); ok {
 		statusCode := http.StatusBadGateway
 		responseBody := []byte(fmt.Sprintf(`{"error":{"type":"upstream_error","code":%q,"message":%q}}`, code, message))
-		decision := gatewayprovider.ApplyOpenAIResponseHealth(ctx, d.OpenAIHealth, target, statusCode, headers, responseBody, false, upstreamModel)
+		decision := health.ApplyOpenAIResponseHealth(ctx, d.OpenAIHealth, target, statusCode, headers, responseBody, false, upstreamModel)
 		diag.StatusCode = statusCode
 		diag.ErrorCode = code
 		diag.RawMessage = message
-		if decision.ShouldFailover(gatewayprovider.ExecutionErrorPolicy(target), statusCode, true) {
+		if decision.ShouldFailover(health.ExecutionErrorPolicy(target), statusCode, true) {
 			diag.Retryable = true
 			failoverErr := &failover.UpstreamFailoverError{
 				StatusCode:              statusCode,
 				ResponseBody:            responseBody,
 				ResponseHeaders:         headers,
-				RetryableOnSameProvider: decision.RetryableOnSameProvider(gatewayprovider.ExecutionErrorPolicy(target), statusCode),
+				RetryableOnSameProvider: decision.RetryableOnSameProvider(health.ExecutionErrorPolicy(target), statusCode),
 			}
 			diag.FailoverErr = failoverErr
 			return failoverErr
@@ -551,14 +572,14 @@ func (d *Dependencies) handleOpenAIOAuthBodyError(
 	}
 
 	responseBody := openai.OpenAIImagesUpstreamErrorResponseBody(upstreamErr)
-	decision := gatewayprovider.ApplyOpenAIResponseHealth(ctx, d.OpenAIHealth, target, upstreamErr.StatusCode, headers, responseBody, false, upstreamModel)
+	decision := health.ApplyOpenAIResponseHealth(ctx, d.OpenAIHealth, target, upstreamErr.StatusCode, headers, responseBody, false, upstreamModel)
 
 	if upstreamErr.Code == "image_generation_unavailable" {
 		if d.ImageCooldown != nil {
 			d.ImageCooldown.Apply(ctx, gatewayprovider.ExecutionRecord(target))
 		}
 		diag.Retryable = true
-		failoverErr := (gatewayprovider.OpenAIFailoverPolicy{Health: d.OpenAIHealth}).NewProviderFailure(
+		failoverErr := (health.OpenAIFailoverPolicy{Health: d.OpenAIHealth}).NewProviderFailure(
 			target,
 			upstreamErr.StatusCode,
 			headers,
@@ -571,11 +592,11 @@ func (d *Dependencies) handleOpenAIOAuthBodyError(
 		return failoverErr
 	}
 
-	retryable := decision.ShouldFailover(gatewayprovider.ExecutionErrorPolicy(target), upstreamErr.StatusCode, openai.IsOpenAIImagesRetryableUpstreamError(upstreamErr))
+	retryable := decision.ShouldFailover(health.ExecutionErrorPolicy(target), upstreamErr.StatusCode, openai.IsOpenAIImagesRetryableUpstreamError(upstreamErr))
 	if retryable {
 		shouldDisable := decision.StopScheduling
 		diag.Retryable = true
-		failoverErr := (gatewayprovider.OpenAIFailoverPolicy{Health: d.OpenAIHealth}).NewProviderFailure(
+		failoverErr := (health.OpenAIFailoverPolicy{Health: d.OpenAIHealth}).NewProviderFailure(
 			target,
 			upstreamErr.StatusCode,
 			headers,
@@ -637,10 +658,12 @@ func (d *Dependencies) executeGeminiAttempt(
 					upstreamModel, action, stream,
 				)
 			},
-			ApplyHeaders: gatewayprovider.BindExecutionHeadersWithModel(ctx, target, upstreamModel),
+			ApplyHeaders: transport.BindExecutionHeadersWithModel(ctx, target, upstreamModel),
 		},
 		Do: func(req *http.Request) (*http.Response, error) {
-			return d.Transport.Do(req, proxyURL, target.Record.ID, target.Record.Concurrency)
+			return a.exchange.send(req, func(req *http.Request) (*http.Response, error) {
+				return d.Transport.Do(req, proxyURL, target.Record.ID, target.Record.Concurrency)
+			})
 		},
 		HTTPError: func(status int, message string) error {
 			transportStatus = status
@@ -655,7 +678,7 @@ func (d *Dependencies) executeGeminiAttempt(
 	}
 	if d.GeminiTokens != nil {
 		options.Request.Token = func(tokenCtx context.Context) (gemininative.TokenSnapshot, error) {
-			token, err := gatewayprovider.ExecutionToken(tokenCtx, d.GeminiTokens, target)
+			token, err := credentials.ExecutionToken(tokenCtx, d.GeminiTokens, target)
 			return gemininative.TokenSnapshot{AccessToken: token, ProjectID: target.View().GetCredential("project_id")}, err
 		}
 	}
@@ -738,6 +761,7 @@ func (d *Dependencies) executeGeminiAttempt(
 			diag.Retryable = true
 			retrySame := target.View().IsPoolMode() && target.View().IsPoolModeRetryableStatus(status)
 			diag.FailoverErr = &failover.UpstreamFailoverError{
+				Platform:                target.Record.Platform,
 				StatusCode:              status,
 				ResponseBody:            exchange.ErrorBody,
 				ResponseHeaders:         exchange.Headers,
@@ -745,10 +769,8 @@ func (d *Dependencies) executeGeminiAttempt(
 			}
 			return diag
 		}
-		if len(exchange.ErrorBody) > 0 {
-			if d.applyPassthroughRule(target.Record.Platform, status, exchange.ErrorBody, &diag) {
-				classified = gatewayimage.ClassifyUpstreamFailure(diag.StatusCode, "", "upstream_error", diag.RawMessage, a.prompt, false)
-			}
+		if exchange.StatusCode >= 400 {
+			d.applyPassthroughRule(target.Record.Platform, status, exchange.ErrorBody, a.prompt, &diag)
 		}
 		diag.UserError = isUserInputErrorCode(classified.Code)
 		diag.TerminalErr = classified
@@ -808,7 +830,7 @@ func (d *Dependencies) executeGrokAttempt(
 	}
 
 	var cliHeaders func(http.Header)
-	if target.View().IsGrokOAuth() && gatewayprovider.GrokMediaCodec().IsGrokCLIProxyTarget(targetURL) {
+	if target.View().IsGrokOAuth() && gatewaygrok.GrokMediaCodec().IsGrokCLIProxyTarget(targetURL) {
 		cliHeaders = grok.ApplyCLIHeaders
 	}
 	req, reqErr := grok.BuildMediaRequest(
@@ -819,7 +841,7 @@ func (d *Dependencies) executeGrokAttempt(
 		a.contentType,
 		a.body,
 		cliHeaders,
-		gatewayprovider.BindExecutionHeadersWithModel(ctx, target, upstreamModel),
+		transport.BindExecutionHeadersWithModel(ctx, target, upstreamModel),
 	)
 	if reqErr != nil {
 		diag.TerminalErr = gatewayimage.NonRetryableError("build grok media request: %v", reqErr)
@@ -836,7 +858,9 @@ func (d *Dependencies) executeGrokAttempt(
 		StartedAt:  time.Now(),
 		Enter:      d.Enter,
 		Do: func(httpReq *http.Request) (*http.Response, error) {
-			return d.Transport.Do(httpReq, proxyURL, target.Record.ID, target.Record.Concurrency)
+			return a.exchange.send(httpReq, func(httpReq *http.Request) (*http.Response, error) {
+				return d.Transport.Do(httpReq, proxyURL, target.Record.ID, target.Record.Concurrency)
+			})
 		},
 		AfterExchange: func(_ time.Duration, exchangeErr error) error {
 			if exchangeErr == nil || errors.Is(exchangeErr, context.Canceled) || errors.Is(exchangeErr, context.DeadlineExceeded) || ctx.Err() != nil {
@@ -919,7 +943,7 @@ func (d *Dependencies) handleGrokHTTPError(
 	if resp != nil && resp.Body != nil {
 		body, _ = upstream.ReadLimitedBody(resp.Body, 64<<20)
 	}
-	decision := gatewayprovider.ApplyGrokExecutionHealth(ctx, d.GrokHealth, target, resp.StatusCode, resp.Header, body, "", upstreamModel)
+	decision := health.ApplyGrokExecutionHealth(ctx, d.GrokHealth, target, resp.StatusCode, resp.Header, body, "", upstreamModel)
 	upstreamMsg := logredact.SanitizeUpstreamQueries(strings.TrimSpace(upstream.ExtractErrorMessage(body)))
 	if upstreamMsg == "" {
 		upstreamMsg = fmt.Sprintf("xAI upstream returned status %d", resp.StatusCode)
@@ -931,11 +955,11 @@ func (d *Dependencies) handleGrokHTTPError(
 			if !grok.IsGrokContentPolicyRejection(resp.StatusCode, body) {
 				return false, ""
 			}
-			return true, gatewayprovider.GrokContentPolicyClientMessage(body)
+			return true, health.GrokContentPolicyClientMessage(body)
 		},
 		Generic: decision.ShouldReturnGenericError,
 		Failover: func() *failover.UpstreamFailoverError {
-			failure := gatewayprovider.GrokFailure(target, resp.StatusCode, resp.Header, body, decision)
+			failure := health.GrokFailure(target, resp.StatusCode, resp.Header, body, decision)
 			if failure != nil {
 				diag.Retryable = true
 				diag.FailoverErr = failure
@@ -948,7 +972,7 @@ func (d *Dependencies) handleGrokHTTPError(
 			}
 		},
 		Rewrite: func() (gatewaygeneration.ErrorResponse, bool) {
-			if !d.applyPassthroughRule(target.Record.Platform, resp.StatusCode, body, diag) {
+			if !d.applyPassthroughRule(target.Record.Platform, resp.StatusCode, body, prompt, diag) {
 				return gatewaygeneration.ErrorResponse{}, false
 			}
 			return gatewaygeneration.ErrorResponse{
@@ -970,33 +994,25 @@ func (d *Dependencies) handleGrokHTTPError(
 }
 
 // applyPassthroughRule evaluates ErrorPassthroughService rules without Gin and
-// updates diag status, message, and monitoring/SLA exclusion flags on match.
-func (d *Dependencies) applyPassthroughRule(platform string, upstreamStatus int, body []byte, diag *AttemptDiagnostics) bool {
+// stores only public display fields and observation flags on a match.
+func (d *Dependencies) applyPassthroughRule(platform string, upstreamStatus int, body []byte, prompt string, diag *AttemptDiagnostics) bool {
 	if d == nil || d.ErrorRules == nil || diag == nil {
 		return false
 	}
-	status, _, msg, rule, matched := d.ErrorRules.ResolveResponse(
-		platform,
-		upstreamStatus,
-		body,
-		http.StatusBadGateway,
-		"upstream_error",
-		diag.RawMessage,
-		upstream.ExtractErrorMessage,
-	)
+	fallback := errorpolicy.Rejection(upstreamStatus)
+	status, kind, msg, rule, matched := d.ErrorRules.ResolveResponse(platform, upstreamStatus, body, fallback.Status, fallback.Type, fallback.Message, upstream.ExtractErrorMessage)
 	if !matched {
 		return false
 	}
-	diag.StatusCode = status
-	diag.RawMessage = msg
-	if rule != nil {
-		if rule.SkipMonitoring {
-			diag.SkipOps = true
-		}
-		if rule.SkipSLA {
-			diag.ExcludeSLA = true
+	if rule.PassthroughBody {
+		msg = gatewayimage.SanitizeDiagnosticMessage(msg, prompt)
+		if msg == "" {
+			msg = errorpolicy.Rejection(status).Message
 		}
 	}
+	diag.Presentation = &errorpolicy.Response{Status: status, Type: kind, Message: msg}
+	diag.SkipOps = rule.SkipMonitoring
+	diag.ExcludeSLA = rule.SkipSLA
 	return true
 }
 
@@ -1023,6 +1039,9 @@ func (diag *AttemptDiagnostics) resultFailure(err error, response *upstream.Imag
 	if !ok {
 		return false
 	}
+	// An explicit file failure remains terminal even if the transport
+	// also broke while waiting for the next frame.
+	diag.invalidOutput = failure.Code != upstream.InvalidImageResponseCode || diag.ObservedImages > 0
 	// An invalid inline file never established a billable final image.
 	// Keep the usage evidence and terminal classification for diagnostics.
 	if failure.Code == upstream.InvalidImageOutputCode && diag.Response == nil {

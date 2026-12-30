@@ -11,6 +11,7 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/egress"
 	"github.com/TokenFlux/TokenRouter/internal/gateway"
 	gatewayadapter "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/provider/catalogue"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/provider/selection"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/session"
 	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry/logging"
@@ -20,7 +21,6 @@ import (
 	provideradapter "github.com/TokenFlux/TokenRouter/internal/provider/provider"
 	"github.com/TokenFlux/TokenRouter/internal/routing"
 	"github.com/TokenFlux/TokenRouter/internal/scheduler"
-	"github.com/TokenFlux/TokenRouter/internal/search"
 	"github.com/TokenFlux/TokenRouter/internal/settings"
 	"github.com/TokenFlux/TokenRouter/internal/upstream/antigravity"
 	"github.com/TokenFlux/TokenRouter/internal/upstream/openai"
@@ -51,12 +51,12 @@ type gatewayModelAvailability struct {
 // Compatible and Resolved use the same compatible reader with different model-
 // resolution entry methods.
 func provideGatewayModelAvailability(store *postgres.ProviderStore, modelConfigs *routing.PricingConfigService) *gatewayModelAvailability {
-	var source gatewayadapter.AvailabilityProviders
+	var source catalogue.AvailabilityProviders
 	if store != nil {
 		source = store
 	}
-	general := gatewayadapter.NewModelAvailability(source, modelConfigs, false)
-	compatible := gatewayadapter.NewModelAvailability(source, modelConfigs, true)
+	general := catalogue.NewModelAvailability(source, modelConfigs, false)
+	compatible := catalogue.NewModelAvailability(source, modelConfigs, true)
 	return &gatewayModelAvailability{
 		Messages:   routing.ModelAvailabilityDiagnoserFunc(general.DiagnoseGeneral),
 		Compatible: routing.ModelAvailabilityDiagnoserFunc(compatible.DiagnoseCompatible),
@@ -68,11 +68,10 @@ func provideGatewayModelAvailability(store *postgres.ProviderStore, modelConfigs
 // platform user-agent resolvers. gatewayRuntime is required for those
 // callbacks; platform libraries read the resulting settings on demand,
 // including Codex through an independent background context.
-func provideGatewayRuntimeReaders(store *settings.Store, gatewayRuntime *gateway.RuntimeSettings, providerRuntime *provider.RuntimeSettings, quota *provider.QuotaSettingsCache, moderationRuntime *moderation.RuntimeSettings, searchRuntime *search.ConfigService, attributes *routing.ModelAttributeService) *gatewayadapter.RuntimeReaders {
+func provideGatewayRuntimeReaders(gatewayRuntime *gateway.RuntimeSettings, providerRuntime *provider.RuntimeSettings, attributes *routing.ModelAttributeService) *gatewayadapter.RuntimeReaders {
 	antigravity.SetUserAgentVersionResolver(gatewayRuntime.GetAntigravityUserAgentVersion)
 	openai.SetCodexCanonicalUserAgentResolver(func() string { return gatewayRuntime.GetOpenAICodexUserAgent(context.Background()) })
-	readers := &gatewayadapter.RuntimeReaders{Attributes: attributes, Gateway: gatewayRuntime, Provider: providerRuntime, Quota: quota, Moderation: moderationRuntime, Search: searchRuntime, Scheduler: store}
-	return readers
+	return &gatewayadapter.RuntimeReaders{Attributes: attributes, Gateway: gatewayRuntime, Provider: providerRuntime}
 }
 
 // provideModerationSettings binds gateway moderation policy to the shared
@@ -94,7 +93,7 @@ func provideModerationSettings(store *settings.Store, manager *lifecycle.Manager
 
 // provideSelectionReads groups provider, group, and snapshot reads for
 // selection.
-func provideSelectionReads(providers gatewayadapter.ExecutionProviderStore, groups routing.GroupRepository, snapshots selection.Snapshots) selection.Reads {
+func provideSelectionReads(providers *executionProviderStore, groups routing.GroupRepository, snapshots selection.Snapshots) selection.Reads {
 	return selection.Reads{Providers: providers, Groups: groups, Snapshot: snapshots}
 }
 
@@ -172,7 +171,7 @@ func provideSelectionProxyCircuit(cfg *config.Config) *egress.ProxyStreamCircuit
 // sessions, and free-quota gates. nativeUsage supplies statistics, gates
 // supplies the configured guard, and window prefetch is enabled only when both
 // windows and source are present.
-func provideGenericSelection(reads selection.Reads, shared selection.Shared, cfg *config.Config, windows billing.WindowCostCache, source usage.UsageLogRepository, nativeUsage *usagepostgres.Store, rpm scheduler.RPMCache, sessions scheduler.SessionLimitCache, gates *selectionFreeQuotaGates, providers gatewayadapter.ExecutionProviderStore) *selection.Generic {
+func provideGenericSelection(reads selection.Reads, shared selection.Shared, cfg *config.Config, windows billing.WindowCostCache, source usage.UsageLogRepository, nativeUsage *usagepostgres.Store, rpm scheduler.RPMCache, sessions scheduler.SessionLimitCache, gates *selectionFreeQuotaGates, providers *postgres.ProviderStore) *selection.Generic {
 	stats := usageWindowStats{nativeUsage}
 	guard := billing.NewWindowCostGuard(windows, stats, billing.WindowCostGuardOptions{Now: time.Now, Stats: billing.SharedWindowCostMetrics(), Log: func(format string, args ...any) { logging.LegacyPrintf("service.gateway", format, args...) }, Debug: slog.Debug})
 	var write func(context.Context, int64, string) error
@@ -191,13 +190,13 @@ func provideGenericSelection(reads selection.Reads, shared selection.Shared, cfg
 	}, selectionOptions(cfg))
 }
 
-// provideCompatibleSelection combines generic and Gemini selection with shared
+// provideCompatibleSelection combines generic selection and Gemini quota prechecks with shared
 // health and sticky state. state and gates provide required fields; options
 // capture startup policy while quota, response state, and runtime blocks remain
 // shared dependencies.
-func provideCompatibleSelection(generic *selection.Generic, gemini *selection.Gemini, reads selection.Reads, shared selection.Shared, cfg *config.Config, responses *session.OpenAIWSStateStore, quota *provider.QuotaSettingsCache, blocks *provider.RuntimeBlockState, transient *provider.ModelTransientState, proxy *egress.ProxyStreamCircuit, gates *selectionFreeQuotaGates) *selection.Compatible {
+func provideCompatibleSelection(generic *selection.Generic, gemini *provider.GeminiPrecheck, reads selection.Reads, shared selection.Shared, cfg *config.Config, responses *session.OpenAIWSStateStore, quota *provider.QuotaSettingsCache, blocks *provider.RuntimeBlockState, transient *provider.ModelTransientState, proxy *egress.ProxyStreamCircuit, gates *selectionFreeQuotaGates) *selection.Compatible {
 	return selection.NewCompatible(selection.CompatibleDependencies{
-		Generic: generic, Gemini: gemini,
+		Generic: generic, GeminiQuota: gemini,
 		Reads:                reads,
 		Shared:               shared,
 		Responses:            responses,
@@ -208,10 +207,4 @@ func provideCompatibleSelection(generic *selection.Generic, gemini *selection.Ge
 		FreeQuota:            gates.Compatible,
 		NewAdvancedFreeQuota: gates.Advanced,
 	}, selectionOptions(cfg))
-}
-
-// provideGeminiSelection binds candidate reads and shared policy with Gemini
-// quota precheck.
-func provideGeminiSelection(reads selection.Reads, shared selection.Shared, quota *provider.GeminiPrecheck) *selection.Gemini {
-	return selection.NewGemini(selection.GeminiDependencies{Reads: reads, Shared: shared, QuotaPrecheck: quota})
 }

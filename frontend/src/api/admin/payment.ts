@@ -1,4 +1,5 @@
 import { apiClient } from '../client'
+import type { ExchangeRateStatus } from './settings.types'
 import type {
   DashboardStats,
   PaymentOrder,
@@ -15,14 +16,20 @@ import type { BasePaginationResponse } from '@/api/common.types'
  * that have dedicated response shapes.
  */
 
+/** ExchangeRateResult returns the saved policy and effective local quotes. */
+export interface ExchangeRateResult {
+  base_currency: string // Pricing base currency.
+  exchange_rates: Record<string, number> // Effective rates, including manual entries.
+  exchange_rate_auto_currencies: string[] // Saved automatic codes.
+  exchange_rate_sync_state: Record<string, ExchangeRateStatus> // Per-currency outcomes.
+}
+
 /**
  * AdminPaymentConfig contains current checkout limits, enabled methods and
  * payment presentation settings for administrators.
  */
-export interface AdminPaymentConfig {
+export interface AdminPaymentConfig extends Partial<ExchangeRateResult> {
   enabled: boolean // Feature activation flag.
-  base_currency?: string // Pricing base currency code.
-  exchange_rates?: Record<string, number> // Foreign-to-base exchange rates.
   min_amount: number // Minimum payment amount.
   max_amount: number // Maximum payment amount.
   daily_limit: number // Configured daily limit.
@@ -94,6 +101,11 @@ export const adminPaymentAPI = {
     return apiClient.get<AdminPaymentConfig>('/admin/payment/config')
   },
 
+  /** syncExchangeRates refreshes only persisted automatic currencies. */
+  syncExchangeRates() {
+    return apiClient.post<ExchangeRateResult>('/admin/payment/exchange-rates/sync')
+  },
+
   /**
    * getDashboard retrieves payment aggregates using a day count or a date-range
    * query. Numeric input becomes the days parameter, while query objects pass
@@ -140,8 +152,7 @@ export const adminPaymentAPI = {
   },
 
   /**
-   * getOrderInvoice retrieves an order's Stripe invoice or historical receipt
-   * link.
+   * getOrderInvoice retrieves an order's Stripe invoice or receipt link.
    */
   getOrderInvoice(id: number) {
     return apiClient.get<PaymentDocument>(`/admin/payment/orders/${id}/invoice`)

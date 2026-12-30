@@ -12,14 +12,42 @@ BACKEND = Path(__file__).resolve().parents[1] / "backend"
 # Compile failures, no matching tests and stale anchors are not evidence.
 CASES = (
     (
-        "gateway/httpapi/media_handler.go",
+        "gateway/errorpolicy/response.go",
+        "f := Failure{HTTPStatus: wire, Status: inferred}",
+        "if wire == 413 { wire = 429 }; f := Failure{HTTPStatus: wire, Status: inferred}",
+        "gateway/errorpolicy",
+        "TestFailurePrecedence",
+    ),
+    (
+        "provider/testing.go",
+        "if !completed {",
+        "if !completed && false {",
+        "provider",
+        "TestProbeCompletionRequired/missing",
+    ),
+    (
+        "gateway/httpapi/ops_observation.go",
+        "attempt.UpstreamEventStatusCode = ev.EventStatus",
+        "attempt.Status = ev.EventStatus",
+        "gateway/httpapi",
+        "TestOpsOriginalEventAcrossRule",
+    ),
+    (
+        "ops/upstream_event.go",
+        "for i, ev := range e.UpstreamErrors {",
+        "for i, ev := range e.UpstreamErrors { if i < len(e.UpstreamErrors) - 16 { continue }",
+        "gateway/httpapi",
+        "TestOpsAttemptVisibilityBeforeHiddenTerminal",
+    ),
+    (
+        "gateway/generation/httpapi/handler.go",
         'h.GrokMedia(c, "videos_generations", "")',
         "",
         "app",
         "TestGatewayExecutionMatrix/grok_apikey__grok_videos_generations_video-generation_grok_videos_generations",
     ),
     (
-        "gateway/provider/text_ingress.go",
+        "gateway/provider/compat/text_ingress.go",
         "p.DispatchChat(ctx, protocol.ProtocolAnthropicMessages,",
         "p.DispatchChat(ctx, protocol.ProtocolOpenAIChatCompletions,",
         "app",
@@ -33,17 +61,17 @@ CASES = (
         "TestVideoOwnerCannotMigrate",
     ),
     (
-        "gateway/httpapi/grok_media_execution.go",
+        "gateway/httpapi/exchange/grok_media_execution.go",
         "observe(receipt)",
         "",
-        "gateway/httpapi",
+        "gateway/httpapi/exchange",
         "TestVideoCompletedBeforeDownloadFailure",
     ),
     (
-        "gateway/httpapi/mediaentry/bindings.go",
+        "gateway/generation/httpapi/grok_media.go",
         "result.ImageCount > 0 || result.VideoCount > 0",
         "result.ImageCount > 0",
-        "gateway/httpapi/mediaentry",
+        "gateway/generation/httpapi",
         "TestClaimedVideoSurvivesQueueOverflow",
     ),
     (

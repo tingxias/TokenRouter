@@ -9,6 +9,8 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/gateway/errorpolicy"
 	gatewayexecution "github.com/TokenFlux/TokenRouter/internal/gateway/execution"
 	gatewayprovider "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/provider/credentials"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/provider/grok"
 	"github.com/TokenFlux/TokenRouter/internal/infra/httpclient"
 	"github.com/TokenFlux/TokenRouter/internal/infra/httpclient/tlsfingerprint"
 	"github.com/TokenFlux/TokenRouter/internal/ops"
@@ -60,21 +62,21 @@ type Dependencies struct {
 	// ImageResponses builds an authenticated OpenAI OAuth /v1/responses request
 	// carrying the hosted image_generation tool payload.
 	ImageResponses func(context.Context, *gatewayprovider.ExecutionProvider, []byte, string) (*http.Request, error)
-	Requests       RequestBuilderServices                     // URL, allowlist, and TLS profile helpers
-	Credentials    *providercore.OpenAIExecutionCredentials   // OpenAI and Grok credential resolver
-	Identity       *gatewayprovider.ExecutionAgentIdentity    // Agent Identity header and recovery service
-	Transport      httpclient.UpstreamTransport               // shared outbound HTTP transport pool
-	Routes         gatewayprovider.GrokRoutes                 // Grok media endpoint URL builder
-	GeminiTokens   *providercore.GeminiTokenSource            // Gemini OAuth and Vertex bearer token source
-	Attributes     *routing.ModelAttributeService             // five-layer model attribute resolver
-	OpenAIHealth   *provideradapter.OpenAIResponseHealth      // OpenAI provider health and rate-limit observer
-	ImageCooldown  *provideradapter.ImageToolCooldown         // Codex OAuth image-tool cooldown recorder
-	GrokHealth     *provideradapter.GrokHealth                // Grok provider health and cooldown observer
-	GrokProber     gatewayprovider.GrokMediaEligibilityProber // optional Grok media quota prober
-	GeminiHealth   *provideradapter.GeminiErrorObserver       // Gemini 429 and auth health observer
-	ErrorRules     *errorpolicy.ErrorPassthroughService       // administrator error passthrough matcher
-	OpsService     *ops.OpsService                            // Ops error persistence service
-	OpsQueue       *ops.ErrorLogQueue                         // nonblocking Ops batch error queue
+	Requests       RequestBuilderServices                   // URL, allowlist, and TLS profile helpers
+	Credentials    *providercore.OpenAIExecutionCredentials // OpenAI and Grok credential resolver
+	Identity       *credentials.ExecutionAgentIdentity      // Agent Identity header and recovery service
+	Transport      httpclient.UpstreamTransport             // shared outbound HTTP transport pool
+	Routes         grok.GrokRoutes                          // Grok media endpoint URL builder
+	GeminiTokens   *providercore.GeminiTokenSource          // Gemini OAuth and Vertex bearer token source
+	Attributes     *routing.ModelAttributeService           // five-layer model attribute resolver
+	OpenAIHealth   *provideradapter.OpenAIResponseHealth    // OpenAI provider health and rate-limit observer
+	ImageCooldown  *provideradapter.ImageToolCooldown       // Codex OAuth image-tool cooldown recorder
+	GrokHealth     *provideradapter.GrokHealth              // Grok provider health and cooldown observer
+	GrokProber     grok.GrokMediaEligibilityProber          // optional Grok media quota prober
+	GeminiHealth   *provideradapter.GeminiErrorObserver     // Gemini 429 and auth health observer
+	ErrorRules     *errorpolicy.ErrorPassthroughService     // administrator error passthrough matcher
+	OpsService     *ops.OpsService                          // Ops error persistence service
+	OpsQueue       *ops.ErrorLogQueue                       // nonblocking Ops batch error queue
 
 	// SelectCompatible and SelectGeneric drive in-turn failover across OpenAI,
 	// Grok, and Gemini candidate providers within the run's target group when
@@ -90,6 +92,7 @@ type Dependencies struct {
 // AttemptDiagnostics carries the result of one provider exchange. Response
 // and RawMessage are transient and must never be logged directly.
 type AttemptDiagnostics struct {
+	invalidOutput    bool         // definitive media failure, independent of a trailing interruption
 	FixedImageTier   string       // optional provider price tier, independent of output dimensions
 	SentQuality      string       // requested quality after target capability filtering
 	Response         *ir.Response // validated image output for delivery to protocol clients
@@ -99,8 +102,9 @@ type AttemptDiagnostics struct {
 	ImageOutputSizes []string     // sizes in completion order when available
 	ImageFrameCount  int          // validated GIF billing units
 
-	ObservedStatus int    // real upstream status when the gateway synthesized a failure
-	Detail         string // numeric-only diagnostics
+	Presentation   *errorpolicy.Response // optional terminal override, separate from source evidence
+	ObservedStatus int                   // real upstream status when the gateway synthesized a failure
+	Detail         string                // numeric-only diagnostics
 
 	StatusCode         int       // observed HTTP status or 0 for transport/semantic errors
 	ErrorCode          string    // upstream or semantic protocol error code

@@ -110,14 +110,12 @@
     --surface-badge: rgb(var(--surface-badge-rgb));
     --surface-inverse: rgb(var(--surface-inverse-rgb));
     --surface-selected: rgb(var(--surface-selected-rgb));
-    /*
-     * Semantic ink tokens separate primary content text from chrome/control labels,
-     * secondary helpers, and muted placeholders across light and dark themes.
-     */
+    /* @project-doc docs/architecture/frontend_ui_conventions.md#dark_colors */
+    /* Neutral ink keeps labels and helper text distinct from blue action states. */
     --ink-primary-rgb: 24 24 27;
-    --ink-ui-rgb: 45 79 104;
-    --ink-secondary-rgb: 66 97 119;
-    --ink-muted-rgb: 122 147 166;
+    --ink-ui-rgb: 63 63 70;
+    --ink-secondary-rgb: 91 91 100;
+    --ink-muted-rgb: 111 111 120;
     --ink-primary: rgb(var(--ink-primary-rgb));
     --ink-ui: rgb(var(--ink-ui-rgb));
     --ink-secondary: rgb(var(--ink-secondary-rgb));
@@ -664,10 +662,13 @@
     @apply border text-ink-ui shadow-none;
   }
 
-  :is(.btn-secondary, .control-surface, .input-trigger):hover:not(
+  /*
+   * Open triggers retain their hover fill. Editable fields instead return
+   * to their resting appearance as soon as the caret enters the field.
+   */
+  :is(.btn-secondary, .control-surface, .input-trigger):is(:hover, [aria-expanded='true']):not(
       :disabled,
       [aria-disabled='true'],
-      [aria-expanded='true'],
       [aria-selected='true']
     ),
   .input:read-write:hover:not(:focus),
@@ -752,6 +753,11 @@
     @apply inline-flex h-9 w-9 items-center justify-center rounded-control p-0;
   }
 
+  /* Circular filter triggers stand apart from adjacent square toolbar actions. */
+  .btn-filter {
+    @apply size-9 rounded-full p-0;
+  }
+
   /*
    * Icon buttons use thirty-six-pixel regular and thirty-two-pixel compact sizes,
    * allowing toolbars and dense controls to select the corresponding shared
@@ -785,26 +791,9 @@
     @apply disabled:cursor-not-allowed disabled:bg-surface-subtle disabled:opacity-60;
   }
 
-  /*
-   * Focus and open panels keep a distinct border after the pointer leaves.
-   * Low specificity lets validation and active-filter colors take precedence.
-   * Composite editors retain the border while focus moves between children.
-   */
-  .input:where(:focus-visible),
-  .input-trigger:where([aria-expanded='true']),
-  .btn-secondary:where([aria-expanded='true']),
-  .control-surface:where([aria-expanded='true']),
-  .input-frame:focus-within {
-    @apply border-black/[0.22] dark:border-dark-400/80;
-  }
-
-  /*
-   * Error borders repeat each dark variant because dark selectors outrank this rule
-   * and would otherwise replace the red border, whether or not the field is focused.
-   */
+  /* Validation colors are independent of pointer and keyboard focus. */
   .input-error {
     @apply border-red-500 dark:border-red-500;
-    @apply focus-visible:border-red-500 dark:focus-visible:border-red-500;
   }
 
   .input-label {
@@ -929,6 +918,119 @@
 
   .card-hover {
     @apply hover:bg-surface-hover;
+  }
+
+  /* @project-doc docs/architecture/frontend_ui_conventions.md#choice_selection */
+  .choice-chip {
+    @apply border border-black/8 bg-surface text-gray-600 transition-colors duration-fast;
+    @apply dark:border-dark-600 dark:text-dark-300;
+  }
+
+  /* Keep hover less specific than selection, including on checked labels. */
+  .choice-chip:where(:hover:not(:disabled, [aria-disabled='true'])) {
+    @apply bg-surface-hover text-ink dark:text-dark-100;
+  }
+
+  /* The attribute tooltip uses an inverse surface even in light mode. */
+  .tooltip-panel .choice-chip[aria-pressed='false'] {
+    @apply border-transparent text-white dark:text-dark-100;
+  }
+
+  /* Both calendars share the same shortcuts and day buttons. */
+  .date-picker-preset,
+  .date-picker-day,
+  .date-time-picker-option {
+    @apply flex items-center rounded-control text-sm text-gray-700 transition-colors duration-fast dark:text-gray-300;
+  }
+
+  .date-picker-preset {
+    @apply justify-between gap-2 px-2.5 py-1.5 text-left aria-pressed:font-medium;
+    @apply max-sm:border max-sm:border-black/8 max-sm:dark:border-dark-600;
+  }
+
+  .date-picker-day {
+    @apply relative h-9 w-9 justify-center tabular-nums aria-pressed:font-semibold;
+    @apply disabled:cursor-not-allowed disabled:text-gray-300 dark:disabled:text-dark-600;
+  }
+
+  .date-time-picker-option {
+    @apply h-8 shrink-0 justify-center tabular-nums aria-selected:font-semibold;
+  }
+
+  .date-picker-preset:where(:hover),
+  .date-picker-day:where(:hover:enabled),
+  .date-time-picker-option:where(:hover) {
+    @apply bg-surface-hover;
+  }
+
+  .date-picker-day-today::after {
+    content: '';
+    @apply absolute bottom-1 left-1/2 h-1 w-1 -translate-x-1/2 rounded-full bg-ink-secondary;
+  }
+
+  .date-picker-day-today[aria-pressed='true']::after {
+    @apply bg-current;
+  }
+
+  .choice-chip[aria-pressed='true'],
+  .choice-chip[aria-selected='true'],
+  .choice-chip:has(> input:checked),
+  .date-picker-preset[aria-pressed='true'],
+  .pagination-page-button[aria-current='page'] {
+    /* Calendar shortcuts only have a border width when they wrap into chips. */
+    @apply border-primary-200 dark:border-primary-500/20;
+  }
+
+  .choice-chip[aria-pressed='true'],
+  .choice-chip[aria-selected='true'],
+  .choice-chip:has(> input:checked),
+  .date-picker-preset[aria-pressed='true'],
+  .date-picker-day[aria-pressed='true'],
+  .date-time-picker-option[aria-selected='true'],
+  .pagination-page-button[aria-current='page'] {
+    @apply bg-primary-100 text-primary-700 dark:bg-primary-500/8 dark:text-primary-500;
+  }
+
+  /* A 12px check and one 4px gap take the same space as two 4px
+     spacers and their gaps. Center unchecked content without reflow. */
+  .choice-chip:has(> .choice-check) {
+    @apply gap-1;
+  }
+
+  .choice-chip[aria-pressed='false'] > .choice-check {
+    @apply hidden;
+  }
+
+  .choice-chip[aria-pressed='false']:has(> .choice-check)::before,
+  .choice-chip[aria-pressed='false']:has(> .choice-check)::after {
+    content: '';
+    @apply w-1 shrink-0;
+  }
+
+  /* Calendar presets keep the check in its own trailing column. */
+  .date-picker-preset[aria-pressed='false'] > .choice-check {
+    @apply invisible;
+  }
+
+  /* Cards keep their own surface, data and icon colors. */
+  .choice-card-selected {
+    @apply border-primary-600 dark:border-primary-500;
+  }
+
+  .choice-sparkline {
+    @apply text-gray-400 transition-colors duration-fast dark:text-dark-500;
+  }
+
+  .choice-card-selected .choice-sparkline {
+    @apply text-primary-600 dark:text-primary-500;
+  }
+
+  .choice-indicator {
+    @apply border-gray-300 text-transparent dark:border-dark-500;
+  }
+
+  .choice-card-selected .choice-indicator {
+    @apply border-primary-700 bg-primary-700 text-white dark:border-primary-600 dark:bg-primary-600;
   }
 
   .card-glass {
@@ -1088,6 +1190,16 @@
 
   .badge-purple {
     @apply bg-purple-100 text-purple-700 dark:bg-purple-900/30 dark:text-purple-400;
+  }
+
+  /* Group names and composite mappings share a 24px single-line height. */
+  .group-tag {
+    @apply inline-flex items-center rounded-compact py-0.5 text-xs leading-5;
+  }
+
+  /* Leave room for the tag within the standard 36px trigger. */
+  .input-trigger:has(.group-tag) {
+    @apply py-1;
   }
 
   /* Dropdown surfaces provide a shared floating menu appearance. */
@@ -1760,7 +1872,7 @@
   /* Inline and block code use monospace text with separate surface and scrolling rules. */
   .code {
     @apply font-mono text-sm;
-    @apply bg-primary-100 dark:bg-surface-subtle;
+    @apply bg-primary-100 dark:bg-primary-600/10;
     @apply rounded-compact px-1.5 py-0.5;
     @apply text-primary-700 dark:text-primary-300;
   }
@@ -1839,8 +1951,7 @@
   }
 
   /*
-   * Legacy gray-500 helpers share the secondary slate-blue ink in light mode so
-   * existing helper copy matches semantic text-ink-secondary without drift.
+   * Legacy gray-500 helpers follow text-ink-secondary in light mode.
    * Wrapping html:not(.dark) in :where() keeps specificity at (0,1,0) so
    * hover:text-* and focus:text-* utilities continue to override it cleanly.
    */

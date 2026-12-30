@@ -1,6 +1,7 @@
 package anthropic
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/TokenFlux/TokenRouter/internal/protocol"
 	wire "github.com/TokenFlux/TokenRouter/internal/protocol/anthropic"
+	"github.com/TokenFlux/TokenRouter/internal/protocol/sse"
 	"github.com/TokenFlux/TokenRouter/internal/upstream"
 )
 
@@ -34,7 +36,8 @@ import (
 // ResponseOptions combines stream observations with buffered body reading,
 // validation, and response-presentation choices for Messages readers.
 type ResponseOptions struct {
-	StreamOptions // shared stream observation options
+	ClientStream  bool // a streaming request can receive a unary response
+	StreamOptions      // shared stream observation options
 	// ReadBody reads the buffered response under the caller's configured
 	// limits. Readers require this callback; closing resp.Body remains the
 	// executor or direct caller's responsibility.
@@ -68,6 +71,9 @@ func NonStreamResponse(ctx context.Context, resp *http.Response, c *upstream.Out
 	body, err := options.ReadBody(resp.Body)
 	if err != nil {
 		return nil, err
+	}
+	if failure := bufferedMessageFailure(body); failure != nil {
+		return nil, failure
 	}
 
 	var response struct {
@@ -134,7 +140,9 @@ func NonStreamResponse(ctx context.Context, resp *http.Response, c *upstream.Out
 
 	observation := wire.ObserveMessage(string(body))
 	c.NextEvent(observation.Semantic, true)
-	c.Data(resp.StatusCode, contentType, body)
+	if err := c.NativeJSON(protocol.ProtocolAnthropicMessages, options.ClientStream, resp.StatusCode, contentType, body); err != nil {
+		return nil, err
+	}
 
 	return &response.Usage, nil
 }
@@ -164,6 +172,9 @@ func NonStreamResponsePassthrough(
 	if err != nil {
 		return nil, err
 	}
+	if failure := bufferedMessageFailure(body); failure != nil {
+		return nil, failure
+	}
 
 	if resp.StatusCode >= http.StatusOK && resp.StatusCode < http.StatusMultipleChoices {
 		var raw json.RawMessage
@@ -187,7 +198,9 @@ func NonStreamResponsePassthrough(
 	body = RestoreToolNamesInMessagesPayload(body, options.ToolNames)
 	observation := wire.ObserveMessage(string(body))
 	c.NextEvent(observation.Semantic, true)
-	c.Data(resp.StatusCode, contentType, body)
+	if err := c.NativeJSON(protocol.ProtocolAnthropicMessages, options.ClientStream, resp.StatusCode, contentType, body); err != nil {
+		return nil, err
+	}
 	return usage, nil
 }
 
@@ -207,4 +220,28 @@ func ReplaceModelInResponseBody(body []byte, fromModel, toModel string) []byte {
 		return newBody
 	}
 	return body
+}
+
+// bufferedMessageFailure handles a unary error or the first non-heartbeat
+// frame of a compatible endpoint that streams despite a buffered request.
+func bufferedMessageFailure(body []byte) *StreamErrorEventError {
+	if protocol.HasErrorObject(body) && gjson.GetBytes(body, "type").String() == "error" {
+		return &StreamErrorEventError{RawData: string(body)}
+	}
+	trimmed := bytes.TrimSpace(body)
+	if len(trimmed) == 0 || trimmed[0] == '{' || trimmed[0] == '[' {
+		return nil
+	}
+	reader := sse.NewReader(bytes.NewReader(trimmed))
+	for reader.Scan() {
+		f := reader.Frame()
+		if upstream.IsSSEHeartbeatEvent(f.Event, string(f.Data)) {
+			continue
+		}
+		if isError, _, _ := parseAnthropicErrorFrame(f.Event, f.Data); isError {
+			return &StreamErrorEventError{RawData: string(f.Data)}
+		}
+		break
+	}
+	return nil
 }

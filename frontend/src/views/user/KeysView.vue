@@ -80,12 +80,10 @@
               <ScopeDropdown v-if="teamFeatureEnabled" v-model="scope" @change="onScopeChange" />
             </template>
           </CredentialListToolbar>
-          <!-- The endpoint strip belongs to the toolbar; its negative margin reduces the default table gap to match the strip's other spacing. -->
           <EndpointPopover
             v-if="
               publicSettings?.api_base_url || (publicSettings?.custom_endpoints?.length ?? 0) > 0
             "
-            class="-mb-2"
             :api-base-url="publicSettings?.api_base_url || ''"
             :custom-endpoints="publicSettings?.custom_endpoints || []"
           />
@@ -184,10 +182,8 @@
               <span
                 v-for="binding in visibleCompositeGroups(row)"
                 :key="`${row.id}-${binding.group_id}`"
-                :class="[
-                  'inline-flex min-w-0 items-center gap-1.5 rounded-compact px-2 py-0.5 text-xs leading-5',
-                  compositeGroupChipClass(binding.group?.display_brand),
-                ]"
+                class="group-tag min-w-0 gap-1.5 px-2"
+                :class="compositeGroupChipClass(binding.group?.display_brand)"
               >
                 <span class="max-w-24 truncate font-mono font-medium">{{ binding.prefix }}</span>
                 <span class="opacity-40">/</span>
@@ -197,7 +193,7 @@
               </span>
               <span
                 v-if="hiddenCompositeGroupCount(row) > 0"
-                class="inline-flex items-center rounded-compact bg-surface-subtle px-2 py-0.5 text-xs leading-5 text-gray-500 dark:text-dark-400"
+                class="group-tag bg-surface-subtle px-2 text-gray-500 dark:text-dark-400"
               >
                 {{ t('keys.composite.moreMappings', { count: hiddenCompositeGroupCount(row) }) }}
               </span>
@@ -1238,13 +1234,9 @@
                 v-for="days in ['7', '30', '90']"
                 :key="days"
                 type="button"
+                class="choice-chip rounded-control px-3 py-1.5 text-sm"
+                :aria-pressed="formData.expiration_preset === days"
                 @click="setExpirationDays(parseInt(days))"
-                :class="[
-                  'rounded-control px-3 py-1.5 text-sm transition-colors',
-                  formData.expiration_preset === days
-                    ? 'bg-primary-100 text-primary-700 dark:bg-primary-500/8 dark:text-primary-500'
-                    : 'bg-surface-subtle text-gray-600 hover:bg-surface-hover dark:text-gray-400',
-                ]"
               >
                 {{
                   showEditModal ? t('keys.extendDays', { days }) : t('keys.expiresInDays', { days })
@@ -1252,13 +1244,9 @@
               </button>
               <button
                 type="button"
+                class="choice-chip rounded-control px-3 py-1.5 text-sm"
+                :aria-pressed="formData.expiration_preset === 'custom'"
                 @click="formData.expiration_preset = 'custom'"
-                :class="[
-                  'rounded-control px-3 py-1.5 text-sm transition-colors',
-                  formData.expiration_preset === 'custom'
-                    ? 'bg-primary-100 text-primary-700 dark:bg-primary-500/8 dark:text-primary-500'
-                    : 'bg-surface-subtle text-gray-600 hover:bg-surface-hover dark:text-gray-400',
-                ]"
               >
                 {{ t('keys.customDate') }}
               </button>

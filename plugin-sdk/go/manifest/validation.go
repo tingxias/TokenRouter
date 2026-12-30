@@ -38,7 +38,7 @@ func Permissions() []string {
 		"user.read", "user.email", "user.lookup", "user.identities",
 		"wallet.read", "wallet.credit", "wallet.debit", "redeem.issue",
 		"subscription.read", "subscription.grant", "usage.self", "usage.read",
-		"payment.read", "catalog.read", "notify.email", "captcha.verify",
+		"payment.read", "payment.self", "catalog.read", "notify.email", "captcha.verify",
 	}
 }
 
@@ -81,6 +81,9 @@ func (m *Manifest) Validate() error {
 			e.add(fmt.Sprintf("permissions[%d]", i), "must be a known, unique permission")
 		}
 		seen[permission] = true
+	}
+	if m.UnlimitedCreditByDefault && !seen["wallet.credit"] {
+		e.add("unlimitedCreditByDefault", "requires wallet.credit")
 	}
 	if len(m.Network) > 20 {
 		e.add("network", "must contain at most 20 hostnames")
@@ -229,11 +232,25 @@ func ParseSchedule(value string) (cron.Schedule, error) {
 	return cron.NewParser(cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow).Parse(value)
 }
 
+// ValidMount accepts canonical, non-root site paths shared by release defaults and overrides.
+func ValidMount(value string) bool {
+	return len(value) <= 192 && strings.HasPrefix(value, "/") && pagePathPattern.MatchString(strings.TrimSuffix(value[1:], "/"))
+}
+
 // validate checks assets, audience-scoped paths, and menu page references.
 // Page identifiers are global within a plugin, while identical paths may be
 // declared once for each audience without colliding in host routes.
 func (f Frontend) validate(e *ValidationError) {
+	standaloneOnly := len(f.Pages) > 0 && len(f.Styles) == 0
+	for _, page := range f.Pages {
+		if page.Document == "" {
+			standaloneOnly = false
+		}
+	}
 	for i, asset := range append([]string{f.Entry}, f.Styles...) {
+		if i == 0 && asset == "" && standaloneOnly {
+			continue
+		}
 		field := "frontend.entry"
 		if i > 0 {
 			field = fmt.Sprintf("frontend.styles[%d]", i-1)
@@ -255,8 +272,14 @@ func (f Frontend) validate(e *ValidationError) {
 			e.add(prefix+".path", "must be a valid relative route unique within its audience")
 		}
 		paths[key] = true
-		if page.Audience != "user" && page.Audience != "admin" {
-			e.add(prefix+".audience", "must be user or admin")
+		if page.Mount != "" && !ValidMount(page.Mount) {
+			e.add(prefix+".mount", "must be an absolute site path")
+		}
+		if page.Document != "" && (!ValidPath(page.Document) || !strings.HasPrefix(page.Document, "frontend/") || !strings.HasSuffix(page.Document, ".html")) {
+			e.add(prefix+".document", "must be an HTML file below frontend/")
+		}
+		if page.Audience != "public" && page.Audience != "user" && page.Audience != "admin" {
+			e.add(prefix+".audience", "must be public, user or admin")
 		}
 		validateText(e, prefix+".title", page.Title, 40)
 	}

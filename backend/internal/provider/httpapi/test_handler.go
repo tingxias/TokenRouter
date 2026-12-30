@@ -25,7 +25,7 @@ import (
 // Gin after event output.
 
 // maxProviderTestRequestBytes caps admin connection-test JSON payloads to 16 MiB
-// so base64-encoded 10 MiB DeepSeek OCR or ASR sample uploads fit within a bounded heap allocation.
+// so base64-encoded 10 MiB DeepSeek tool sample uploads fit within a bounded heap allocation.
 const maxProviderTestRequestBytes = 16 << 20
 
 // TestHandler binds provider-test requests to synchronous SSE output and
@@ -34,7 +34,7 @@ type TestHandler struct {
 	tests *provider.TestService // borrowed connection test service
 	// recover runs only after a nil test result. Nil skips maintenance; errors
 	// are attached to Gin after streaming and cannot replace the emitted response.
-	recover func(context.Context, int64) error // optional successful-test recovery callback
+	recover func(context.Context, int64, provider.TestRecovery) (*provider.SuccessfulTestRecovery, error) // optional successful-test recovery callback
 }
 
 // TestProviderRequest carries structured decision input and provider-specific
@@ -68,8 +68,7 @@ type TestProviderRequest struct {
 	// It follows the same trimming and normalization rules, including unknown
 	// nonblank values selecting an explicit text test.
 	TestMode string `json:"test_mode"` // legacy test operation selector
-	// DeepSeekTool carries optional OCR purpose, TTS voice_id, or uploaded media
-	// bytes when testing a standalone DeepSeek tool endpoint.
+	// DeepSeekTool carries standalone search, media and speech probe options.
 	DeepSeekTool *provider.DeepSeekToolTestInput `json:"deepseek_tool,omitempty"`
 }
 
@@ -77,7 +76,7 @@ type TestProviderRequest struct {
 // recovery callback. Keep both dependencies available through mounted requests;
 // nil recovery skips post-test maintenance while the test service remains
 // required.
-func NewTestHandler(tests *provider.TestService, recover func(context.Context, int64) error) *TestHandler {
+func NewTestHandler(tests *provider.TestService, recover func(context.Context, int64, provider.TestRecovery) (*provider.SuccessfulTestRecovery, error)) *TestHandler {
 	return &TestHandler{tests: tests, recover: recover}
 }
 
@@ -127,14 +126,21 @@ func (h *TestHandler) Test(c *gin.Context) {
 	if subject, ok := authctx.GetAuthSubjectFromContext(c); ok {
 		operatorID = &subject.UserID
 	}
-	if err := h.tests.Test(c.Request.Context(), provider.TestRequest{OperatorUserID: operatorID, GroupID: req.GroupID, SystemOne: req.SystemOne, SystemOneImages: c.GetHeader(systemone.ImagesHeader), DeepSeekTool: req.DeepSeekTool, ProviderID: providerID, Model: req.ModelID, Prompt: req.Prompt, Mode: req.Mode, Type: &testType, Protocol: req.Protocol, UserAgent: c.GetHeader("User-Agent"), Originator: c.GetHeader("originator")}, NewTestEventSink(c.Writer)); err != nil {
+	var observed provider.TestRecovery
+	request := provider.TestRequest{
+		ProviderID: providerID, OperatorUserID: operatorID, GroupID: req.GroupID,
+		Model: req.ModelID, Prompt: req.Prompt, Mode: req.Mode, Type: &testType, Protocol: req.Protocol,
+		SystemOne: req.SystemOne, SystemOneImages: c.GetHeader(systemone.ImagesHeader), DeepSeekTool: req.DeepSeekTool,
+		UserAgent: c.GetHeader("User-Agent"), Originator: c.GetHeader("originator"), Recovery: &observed,
+	}
+	if err := h.tests.Test(c.Request.Context(), request, NewTestEventSink(c.Writer)); err != nil {
 		// A failed test cannot justify restoring provider health. Return before
 		// recovery even when the service has already emitted partial output or a failure event.
 		return
 	}
 
 	if h.recover != nil {
-		if err := h.recover(c.Request.Context(), providerID); err != nil {
+		if _, err := h.recover(c.Request.Context(), providerID, observed); err != nil {
 			// Streaming has already produced the response. Attach the recovery failure
 			// for Gin observers; Error returns the registered object and offers no failure result.
 			_ = c.Error(err)

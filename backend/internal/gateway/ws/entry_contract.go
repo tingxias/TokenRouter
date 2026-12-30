@@ -4,6 +4,8 @@ import (
 	"context"
 	"time"
 
+	"go.uber.org/zap"
+
 	"github.com/TokenFlux/TokenRouter/internal/gateway/completion"
 	gatewayexecution "github.com/TokenFlux/TokenRouter/internal/gateway/execution"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/failover"
@@ -21,8 +23,8 @@ import (
 // EntryKey supplies validated Key access data retained by upgraded connection
 // orchestration.
 type EntryKey struct {
-	ID      int64  // authenticated API Key identifier
-	UserID  int64  // API Key owner identifier
+	ID int64 // authenticated API Key identifier
+
 	GroupID *int64 // selected request group identifier
 	// ModelMapping is read while rewriting tool model fields. RunEntry retains
 	// this map by reference, so the connection caller keeps its entries stable
@@ -47,30 +49,24 @@ type EntryGroup struct {
 	ImagesAllowed            bool                          // group Responses image permission
 }
 
-// EntrySubject identifies the admission user and configured user concurrency
-// limit.
-type EntrySubject struct {
-	UserID      int64 // user admission subject identifier
-	Concurrency int   // user concurrent request limit
-}
-
 // EntryInput contains connection access data and first-turn execution context
 // for RunEntry.
 type EntryInput struct {
+	Logger *zap.Logger // optional connection diagnostics
 	// Key is required and shared for the connection lifetime. The caller completes
 	// authentication and group selection before RunEntry receives this access
 	// view.
-	Key     *EntryKey    // validated connection access view
-	Subject EntrySubject // user slot admission subject
+	Key       *EntryKey // validated connection access view
+	SubjectID int64     // authenticated user identity for session affinity
+	Platform  string    // request platform used during compatible provider selection
 	// ClientLifecycleContext captures the client lifetime before ingress lease
 	// control is added. Execution adapters use it when separating downstream
 	// writes from lease-loss closure.
 	ClientLifecycleContext context.Context // client lifetime before lease
 	FirstTurnStartedAt     time.Time       // first frame acceptance time
-	ClientIP               string          // resolved client IP address
-	UserAgent              string          // client User-Agent header value
-	Codex                  bool            // client uses Codex preparation
-	MaxProviderSwitches    int             // allowed provider replacement count
+
+	Codex               bool // client uses Codex preparation
+	MaxProviderSwitches int  // allowed provider replacement count
 }
 
 // EntryProvider supplies selected provider eligibility and display name.
@@ -105,24 +101,13 @@ type EntryDecision struct {
 	StickyPreviousHit bool // continuation provider affinity found
 }
 
-// EntryFailure carries provider-failover presentation and feedback choices
-// extracted from an error.
-type EntryFailure struct {
-	Err        error // underlying provider failure marker
-	StatusCode int   // classified upstream HTTP status
-	// ReportScheduleFailure selects negative feedback before release. RetryNext
-	// separately permits replacement; RunEntry still checks cancellation, the
-	// switch budget, and OAuth 429 stopping policy.
-	ReportScheduleFailure bool                  // provider health failure feedback
-	RetryNext             bool                  // replacement provider attempt permitted
-	Policy                *failover.FailureInfo // optional classified failover recovery policy
-}
-
 // EntryClose records a recognized client close instruction for entry error
 // presentation.
 type EntryClose struct {
-	Status int    // WebSocket close status code
-	Reason string // client close reason text
+	ClientEnded   bool   // downstream ended the connection normally
+	ProviderFault bool   // recognized upstream failure eligible for feedback
+	Status        int    // WebSocket close status code
+	Reason        string // client close reason text
 	// Present reports recognition of the gateway close instruction. Status and
 	// Reason are forwarded on recognized exits; clean untyped client exits use
 	// normal closure.
@@ -134,54 +119,6 @@ type EntryClose struct {
 type EntryCyberSnapshot struct {
 	Excerpt string                            // captured client prompt excerpt
 	Input   moderation.ContentModerationInput // captured content moderation input
-}
-
-// EntryHooks supplies the callback sequence used by one selected provider
-// attempt.
-type EntryHooks struct {
-	Chain *ResponseChain // connection-scoped continuation and reasoning state
-	// ContextForTurn shares one logical request's telemetry capture across
-	// retries. The turn number is local to this selected provider attempt.
-	ContextForTurn func(int) context.Context // logical turn context resolver
-	// ClientLifecycleContext retains the client lifetime captured before ingress
-	// lease control. Execution adapters can use it to separate response writes
-	// from lease-loss cancellation while entry keeps its control context.
-	ClientLifecycleContext context.Context // client lifetime before lease
-	// InitialRequestModel is the public client identity. Omitted models
-	// must pass through the same one-hop Key mapping as explicit frames.
-	InitialRequestModel string // initial client model
-	// InitialTurnStartedAt carries first-frame acceptance into dedicated
-	// passthrough. A zero value lets that session record its own initial time;
-	// sequential ingress chooses each loop's start time separately.
-	InitialTurnStartedAt time.Time                     // first frame acceptance time
-	EffortPolicy         routing.ReasoningEffortPolicy // group policy for explicit frame choices
-	EffortModel          func(string) string           // scope after Key and group mapping
-	// ResolveFastModePolicy supplies the latest usable attempt policy for each
-	// turn. Entry's callback keeps its accepted value when RefreshFast cannot
-	// produce a usable replacement.
-	ResolveFastModePolicy func(int) string // current attempt Fast policy reader
-	// ResolveRoutingModel rechecks this turn's redirected model, image intent,
-	// and selected-provider eligibility. A failure returns a local close
-	// instruction before that frame is forwarded.
-	ResolveRoutingModel func(int, string, []byte) (string, error) // per-turn eligible model resolver
-	// TurnStarted creates observation state for the logical request, including
-	// turns later rejected at admission. Sequential local retries can report
-	// another start for the same turn; this callback does not confirm forwarding.
-	TurnStarted func(int, time.Time) // accepted turn notification callback
-	// BeforeTurn acquires later-turn resources and reauthorizes after user
-	// admission. BeforeRequest performs later payload checks; execution adapters
-	// choose their relative timing and skip repeated admission during local
-	// retries.
-	BeforeTurn    func(int) error                                   // per-turn slot admission callback
-	BeforeRequest func(int, []byte, string, string) ([]byte, error) // later request validation callback
-	// OnUpstreamError handles observed risk evidence from this turn before
-	// client response restoration. Dedicated relay can invoke it independently
-	// of client admission, so entry protects its per-turn evidence maps.
-	OnUpstreamError func(int, string, int, []byte, string) // per-turn upstream warning observer
-	// AfterTurn releases turn resources and records terminal outcomes or final
-	// failures. Executing targets report each current turn, including local
-	// warmups; entry retains Key admission across classified provider retries.
-	AfterTurn func(TurnCapture) // turn outcome completion callback
 }
 
 // EntryTarget performs execution and feedback operations for one selected
@@ -237,36 +174,15 @@ type EntryTarget interface {
 	// failover needs CurrentTurnFailoverError with a self-contained current
 	// payload; otherwise entry would only have the initial attempt bytes. A nil
 	// error ends provider iteration for this connection.
-	Run(context.Context, ClientSocket, []byte, *EntryHooks) error
+	Run(context.Context, []byte, *OpenAIIngressHooks) error
 	// LogFailure records selected-provider diagnostics for a final unhandled
 	// execution error.
 	LogFailure(error)
 }
 
-// EntryCompletion records captured WebSocket usage through the shared
-// completion service.
-type EntryCompletion interface {
-	// Record settles and records prepared turn input with the supplied background
-	// context. The boolean selects OpenAI mode; the shared recorder can route
-	// captured native usage through its alternate pricing path.
-	Record(context.Context, *completion.Input) error
-}
-
 // EntryPorts supplies HTTP and application operations required by upgraded
 // connection orchestration.
 type EntryPorts interface {
-	// Logger returns the structured logger currently bound to this connection
-	// entry.
-	Logger() EntryLogger
-	// SetLogger binds the derived logger used after first-frame observation adds
-	// request fields.
-	SetLogger(EntryLogger)
-	// ClassifyPrevious identifies the supplied continuation spelling for
-	// validation and diagnostics.
-	ClassifyPrevious(string) string
-	// Platform returns the request platform used for compatible provider
-	// selection.
-	Platform() string
 	// Prompt applies user prompt replacement before first-frame model parsing and
 	// moderation.
 	Prompt(context.Context, []byte) []byte
@@ -276,53 +192,26 @@ type EntryPorts interface {
 	Redirect(context.Context, string) (context.Context, string)
 	// BindContext attaches the derived entry context to the owning HTTP request.
 	BindContext(context.Context)
-	// ObserveFirst records the client model and WS request type for Ops
-	// observation.
-	ObserveFirst(string)
+	// ObserveFirst publishes the client model and connection diagnostics.
+	ObserveFirst(string, *zap.Logger)
 	// CaptureCyber captures prompt and moderation evidence from the supplied
 	// request body.
 	CaptureCyber([]byte) EntryCyberSnapshot
 	// Moderate evaluates the request model and payload for local content
-	// rejection. A nil or unblocked decision allows entry to continue; a blocked
-	// decision is presented and closed before upstream provider acquisition.
-	Moderate(context.Context, string, []byte) *moderation.Decision
-	// ModerationError writes the WS presentation of a local content moderation
-	// rejection.
-	ModerationError(context.Context, *moderation.Decision)
-	// BlockedSession returns the matched explicit or derived blocked-session
-	// identity, or empty when none matches. Entry presents and closes a nonempty
-	// match before provider selection, preserving the identity for its Ops record.
-	BlockedSession(context.Context, []byte) string
-	// BlockedError attempts the client error event for an already-blocked risk
-	// session.
-	BlockedError(context.Context)
+	// rejection. A blocked decision is presented before returning its
+	// close instruction. Nil allows normal entry.
+	Moderate(context.Context, string, []byte) *ClientCloseError
+	// RejectBlockedSession emits, closes and records a session block in that order.
+	RejectBlockedSession(context.Context, string, []byte) bool
 	// BlockedMessage returns the configured client reason used to close a blocked
 	// session.
 	BlockedMessage() string
-	// BlockedOps submits observation of a blocked request with model and session
-	// identity.
-	BlockedOps(string, string)
 	// Plan attaches the current group route plan and returns its model mapping.
 	// Entry calls it independently for first admission, later-turn routing, and
 	// completion so each phase receives the applicable model source rules.
 	Plan(context.Context, string) (context.Context, routing.GroupMappingResult)
-	// ImageIntent applies group-model intent mapping and returns mapped body,
-	// routing model, and intent result. Entry tests explicit image capability
-	// against that group model while retaining upstream model resolution for the
-	// selected target.
-	ImageIntent(string, []byte, routing.GroupMappingResult) ([]byte, string, bool)
-	// ImageContext adds the model-level image admission scope to the supplied
-	// context.
-	ImageContext(context.Context) context.Context
-	// ExplicitImage reports whether the supplied model and body request explicit
-	// image generation.
-	ExplicitImage(string, []byte) bool
-	// ImagesAllowed reports the current group's Responses image feature
-	// permission.
-	ImagesAllowed() bool
-	// ImageDeniedMessage returns the client reason for a denied Responses image
-	// request.
-	ImageDeniedMessage() string
+	// ImageIntent applies group mapping before checking explicit generation.
+	ImageIntent(string, []byte, routing.GroupMappingResult) ([]byte, bool)
 	// PolicyDenied marks local policy rejection in this request's Ops observation.
 	PolicyDenied()
 	// FeatureDenied marks local feature rejection in this request's Ops
@@ -341,10 +230,6 @@ type EntryPorts interface {
 	// Entry owns successful release before provider replacement and between turns;
 	// false acquisition is a busy result, separate from an operation error.
 	AcquireProvider(context.Context, int64, int) (func(), bool, error)
-	// WrapRelease adds context-triggered cleanup to an acquired slot callback.
-	// Entry also invokes the returned release on normal completion; the adapter
-	// supplies safe repeated-release behavior for those competing cleanup paths.
-	WrapRelease(context.Context, func()) func()
 	// Eligibility checks initial funding after user-slot acquisition and
 	// subscription loading. A returned error rejects the connection before Key
 	// request admission and provider selection; later turns use AuthorizeTurn to
@@ -355,9 +240,6 @@ type EntryPorts interface {
 	// admission while already admitted turn completion retains its captured
 	// connection attribution.
 	AuthorizeTurn(context.Context) error
-	// LoadSubscription retains the authenticated subscription used by initial
-	// funding and completion capture.
-	LoadSubscription()
 	// SessionHash derives the scheduler session identity from headers, payload,
 	// and fallback seed. The supplied seed distinguishes group, user, and Key when
 	// an explicit session identity is unavailable.
@@ -368,13 +250,7 @@ type EntryPorts interface {
 	ExplicitHash([]byte) string
 	// Isolate verifies that the supplied explicit or continuation session can be
 	// used by this connection.
-	Isolate(context.Context, string, string) error
-	// IsolationError attempts the client event presenting a rejected
-	// session-isolation check.
-	IsolationError(context.Context, error)
-	// IsolationReason selects the close reason for a rejected session-isolation
-	// check.
-	IsolationReason(error) string
+	Isolate(context.Context, string, string) *ClientCloseError
 	// ValidateOwner reports whether the supplied continuation response ID belongs
 	// to the authenticated user or legacy API Key in the selected group. Storage
 	// errors are returned alongside the ownership flag so callers can log lookup
@@ -399,84 +275,20 @@ type EntryPorts interface {
 	// boolean reports a usable refreshed value; false leaves the attempt's last
 	// accepted policy available to ResolveFastModePolicy.
 	RefreshFast(context.Context) (string, bool)
-	// Failover extracts the underlying provider failure marker and its replacement
-	// and feedback choices. The boolean reports recognized failover state; entry
-	// separately checks cancellation, output-safe replay, and the configured
-	// switch budget.
-	Failover(error) (*EntryFailure, bool)
 	// CloseFailover presents the exhausted provider failure and closes the client
 	// socket.
-	CloseFailover(*EntryFailure)
+	CloseFailover(*failover.UpstreamFailoverError)
 	// Close sends the selected WebSocket status and reason to the upgraded client.
 	Close(int, string)
-	// CloseError constructs the adapter's typed client close instruction around
-	// its cause.
-	CloseError(int, string, error) error
 	// CloseInfo extracts a recognized gateway close instruction for entry
 	// presentation. Present distinguishes typed instructions from ordinary errors;
 	// callers use that distinction when choosing clean-client or proxy-failure
 	// close handling.
 	CloseInfo(error) EntryClose
-	// SessionPreempted reports whether the error represents replacement by a newer
-	// scoped session.
-	SessionPreempted(error) bool
-	// RemovePrevious removes continuation metadata from a movable first request
-	// for another provider. The returned payload follows the adapter's best-effort
-	// protocol mutation rule; entry retains the initial bytes used for its attempt
-	// history.
-	RemovePrevious([]byte) []byte
-	// LocalPolicyError recognizes an error requiring local business-limit
-	// observation before close.
-	LocalPolicyError(error) bool
-	// ReportFailure reports whether the final error permits negative provider
-	// scheduling feedback.
-	ReportFailure(error) bool
-	// EndedByClient recognizes a clean client exit using the adapter's close
-	// attribution rules.
-	EndedByClient(error) bool
 	// ClearCyber clears the risk marker and Ops state after processing one turn.
 	ClearCyber()
-	// CompletionRecorder returns the shared recorder used by captured background
-	// turn tasks.
-	CompletionRecorder() EntryCompletion
-	// CompletionObserver captures a completion-failure reporting function
-	// independent of the HTTP request lifetime. Entry invokes it with prepared
-	// provider and request IDs when the shared recorder returns an error.
-	CompletionObserver() func(int64, string, error)
-	// SubmitCompletion schedules the captured turn task using the result's image
-	// count to select submission policy. The task already holds its logical
-	// request context and completion input; submission may choose an inline path
-	// under its configured pool policy.
-	SubmitCompletion(context.Context, *gatewayexecution.Observation, func(context.Context))
-}
-
-// EntryField identifies a log key and one typed value for the entry logger.
-type EntryField struct {
-	Key string // structured log field name
-	// Text, Integer, Flag, and Err supply alternatives selected by Kind. The HTTP
-	// logger reads string 1, integer 2, boolean 3, or error 4 and ignores other
-	// kinds.
-	Text    string // string log value storage
-	Integer int64  // integer log value storage
-	Flag    bool   // boolean log value storage
-	Err     error  // error log value storage
-	Kind    uint8  // log value selector code
-}
-
-// EntryLogger records structured diagnostics for connection orchestration and
-// completion failure observation.
-type EntryLogger interface {
-	// With returns a derived entry logger carrying the supplied structured fields.
-	With(...EntryField) EntryLogger
-	// Info records an informational message with the supplied structured log
-	// fields.
-	Info(string, ...EntryField)
-	// Warn records a warning message with the supplied structured log fields.
-	Warn(string, ...EntryField)
-	// Debug records a debug message with the supplied structured log fields.
-	Debug(string, ...EntryField)
-	// Error records an error message with the supplied structured log fields.
-	Error(string, ...EntryField)
+	// SubmitCompletion hands off only the frozen turn and its image count.
+	SubmitCompletion(context.Context, *completion.Input, int)
 }
 
 // AllowsOpenAIPersistent reports whether this entry group permits OpenAI
@@ -484,35 +296,3 @@ type EntryLogger interface {
 func (g *EntryGroup) AllowsOpenAIPersistent() bool {
 	return g == nil || !g.OpenAIPersistentDisabled
 }
-
-// RetryFailure returns the recovery policy consumed by failover.FailoverState.
-// Nil receivers return nil. When Policy is omitted, StatusCode and RetryNext
-// synthesize a switch-only policy so lightweight fixtures stay concise.
-func (e *EntryFailure) RetryFailure() *failover.FailureInfo {
-	if e == nil {
-		return nil
-	}
-	if e.Policy != nil {
-		return e.Policy
-	}
-	return &failover.FailureInfo{StatusCode: e.StatusCode, RetryNext: e.RetryNext}
-}
-
-// EntryString builds a string field for the structured entry logger adapter.
-func EntryString(key, value string) EntryField { return EntryField{Key: key, Text: value, Kind: 1} }
-
-// EntryInt widens an int value into the entry logger integer field.
-func EntryInt(key string, value int) EntryField {
-	return EntryField{Key: key, Integer: int64(value), Kind: 2}
-}
-
-// EntryInt64 builds an integer field for the structured entry logger adapter.
-func EntryInt64(key string, value int64) EntryField {
-	return EntryField{Key: key, Integer: value, Kind: 2}
-}
-
-// EntryBool builds a boolean field for the structured entry logger adapter.
-func EntryBool(key string, value bool) EntryField { return EntryField{Key: key, Flag: value, Kind: 3} }
-
-// EntryError builds the error-kind field using the adapter's fixed error key.
-func EntryError(err error) EntryField { return EntryField{Key: "error", Err: err, Kind: 4} }

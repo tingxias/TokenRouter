@@ -5,7 +5,6 @@ import (
 	"net/http"
 
 	"github.com/gin-gonic/gin"
-	"go.uber.org/zap"
 
 	"github.com/TokenFlux/TokenRouter/internal/upstream"
 )
@@ -29,20 +28,6 @@ import (
 // writer before emission. Local HTTP errors use the ordinary writer directly
 // and cannot establish upstream delivery.
 
-// TextOutput supplies synchronous HTTP output and request observations.
-// Executors read identity, routing, body, and funding state through execution.Request.
-type TextOutput struct {
-	AcquireImage func() bool        // nonblocking late image admission for this request
-	Concurrency  *ConcurrencyHelper // shared HTTP capacity helper
-	ResponseSink                    // embedded synchronous output sink
-	HTTP         *gin.Context       // current Gin request context
-	Log          *zap.Logger        // request-scoped diagnostic logger
-	// StreamStarted is shared with queue and concurrency observers. Those
-	// callbacks set it when wait output starts, and callers read it when choosing
-	// later stream error presentation.
-	StreamStarted *bool
-}
-
 // ResponseSink writes synchronous upstream events to the client and flushes when requested.
 type ResponseSink struct {
 	Writer http.ResponseWriter // required downstream HTTP writer
@@ -52,9 +37,9 @@ type ResponseSink struct {
 	// timing identifies the final writer beneath optional HTTP wrappers. Nil
 	// disables source observation for requests outside HTTP text timing scope.
 	timing *timingWriter
-	// headersApplied observes provider metadata only when Begin can still set
+	// HeadersApplied observes provider metadata only when Begin can still set
 	// response headers. It runs synchronously after copying, before payload emission.
-	headersApplied func(http.Header)
+	HeadersApplied func(http.Header)
 }
 
 // NewResponseSink binds upstream delivery to the current HTTP writer and timing.
@@ -79,7 +64,7 @@ func (s ResponseSink) Begin(head upstream.OutputHead) error {
 	// Header access takes ownership from the heartbeat writer before commitment
 	// is sampled, so a timer cannot win between eligibility and metadata copying.
 	headers := s.Writer.Header()
-	observe := s.headersApplied
+	observe := s.HeadersApplied
 	if s.ctx == nil || s.ctx.Writer.Written() {
 		observe = nil
 	}

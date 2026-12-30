@@ -20,7 +20,7 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/creative"
 	creativepostgres "github.com/TokenFlux/TokenRouter/internal/creative/postgres"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/admission"
-	gatewayprovider "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/provider/capture"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/provider/modelidentity"
 	identitypostgres "github.com/TokenFlux/TokenRouter/internal/identity/postgres"
 	"github.com/TokenFlux/TokenRouter/internal/infra/lease"
@@ -85,8 +85,8 @@ func provideSettlementStore(db *sql.DB, calendar timezone.Calendar) *billingpost
 
 // provideBillingFunds exposes funding commands backed by the shared settlement
 // store.
-func provideBillingFunds(store *billingpostgres.SettlementStore) *billing.Funds {
-	return billing.NewFunds(store)
+func provideBillingFunds(store *billingpostgres.SettlementStore, holds *billing.CostHoldManager, subs *billing.SubscriptionService) *billing.Funds {
+	return billing.NewCoordinatedFunds(store, holds, subs)
 }
 
 // provideBillingRedeem assembles redemption, entitlement writers, paid-order
@@ -155,10 +155,10 @@ func provideBillingCalculator(catalog *catalogprovider.Service, calendar timezon
 func provideBillingPriceResolver(modelConfigs *routing.PricingConfigService, calculator *billing.Calculator) *billing.PriceResolver {
 	return billing.NewPriceResolver(modelConfigs, calculator, modelidentity.Identity, func(model string, err error) {
 		slog.DebugContext(context.Background(), "model catalog pricing unavailable", "model", model, "error", err)
-	}, gatewayprovider.ProviderStatsSource{Service: modelConfigs})
+	}, capture.ProviderStatsSource{Service: modelConfigs})
 }
 
-// provideCostHoldStore creates the Redis-backed store for per-request chat cost holds.
+// provideCostHoldStore creates the Redis-backed store for per-request API cost holds.
 func provideCostHoldStore(rdb *redis.Client) billing.CostHoldStore {
 	return billingredis.NewCostHoldStore(rdb)
 }
@@ -169,7 +169,7 @@ func provideCostHoldManager(store billing.CostHoldStore, eligibility *billing.El
 	return billing.NewCostHoldManager(store, eligibility, 0, logging.LegacyPrintf)
 }
 
-// provideCostGuardSettingsRuntime caches global chat cost guard settings from
+// provideCostGuardSettingsRuntime caches global API cost guard settings from
 // the shared settings store with generation-guarded publication.
 func provideCostGuardSettingsRuntime(store *settingscore.Store) *billing.CostGuardSettingsRuntime {
 	return billing.NewCostGuardSettingsRuntime(store, func(msg string, args ...any) {
@@ -177,8 +177,10 @@ func provideCostGuardSettingsRuntime(store *settingscore.Store) *billing.CostGua
 	})
 }
 
-// provideChatCostGuard assembles the gateway pre-flight chat cost estimator and
+// provideAPICostGuard assembles the gateway pre-flight API cost estimator and
 // concurrent soft-hold guard.
-func provideChatCostGuard(holds *billing.CostHoldManager, settings *billing.CostGuardSettingsRuntime) *admission.ChatCostGuard {
-	return admission.NewChatCostGuard(holds, settings)
+func provideAPICostGuard(holds *billing.CostHoldManager, settings *billing.CostGuardSettingsRuntime, rates *gatewayBillingRates) *admission.APICostGuard {
+	guard := admission.NewAPICostGuard(holds, settings)
+	guard.WalletRates = rates.Forward
+	return guard
 }

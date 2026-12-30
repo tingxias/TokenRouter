@@ -7,6 +7,7 @@ import (
 
 	"github.com/TokenFlux/TokenRouter/internal/gateway/failover"
 	gatewayprovider "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/provider/health"
 	"github.com/TokenFlux/TokenRouter/internal/ops"
 	"github.com/TokenFlux/TokenRouter/internal/pkg/logredact"
 	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
@@ -37,6 +38,7 @@ func (a *attempt) classifyDispatch(ctx context.Context, target *gatewayprovider.
 		}
 		a.SetError(status, message, "")
 		a.Observe(ops.OpsUpstreamErrorEvent{
+			RuleBody: limit.Body,
 			Platform: platform, ProviderID: target.Record.ID, ProviderName: target.Record.Name,
 			UpstreamStatusCode: status, UpstreamRequestID: limit.Headers.Get("x-request-id"),
 			Kind: "failover", Message: message,
@@ -55,5 +57,5 @@ func (a *attempt) classifyDispatch(ctx context.Context, target *gatewayprovider.
 		// A request may already have reached the remote inference service.
 		failure.NextProviderAction = failover.NextProviderStop
 	}
-	return gatewayprovider.PoolFailure(target, failure)
+	return health.PoolFailure(target, failure)
 }

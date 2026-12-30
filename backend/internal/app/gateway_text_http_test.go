@@ -29,13 +29,15 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/config"
 	"github.com/TokenFlux/TokenRouter/internal/egress"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/conversation"
+	conversationhttp "github.com/TokenFlux/TokenRouter/internal/gateway/conversation/httpapi"
 	gatewayexecution "github.com/TokenFlux/TokenRouter/internal/gateway/execution"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/failover"
 	gatewayhttp "github.com/TokenFlux/TokenRouter/internal/gateway/httpapi"
+	gatewayexchange "github.com/TokenFlux/TokenRouter/internal/gateway/httpapi/exchange"
 	httptestkit "github.com/TokenFlux/TokenRouter/internal/gateway/httpapi/testkit"
-	"github.com/TokenFlux/TokenRouter/internal/gateway/httpapi/textattempt"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/moderationflow"
 	gatewayprovider "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/provider/catalogue"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/provider/generatecontent"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/provider/messages"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/requeststate"
@@ -155,9 +157,9 @@ type openAIHTTPPassthroughSSERateLimitUpstream struct {
 // openAIResponsesFailoverProviderRepo supplies platform-filtered provider
 // values and ID rereads for failover tests.
 type openAIResponsesFailoverProviderRepo struct {
-	// ExecutionProviderStore supplies unimplemented methods through embedding;
+	// ProviderStore supplies unimplemented methods through embedding;
 	// tests use only the ID and platform reads overridden below.
-	gatewayprovider.ExecutionProviderStore
+	gatewaytestkit.ProviderStore
 
 	// providers supplies copied outer values to selection and rereads; nested
 	// maps and pointers stay shared with these stored fixture records.
@@ -193,14 +195,14 @@ func TestChatCompletionsChecksFinalOutput(t *testing.T) {
 		t.Run(model, func(t *testing.T) {
 			ctx := routing.WithModelAttributes(context.Background(), &routing.ModelAttributeService{Catalog: routing.ModelAttributeCatalog{View: catalogtestkit.OfflineView}})
 			target := &gatewayprovider.ExecutionProvider{Record: providercore.Record{Platform: "openai", Type: "apikey"}}
-			_, _, err := gatewayhttp.ResolveTextModelPricing(ctx, nil, nil, target, model, model, nil, protocol.ProtocolOpenAIChatCompletions)
+			_, _, err := gatewayexchange.ResolveTextModelPricing(ctx, nil, nil, target, model, model, nil, protocol.ProtocolOpenAIChatCompletions)
 			if model == "gpt-image-1.5" {
 				require.NoError(t, err)
 			} else {
 				require.ErrorContains(t, err, "MODEL_CAPABILITY_UNSUPPORTED")
 			}
 			target.Record.Credentials = map[string]any{"model_mapping": map[string]any{model: "gpt-4o"}}
-			_, _, err = gatewayhttp.ResolveTextModelPricing(ctx, nil, nil, target, model, model, nil, protocol.ProtocolOpenAIChatCompletions)
+			_, _, err = gatewayexchange.ResolveTextModelPricing(ctx, nil, nil, target, model, model, nil, protocol.ProtocolOpenAIChatCompletions)
 			require.NoError(t, err)
 		})
 	}
@@ -212,7 +214,7 @@ func TestChatCompletionsChecksFinalOutput(t *testing.T) {
 func TestChatCompletionsChecksGroupMappedImageOutput(t *testing.T) {
 	ctx := routing.WithModelAttributes(context.Background(), &routing.ModelAttributeService{Catalog: routing.ModelAttributeCatalog{View: catalogtestkit.OfflineView}})
 	target := &gatewayprovider.ExecutionProvider{Record: providercore.Record{Platform: "openai", Type: "apikey", Credentials: map[string]any{"model_mapping": map[string]any{"group-alias": "gpt-image-2"}}}}
-	_, _, err := gatewayhttp.ResolveTextModelPricing(ctx, nil, nil, target, "draw", "group-alias", nil, protocol.ProtocolOpenAIChatCompletions)
+	_, _, err := gatewayexchange.ResolveTextModelPricing(ctx, nil, nil, target, "draw", "group-alias", nil, protocol.ProtocolOpenAIChatCompletions)
 	require.ErrorContains(t, err, "MODEL_CAPABILITY_UNSUPPORTED")
 }
 
@@ -260,7 +262,7 @@ func TestGatewayHandlerPreCancelledCompatibleRequestsDoNotSelectProvider(t *test
 	billingCacheService.Start()
 	t.Cleanup(billingCacheService.Stop)
 	h := newGatewayHTTPEndpoints(gatewayHTTPFixtureInput{
-		Native:  &gatewayhttp.UnifiedTextExecutor{Anthropic: messages},
+		Native:  &gatewayexchange.UnifiedTextExecutor{Anthropic: messages},
 		Generic: gatewayServiceChoices,
 		Source:  &gatewayExecutionFixture{},
 		Funding: newFundingAdmissionFixture(billingCacheService, cfg),
@@ -370,7 +372,7 @@ func TestOpenAIBodyLimitFailoverExhausted_ReturnsRedactedAnthropicError(t *testi
 		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &envelope))
 		errBody, ok := envelope["error"].(map[string]any)
 		require.True(t, ok)
-		require.Equal(t, "invalid_request_error", errBody["type"])
+		require.Equal(t, "request_too_large", errBody["type"])
 		require.Equal(t, "Request payload is too large", errBody["message"])
 		require.NotContains(t, rec.Body.String(), "must-not-leak")
 	})
@@ -384,7 +386,7 @@ func TestOpenAIBodyLimitFailoverExhausted_ReturnsRedactedAnthropicError(t *testi
 
 		body := rec.Body.String()
 		require.True(t, strings.HasPrefix(body, "event: error\n"))
-		require.Contains(t, body, `"type":"invalid_request_error"`)
+		require.Contains(t, body, `"type":"request_too_large"`)
 		require.Contains(t, body, `"message":"Request payload is too large"`)
 		require.NotContains(t, body, "must-not-leak")
 	})
@@ -400,8 +402,6 @@ func bodyLimitFailoverTestError() *failover.UpstreamFailoverError {
 		Scope:              failover.GatewayFailureScopeProvider,
 		Reason:             failover.GatewayFailureReason("openai_request_body_too_large"),
 		NextProviderAction: failover.NextProviderRetry,
-		ClientStatusCode:   http.StatusRequestEntityTooLarge,
-		ClientMessage:      "Request payload is too large",
 	}
 }
 
@@ -811,8 +811,8 @@ func TestGatewayChatCredentialStopDoesNotSelectAnotherProviderAndReturnsSafe503(
 		Scope:              failover.GatewayFailureScopeShared,
 		Reason:             failover.GrokCredentialReasonProviderConfig,
 		NextProviderAction: failover.NextProviderStop,
-		ClientStatusCode:   http.StatusTeapot,
-		ClientMessage:      "invalid_client client_secret=must-not-leak",
+
+		ResponseBody: []byte("invalid_client client_secret=must-not-leak"),
 	}
 	state := failover.NewFailoverState[*failover.UpstreamFailoverError](3, gatewaytelemetry.Failover)
 	action := state.Recover(context.Background(), &mockTempUnscheduler{}, failover.Recovery{ProviderID: 71}, stopErr)
@@ -845,9 +845,8 @@ func TestGatewayChatAntigravityCredentialFailureReturnsActionableMessage(t *test
 		Scope:              failover.GatewayFailureScopeProvider,
 		Reason:             failover.AntigravityCredentialRejectedReason,
 		NextProviderAction: failover.NextProviderRetry,
-		ClientStatusCode:   http.StatusBadGateway,
-		ClientMessage:      failover.AntigravityCredentialRejectedClientMessage,
-		ResponseBody:       []byte(`{"error":{"message":"Invalid bearer token","refresh_token":"must-not-leak"}}`),
+
+		ResponseBody: []byte(`{"error":{"message":"Invalid bearer token","refresh_token":"must-not-leak"}}`),
 	}, false)
 
 	require.Equal(t, http.StatusBadGateway, recorder.Code)
@@ -869,9 +868,8 @@ func TestOpenAIAccessStateCredentialFailureUsesTypedSafeResponse(t *testing.T) {
 		Scope:              failover.GatewayFailureScopeProvider,
 		Reason:             failover.OpenAIUpstreamAccessStateReason,
 		NextProviderAction: failover.NextProviderRetry,
-		ClientStatusCode:   http.StatusBadGateway,
-		ClientMessage:      "Upstream access is temporarily unavailable, please retry later",
-		ResponseBody:       []byte(`{"error":{"message":"Your workspace is deactivated","token":"must-not-leak"}}`),
+
+		ResponseBody: []byte(`{"error":{"message":"Your workspace is deactivated","token":"must-not-leak"}}`),
 	}, false)
 
 	require.Equal(t, http.StatusBadGateway, recorder.Code)
@@ -891,8 +889,6 @@ func TestOpenAICapacityFailoverExhaustionPreservesMessageAsServerError(t *testin
 		ResponseBody:            []byte(`{"error":{"code":"server_is_overloaded","message":"` + message + `"}}`),
 		RetryableOnSameProvider: true,
 		RequestScopedTransient:  true,
-		ClientStatusCode:        http.StatusServiceUnavailable,
-		ClientMessage:           message,
 	}
 
 	t.Run("native_openai", func(t *testing.T) {
@@ -1001,8 +997,8 @@ func TestCredentialFailoverExhaustionReturnsFixedSafe503(t *testing.T) {
 		Scope:              failover.GatewayFailureScopeProvider,
 		Reason:             failover.GrokCredentialReasonRevoked,
 		NextProviderAction: failover.NextProviderRetry,
-		ClientStatusCode:   http.StatusTeapot,
-		ClientMessage:      "invalid_grant refresh_token=must-not-leak",
+
+		ResponseBody: []byte("invalid_grant refresh_token=must-not-leak"),
 	}, false)
 
 	require.Equal(t, http.StatusServiceUnavailable, recorder.Code)
@@ -1135,7 +1131,7 @@ func TestHandleGroupSelectionBusinessError(t *testing.T) {
 		c,
 		fmt.Errorf("select provider: %w", routing.ErrClaudeCodeOnly),
 		false,
-		keyhttp.GetAPIKeyFromContext, gatewayprovider.ModelDisplayCatalogue{},
+		keyhttp.GetAPIKeyFromContext, catalogue.ModelDisplayCatalogue{},
 		func(gotStatus int, gotErrType string, gotMessage string, _ bool) {
 			status = gotStatus
 			errType = gotErrType
@@ -1583,17 +1579,22 @@ func (s *cyberSessionBlockHandlerCacheStub) RefreshSessionOwnerTTL(context.Conte
 // SetCyberSessionBlocked sets the fixture's single block flag regardless of the
 // supplied session or duration. Callers serialize its use because the flag has
 // no synchronization or expiration behavior.
-func (s *cyberSessionBlockHandlerCacheStub) SetCyberSessionBlocked(context.Context, string, time.Duration) error {
+func (s *cyberSessionBlockHandlerCacheStub) SetCyberSessionBlocked(context.Context, string, []string, time.Duration) error {
 	s.blocked = true
 	return nil
 }
 
-// IsCyberSessionBlocked increments the read count and returns the fixture's
-// single block flag. It ignores the session key, allowing serial assertions to
-// identify whether group scoping consulted block storage.
-func (s *cyberSessionBlockHandlerCacheStub) IsCyberSessionBlocked(context.Context, string) (bool, error) {
+func (s *cyberSessionBlockHandlerCacheStub) IsCyberSessionScopeActive(context.Context, string) (bool, error) {
 	s.readCalls++
 	return s.blocked, nil
+}
+
+func (s *cyberSessionBlockHandlerCacheStub) FindCyberSessionBlocked(_ context.Context, keys []string) (string, error) {
+	s.readCalls++
+	if s.blocked && len(keys) > 0 {
+		return keys[0], nil
+	}
+	return "", nil
 }
 
 // TestOpenAIRecordCyberWarning_RecordsStructuredResponseBody supplies a saved
@@ -1681,7 +1682,7 @@ func TestOpenAIRecordCyberWarning_UsesExplicitPromptExcerpt(t *testing.T) {
 	apiKey := &apikey.APIKey{ID: 101, Name: "test-key", UserID: 1001, User: &identity.User{ID: 1001, Email: "user@example.com"}}
 	provider := &gatewayprovider.ExecutionProvider{Record: providercore.Record{LoadLocation: time.LoadLocation, ID: 2001, Name: "openai-1"}}
 
-	h.openAIAttemptSupport().RecordOpenAICyberWarningWithPromptExcerpt(
+	h.openAIAttemptSupport().RecordOpenAICyberWarningWithSnapshot(
 		c,
 		nil,
 		apiKey,
@@ -1690,7 +1691,7 @@ func TestOpenAIRecordCyberWarning_UsesExplicitPromptExcerpt(t *testing.T) {
 		400,
 		[]byte(`{"error":{"message":"This request may pose a cybersecurity risk."}}`),
 		"",
-		"first turn prompt",
+		"first turn prompt", gatewayhttp.CurrentOpenAICyberWarningSnapshot(c),
 	)
 
 	require.Len(t, repo.cyberWarnings, 1)
@@ -1793,7 +1794,7 @@ func TestOpenAIRecordCyberPolicyIfMarked_SkipsSideEffectsOutOfScope(t *testing.T
 	}
 	provider := &gatewayprovider.ExecutionProvider{Record: providercore.Record{LoadLocation: time.LoadLocation, ID: 2001, Name: "openai-1"}}
 
-	handled := h.openAIAttemptSupport().RecordCyberPolicyIfMarked(c, apiKey, provider, nil, "gpt-5.4", true, "cyber-session-key", routing.PricingUsageFields{}, "payload-hash")
+	handled := h.openAIAttemptSupport().RecordCyberPolicyIfMarked(c, apiKey, provider, nil, "gpt-5.4", true, []byte(`{"prompt_cache_key":"cyber-session-key"}`), routing.PricingUsageFields{}, "payload-hash")
 
 	require.False(t, handled)
 	require.Empty(t, repo.cyberWarnings)
@@ -1821,7 +1822,7 @@ func TestOpenAIRejectCyberSessionBlocked_OnlyChecksRiskControlGroups(t *testing.
 	cache := &cyberSessionBlockHandlerCacheStub{blocked: true}
 	gatewaySvc, gatewaySvcChoices, gatewaySvcCredentialPort := newOpenAIExecutionAndSelectionFixture(
 		nil, cache, nil, nil, nil, nil,
-		nil, nil, nil, newOpenAIExecutionCredentialsForTest(nil), nil, nil, nil, gatewaytestkit.RuntimeReaders(settingRepo), nil, responseHeaderFilterForTest(nil), nil, nil, nil,
+		nil, nil, nil, newOpenAIExecutionCredentialsForTest(nil), nil, nil, nil, settingRepo, nil, responseHeaderFilterForTest(nil), nil, nil, nil,
 	)
 	gatewaySvc.Recorder = newHTTPCompletionFixture(nil, nil, nil,
 		nil, nil, nil, nil)
@@ -2809,7 +2810,7 @@ func newOpenAICompatibleStreamValidationContext(path, body string, claudeCodeOnl
 // states.
 func TestOpenAITextAssemblyReadAndStopBoundaries(t *testing.T) {
 	activity := &gatewayRequestActivity{Operations: lifecycle.NewOperations("openai-text-contract")}
-	h := provideTextHTTP(nil, nil, nil, nil, nil, nil, nil, nil, nil, textattempt.New(textattempt.Bindings{}), activity, nil, nil, nil, nil, gatewayhttp.GeminiServices{})
+	h := provideTextHTTP(nil, nil, nil, nil, nil, nil, nil, nil, nil, conversationhttp.AttemptBindings{}, activity, nil, nil, nil, nil, conversationhttp.GeminiServices{})
 	for _, stopped := range []bool{false, true} {
 		if stopped {
 			require.NoError(t, activity.StopContext(context.Background()))
@@ -2875,7 +2876,7 @@ func TestMixedGroupTextHTTP(t *testing.T) {
 				recording := gatewaytestkit.NewRecording(logs, funds, nil, false)
 				recording.Options.DefaultMultiplier = 1
 				source.Recorder = recording.Core(nil)
-				native := &gatewayhttp.UnifiedTextExecutor{OpenAI: source.Responses, Anthropic: gatewayhttp.NewMessagesExecutor(messages.NewRuntime(messages.Dependencies{Credentials: &providercore.MessageCredentialSource{}, Transport: transport, Deferred: &providercore.DeferredService{}, Search: searchtools.NewEmulator(mixedHTTPNoSearch{}, nil, nil, nil, nil, nil)}, messages.Options{Configured: true, AllowInsecureHTTP: true, ResponseReadLimit: 1 << 20}), nil), Gemini: &gatewayhttp.GeminiExecutor{Runtime: &generatecontent.Gemini{Transport: transport, Options: generatecontent.Options{Configured: true, AllowInsecureHTTP: true, ResponseReadLimit: 1 << 20}}}}
+				native := &gatewayexchange.UnifiedTextExecutor{OpenAI: source.Responses, Anthropic: gatewayexchange.NewMessagesExecutor(messages.NewRuntime(messages.Dependencies{Credentials: &providercore.MessageCredentialSource{}, Transport: transport, Deferred: &providercore.DeferredService{}, Search: searchtools.NewEmulator(mixedHTTPNoSearch{}, nil, nil, nil, nil, nil)}, messages.Options{Configured: true, AllowInsecureHTTP: true, ResponseReadLimit: 1 << 20}), nil), Gemini: &gatewayexchange.GeminiExecutor{Runtime: &generatecontent.Gemini{Transport: transport, Options: generatecontent.Options{Configured: true, AllowInsecureHTTP: true, ResponseReadLimit: 1 << 20}}}}
 				eligibility := newBillingEligibilityFixture(cfg)
 				t.Cleanup(eligibility.Stop)
 				resources := provideOpenAIHTTPResources(scheduler.NewConcurrencyService(nil), cfg)

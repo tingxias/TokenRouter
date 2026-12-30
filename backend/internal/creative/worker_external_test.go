@@ -17,6 +17,11 @@ import (
 	testassert "github.com/TokenFlux/TokenRouter/internal/testutil/assertion"
 )
 
+type failedReleaseStore struct {
+	*creativeFakeRunRepo
+	once bool
+}
+
 // Worker fixtures observe internal task state, provider calls, funds counters,
 // and queue actions using in-memory dependencies. Capacity rejection,
 // persisted-output recovery, retry exhaustion, and delivery loss have separate
@@ -356,6 +361,13 @@ func TestCreativeWorkerSucceedRunBoundedRetryBudget(t *testing.T) {
 	require.Error(t, err)
 	require.False(t, res.Terminal)
 	require.Equal(t, 3, f.repo.recordOutcomeN)
+	res, err = f.worker.Process(t.Context(), id)
+	require.NoError(t, err)
+	require.True(t, res.Terminal)
+	require.Equal(t, 1, f.exec.calls)
+	require.Zero(t, f.billing.releaseN)
+	require.Zero(t, f.billing.captureN)
+	require.Equal(t, "provider_outcome_unknown", *f.repo.runs[id].LastReconcileError)
 }
 
 // TestCreativeWorkerBeforeAttemptPersistsFailoverProvider checks that the
@@ -381,4 +393,109 @@ func TestCreativeWorkerBeforeAttemptPersistsFailoverProvider(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, res.Terminal)
 	require.Equal(t, 2, f.repo.setProviderN, "initial + BeforeAttempt switch only, no duplicate post-Execute write")
+}
+
+// TestCreativeWorkerSettlesCancelledSuccess recovers a success recorded after
+// cancellation. A second delivery must neither generate nor capture again.
+func TestCreativeWorkerSettlesCancelledSuccess(t *testing.T) {
+	f := newCreativeWorkerFixture()
+	id := "crun_cancelledrecovery"
+	seedCreativeRun(f, id, false)
+	run := f.repo.runs[id]
+	run.Status = creative.CreativeRunStatusCancelled
+	run.ProviderResultRecordedAt = new(time.Now())
+	run.ProviderID = new(int64(55))
+	run.BaseUnitPrice = 0.02
+	f.repo.outputs[id][0].Status = creative.CreativeRunOutputStatusSucceeded
+	f.store.outputs[id+":0"] = []byte("img")
+	f.service.Results.Queue = f.queue
+	event := creative.CreativeRunOutbox{RunID: id, Operation: creative.CreativeRunOutboxSettle}
+	require.NoError(t, f.service.Results.ReconcileCreativeOutboxEvent(t.Context(), event))
+	require.Equal(t, []string{id}, f.queue.enqueued)
+	for range 2 {
+		result, err := f.worker.Process(t.Context(), id)
+		require.NoError(t, err)
+		require.True(t, result.Terminal)
+	}
+	require.NoError(t, f.service.Results.ReconcileCreativeOutboxEvent(t.Context(), event))
+	require.Len(t, f.queue.enqueued, 1)
+	require.Zero(t, f.exec.calls)
+	require.Equal(t, 1, f.billing.captureN)
+	require.Equal(t, creative.CreativeRunStatusCancelled, run.Status)
+	require.NotNil(t, run.ActualCost)
+}
+
+func (r *failedReleaseStore) TransitionCreativeRunStatus(ctx context.Context, id, to string, opts creative.CreativeRunTransitionOptions) error {
+	if !r.once && to == creative.CreativeRunStatusReleasePending {
+		r.once = true
+		return errors.New("postgres release transaction rolled back")
+	}
+	return r.creativeFakeRunRepo.TransitionCreativeRunStatus(ctx, id, to, opts)
+}
+
+// TestCreativeWorkerFailureWriteRollback fails a nonretryable result transition after dispatch.
+func TestCreativeWorkerFailureWriteRollback(t *testing.T) {
+	f := newCreativeWorkerFixture()
+	const id = "crun_terminal_failure"
+	seedCreativeRun(f, id, true)
+	repo := &failedReleaseStore{creativeFakeRunRepo: f.repo}
+	bindCreativeRepoFixture(f.service, repo)
+	w := newCreativeWorkerFixtureForSources(f.queue, repo, f.store, f.exec, f.service, f.opts, nil)
+	f.exec.err = creative.CreativeImageResultError("IMAGE_DOWNLOAD_FAILED", "post-generation download failed")
+	_, err := w.Process(t.Context(), id)
+	require.ErrorContains(t, err, "postgres release transaction")
+	run := f.repo.runs[id]
+	require.True(t, run.DispatchPending)
+	require.Equal(t, creative.CreativeRunStatusRunning, run.Status)
+	res, err := w.Process(t.Context(), id)
+	require.NoError(t, err)
+	require.True(t, res.Terminal)
+	require.NotNil(t, run.LastReconcileError)
+	require.Equal(t, "provider_outcome_unknown", *run.LastReconcileError)
+	require.Zero(t, f.billing.releaseN)
+	require.Zero(t, f.billing.captureN)
+	require.Equal(t, 1, f.exec.calls, "recovery must not repeat completed generation after a nonretryable output failure")
+}
+
+// TestCreativeWorkerUnknownOutcome cannot spend, refund or repeat work whose
+// provider accepted the upload but returned no reliable completion.
+func TestCreativeWorkerUnknownOutcome(t *testing.T) {
+	f := newCreativeWorkerFixture()
+	const id = "crun_no_receipt"
+	seedCreativeRun(f, id, true)
+	f.exec.err = gatewayimage.ErrOutcomeUnknown
+	for range 2 {
+		result, err := f.worker.Process(t.Context(), id)
+		require.NoError(t, err)
+		require.True(t, result.Terminal)
+	}
+	require.Equal(t, 1, f.exec.calls)
+	require.Zero(t, f.billing.captureN)
+	require.Zero(t, f.billing.releaseN)
+	require.True(t, f.repo.runs[id].DispatchPending)
+	require.Equal(t, "provider_outcome_unknown", *f.repo.runs[id].LastReconcileError)
+}
+
+// TestCreativeWorkerChargesLostReceipt records a confirmed image even when
+// its bytes are unavailable. Delivery and funding remain independently final.
+func TestCreativeWorkerChargesLostReceipt(t *testing.T) {
+	f := newCreativeWorkerFixture()
+	const id = "crun_lost_receipt"
+	seedCreativeRun(f, id, true)
+	run := f.repo.runs[id]
+	run.BaseUnitPrice = .02
+	f.exec.result = &gatewayimage.ExecuteResult{ProviderID: 55, Lost: &gatewayimage.LostImage{Size: "1536x1024"}, Usage: gatewayimage.TokenUsage{OutputTokens: 55, HasUsage: true}}
+	for range 2 {
+		result, err := f.worker.Process(t.Context(), id)
+		require.NoError(t, err)
+		require.True(t, result.Terminal)
+	}
+	require.Equal(t, creative.CreativeRunStatusResultLost, run.Status)
+	require.Equal(t, 55, run.OutputTokens)
+	require.Equal(t, 1, f.exec.calls)
+	require.Equal(t, 1, f.billing.captureN)
+	require.Zero(t, f.billing.releaseN)
+	require.Equal(t, 1536, f.repo.outputs[id][0].Width)
+	require.Equal(t, creative.OutputDeliveryLost, *f.repo.outputs[id][0].ErrorCode)
+	require.Empty(t, f.store.outputs)
 }

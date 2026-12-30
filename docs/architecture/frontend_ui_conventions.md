@@ -41,9 +41,9 @@
 
 | 场景 | 档位 | 说明 |
 | --- | --- | --- |
-| 卡片与模块之间 | 16px（`gap-4` / `space-y-4`） | 独立大卡片、统计卡、图表卡、移动端数据卡之间，工具栏/控件组与卡片之间，移动端数据卡与分页器之间 |
+| 卡片与模块之间 | 16px（`gap-4` / `space-y-4`） | 独立大卡片、统计卡、图表卡、移动端数据卡之间，移动端数据卡与分页器之间 |
 | 工具栏与控件组内部 | 8px（`gap-2` / `space-y-2`） | 搜索、筛选、刷新、批量操作工具栏外层及左右分组；窄屏换行行距、共用组件和骨架一致 |
-| `TablePageLayout` 区间 | 组间 8px，末组到表格 16px | API 密钥页和 MCP 管理页的端点条例外，到上方工具栏和到表格均为 8px |
+| `TablePageLayout` 区间 | 8px（`gap-2`） | 操作区、筛选区与表格之间统一由布局容器留白；工具栏下的端点条沿用相同间距，不加负外边距 |
 | `RuleListEditor` 区间 | 卡片 16px，线形 8px | 标题操作区到卡片列表及卡片行之间 16px；线形行到标题操作区 8px |
 | 卡片内边距 | `p-6` / `p-4` | 独立卡片 `p-6`；嵌套面板、网格卡和统计卡 `p-4` |
 | 卡片标题行 | `.card-header`（`mx-6 border-b py-6`） | 自带左右缩进 24px 的内容分隔线（`border-black/6`、深色 `dark-700`），不到卡片边缘；卡片用更紧边距时在调用处覆盖 `mx-*` 与 `py-*`，同底色内嵌列表的 `divide-y` 容器同步加同档 `px-*` |
@@ -85,11 +85,11 @@
 - 操作配色与原生表单控件：主操作用 `.btn-primary`，普通编辑、查询和筛选用 `primary-*`；状态提示、业务分类和第三方品牌用各自配色。radio 与 range 全局 `accent-color` 用 `primary-600`。
 - 焦点指示：全站控件不画外圈光晕（`ring`），规则由 `focusIndication.spec.ts` 锁定。
   1. `.btn`、`Toggle` 与下拉触发器（`.input-trigger`）只在 `:focus-visible` 时显示 2px 实线 outline（offset 2px，浅色 `primary-600`、深色 `primary-500`，不参与过渡）。鼠标点击不出外环，按钮按下不缩放。悬停规则见[表面与配色](#dark_colors)。
-  2. 文本框（`.input`）用 `:focus-visible`，筛选框、验证码格和组合输入外壳（`.input-frame`）用 `:focus-within`。可编辑时悬停改变底色，聚焦后恢复原底色并加强边框，校验色优先。
+  2. 文本、数字、搜索、多行输入（`.input`）和组合输入外壳（`.input-frame`）仅在可编辑且未聚焦时悬停改变底色。聚焦后即使指针仍在框内也恢复静止底色和边框，只显示输入光标，不额外增加描边或阴影。校验状态不随焦点变化。
      - 组合输入只在外壳显示一圈边框。标签、可搜索的分组列表、协议地址前缀和支付回调路径与输入区共用该边框。
-     - 聚焦描边用浅色 `black/[0.22]`、深色 `dark-400/80`。模型标签和协议地址外壳保留默认的 `primary-900/10` 描边。
-  3. 下拉触发器、次级按钮和自定义中性控件用 `aria-expanded` 标识展开状态。展开时沿用输入焦点描边，鼠标移开后仍能识别。已生效的筛选保留高对比边框和数量角标。
-  4. 校验态用 `.input-error`（自带深色和聚焦变体），调用处不加 `focus:ring*` 或 offset 底色类。
+     - 模型标签和协议地址外壳保留默认的 `primary-900/10` 描边。
+  3. 下拉触发器、次级按钮和自定义中性控件用 `aria-expanded` 标识展开状态。展开时保持悬停底色 `bg-surface-hover`，鼠标移入面板后仍保留，不额外加深边框或增加阴影。[筛选按钮](#filter_panel)的生效状态与面板开合无关。
+  4. 校验态用 `.input-error`（自带深色变体），调用处不加 `focus:ring*` 或 offset 底色类。
 - 复选框：保持原生 `<input type="checkbox">`，由 `style.css` 统一样式（浅色填充 `primary-700`，深色填充 `primary-600`，白色勾选路径描边 1.75，`--motion-fast` 缩放透明过渡，半选显横线）；系统强制配色时回退浏览器原生外观。
 - 文本链接：跳转文字用 `.text-link`（常态浅下划线，悬停/聚焦或外层 `.text-link-area` 激活时过渡为品牌色下划线 `primary-600` / 深色 `primary-500`）；Markdown 容器用 `.text-link-content`。
 - 文字选中与拖拽：原生按钮、`role="button"` 与 `.btn` 禁止文字选中，按钮内图片禁止拖拽；正文、表格数据和输入内容允许选中复制。
@@ -97,6 +97,7 @@
 ### 选择框、分段切换与输入框图标
 
 - 选择框与下拉触发器：统一用 `components/common/Select.vue`，禁用原生 `<select>`（需代码评审把关）；`Select`、`DateRangePicker`、`DateTimePicker` 触发器组合 `input input-trigger` 与状态类。
+- 分组标签：普通分组、复合 Key 映射和仅展示分组名的标签共用 `.group-tag`，单行高 24px。含标签的 `.input-trigger` 缩小上下内边距，保持 36px 高度。
 - 分段切换：2 到 5 个互斥选项用 `.segmented`、`.segmented-item`、`.segmented-item-active` 加 `v-segmented`（`directives/segmented.ts`），放进 36px 工具栏加 `h-9 items-stretch`。卡片顶部的下划线页签轨道用 `UsageDetailTabs` 这类 `border-b-2` 指示条样式，系统设置页签用侧栏链接状态。
 - 分段视觉细节：选中项保留 1px 描边以保证浅色辨识度；圆角取 `--segmented-item-radius`（`control` 减 1px 边框与 2px 内边距，调整轨道边框或内边距时同步更新）。
 - 输入框图标与前后缀：使用 `style.css` 的 `input-icon-wrap`、`input-icon` / `input-icon-right`（可点操作加 `input-icon-action`）与 `input-has-icon` / `input-has-icon-right`。留白由 `inset + slot` 推算：
@@ -124,7 +125,8 @@
 - 下拉容器几何：紧凑菜单统一用 `rounded-control`（8px）配 `p-1.5`，选项行用 `rounded-compact`（6px）。`.dropdown` 默认 `absolute`（固定定位补 `fixed`，多组补 `p-0`）；行内菜单 `.action-menu` 默认 `fixed`，宽度在调用处指定。
 - 菜单项样式：常规项用 `.dropdown-item` / `.dropdown-item-sm`，多分组浮层用 `.dropdown p-0` + `.menu-section` + `.menu-item`（危险操作 `.menu-item-danger`）。菜单文字统一左对齐，尾部对勾显隐时保持文字起点不变。
 - 单选下拉态：`Select`、`FilterOptions`、`LocaleSwitcher` 等单选菜单常态无底色，选中项用 `font-medium text-primary-700 dark:text-primary-500` 配尾部对勾，悬停统一 `hover:bg-surface-hover`。
-- 顶栏导航按钮：`.header-nav-link` 在 `md` 起显文字（`font-medium` + `text-ink-ui` 浅 `#2D4F68`/深 `#DEE0E2`，激活变品牌色无底色），`md` 以下为 36px 图标；侧栏开关 `lg` 以下为 36px 方块，纯图标用 `.header-status-icon-button`。
+- 下拉框键盘操作：`Select` 展开时按 Esc 只关闭当前菜单并将焦点还给触发按钮。菜单收起后再按 Esc 交由外层弹窗处理。
+- 顶栏导航按钮：`.header-nav-link` 在 `md` 起显文字（`font-medium` + `text-ink-ui`，激活变品牌色无底色），`md` 以下为 36px 图标；侧栏开关 `lg` 以下为 36px 方块，纯图标用 `.header-status-icon-button`。
 - 信息提示浮层：深底提示（`HelpTooltip`、表格悬停明细等）统一用 `.tooltip-panel`（浅色 `gray-900` 白字；深色 `dark-900` 底、`dark-100` 字、`dark-600` 描边），内部分隔线用 `dark-600`。
 - 提示箭头：箭头用 `.tooltip-caret` 旋转方块，调用处补定位与朝外两边（向下 `border-b border-r`、向上 `border-l border-t`、向左 `border-b border-l`、向右 `border-r border-t`）。
 - 创作台画布浮层：工具条、设置、历史、输入与空画布胶囊用 `.canvas-island`（85% 白底或 `dark-900`、淡边、模糊与柔影）；32px 按钮用 `.canvas-tool-btn`/`-active`，分隔线 `.canvas-tool-divider`，展开菜单用实底 `.dropdown`。
@@ -143,25 +145,29 @@
 
 原生 `type="date"` 和 `type="datetime-local"` 配色与深色主题不匹配，统一用自绘组件：
 
-- `DateRangePicker`：左快捷范围、右单月日历，两次点击定起止（反向对调，最晚明天，`dateOnly` 藏子日项）；仅「应用」（`.btn-primary`）用品牌色，激活态、起止点（`bg-surface-strong`）、区间（`bg-surface-hover`）与今日点（`bg-ink-secondary`）均为中性色。
+- `DateRangePicker`：左快捷范围、右单月日历，两次点击定起止（反向对调，最晚明天，`dateOnly` 藏子日项）；快捷项和起止日期用[品牌色选中态](#choice_selection)，多日区间用更浅的蓝色带连接，单日不画连接带。
 - `DateRangePicker` 关闭与定位：未应用直接取消、点外部或按 Esc 丢弃草稿，弹层打开时 Esc 只关弹层不关外层弹窗；定位由 `getFloatingPanelPosition` 按触发器所在视口左右半边对齐。
 - 本地“今天”与跨日更新：使用记录页与无已存范围的仪表盘默认本地“今天”（选“今天”后刷新重算当天边界）。用量排行与 `DateRangePicker` 共用 `useLocalDay`（按下一本地零点调度，兼容夏令时），零点、回焦、后台返回或手动刷新跨日重查；未编辑选区跟随更新，已编辑草稿保留，早发迟到请求不覆盖新请求。
-- `DateTimePicker`：值格式为 `YYYY-MM-DDTHH:mm`（空串未设）。左侧单月日历（可选未来、`min` 前置灰），右侧与日历等高时分双列滚动；`placeholder` 说明空值含义，有值右侧显 `×` 清空。仅「确定」主按钮（`.btn-primary`）使用品牌色；快捷项、选中日期、今日圆点与时分选中项均使用中性色阶。
+- `DateTimePicker`：值格式为 `YYYY-MM-DDTHH:mm`（空串未设）。左侧单月日历（可选未来、`min` 前置灰），右侧与日历等高时分双列滚动；`placeholder` 说明空值含义，有值右侧显 `×` 清空。快捷项、日期和时间列共用[品牌色选中态](#choice_selection)。
 - `DateTimePicker` 写回与快捷项：点确定才写回，“此刻”直写当前时间；`presets` 增左侧快捷列点击直写（公告结束时间为 1、3、7、30 天，从开始时间或现在起算）。Esc 与定位规则同 `DateRangePicker`。
 
 <a id="filter_panel"></a>
 ## 筛选面板
 
-列表工具栏的漏斗筛选统一使用 `FilterDropdown`，面板呈可折叠字段列表，单次点击即可切换条件。
+列表工具栏的筛选面板统一使用 `FilterDropdown`，面板呈可折叠字段列表，单次点击即可切换条件。
 
-- 面板外壳：宽 `18rem`、`rounded-surface` 配 `p-1.5`，由 `getFloatingPanelPosition` 左对齐防溢出。激活态触发器显高对比中性描边与品牌色角标（`.filter-trigger-count`），底部含「重置筛选」，支持 `keep-mounted` 与 `trigger-class`。
+- 筛选触发器：统一用 `btn btn-secondary btn-filter`（36×36px 正圆）配 `listFilter` 图标（`md`、描边 2），与旁边的方形刷新等操作区分。筛选字段在面板内展开，工具栏保留关键词搜索。可监听 `open` 按需加载候选项。
+- 筛选触发器始终沿用次级按钮的中性边框。有生效条件时加深图标并显示品牌色数量角标（`.filter-trigger-count`），清空条件后恢复默认图标颜色并隐藏角标。
+- 面板外壳：宽 `18rem`、`rounded-surface` 配 `p-1.5`，由 `getFloatingPanelPosition` 左对齐防溢出。底部含「重置筛选」，支持 `keep-mounted` 与 `trigger-class`。
 - 字段行（`FilterField`）：传 `label` 与 `icon`，标题行高 36px（悬停中性灰）。收起且有值时箭头左侧显示品牌色摘要，展开后隐藏。打开面板时有值字段自动展开，总数不超过 3 个时全展开，支持多字段同时展开。
 - 选项行（`FilterOptions`）：props/事件同 `Select`，行高 32px，`.check-mark` 与标题图标同列；选中项无浅蓝底块，用品牌文字（`font-medium text-primary-700 dark:text-primary-500`）配勾选标记，悬停中性灰（`hover:bg-surface-hover`）。
+- 分段标题（`kind: 'group'`）：只在该段有匹配行时显示，不计入选项数量、不参与键盘导航。
 - 选项图标：每行在勾选标记后保留 16px 图标或状态点。纯文字列表沿用字段图标。提供图标插槽或部分选项带图标、状态点时，缺图项统一显示 `questionCircle`，包括置顶值、临时搜索项和未匹配到品牌的选项。
 - 品牌图标：`icon` 插槽中平台用 `PlatformIcon` + `platformIconClass`，品牌/厂商/分组用 `ProviderIcon` 取 `display_brand`/`brand`，模型用 `ModelIcon`。后两者传 `hide-fallback`，缺图时由 `FilterOptions` 显示统一图标。
 - 单选语义：后端筛选均为单选，点另项替换、再点已选项取消。首项值为空或 `'all'` 作“全部”不渲染；具体默认值（如运维看板 `1h`）传 `empty-value`，取消选择回到默认值。
 - 列表与远程形态：超 6 项静态列表默认显前 5 项加「更多/收起」（选中在后自动展开）；动态列表传 `searchable`（顶部搜索框、`max-h-menu-sm` 滚动）及可选 `creatable`；远程搜索传 `remote` 发 `search`，当前值不在结果中时顶部补 `selected-label` 行。
-- 文本筛选与键盘：请求 ID、审计操作者/动作/IP 等用 `FilterTextInput`（有值显 `×`，调用方控制生效并传 `value-text`）。选项组为 `listbox` 仅一项在 Tab 序内；`↑`/`↓`/`Home`/`End` 移焦，回车/空格选中，Esc 关面板回焦按钮，「重置筛选」后焦点移至首个字段标题。
+- 文本筛选：`FilterTextInput` 在 `FilterField` 内匹配 32px 选项行，独立放在工具栏时使用标准 `.input`。有值显 `×`，调用方控制生效并向字段传 `value-text`。工具栏关键词搜索用 `SearchInput`，按完整请求 ID 回车查询用 `RequestIdSearch`。
+- 键盘：选项组为 `listbox` 仅一项在 Tab 序内；`↑`/`↓`/`Home`/`End` 移焦，回车/空格选中，Esc 关面板回焦按钮，「重置筛选」后焦点移至首个字段标题。
 
 <a id="table_breakpoint"></a>
 ## 断点
@@ -252,19 +258,19 @@
 | 1. 主表面 | `--surface-base` | `bg-surface` | `#FFFFFF` | `#0F0F10` | 同级容器与控件统一底色：卡片、表格（`thead`、`tbody`、固定列、分页栏）、`.input`、`.btn-secondary`、下拉/日期/筛选触发器、端点条、全局搜索入口、弹窗、`.dropdown`、`.action-menu`、`.kbd`、未选复选框、浅色 `.sidebar`、浅色 `.site-header`、`.canvas-island`（`/85`） |
 | 2. 静态弱底 | `--surface-subtle` | `bg-surface-subtle` | `#FAFAFA` | `#131315` | 卡片或弹窗内的嵌套子卡与轻度嵌套区域（模型广场模型卡、运维 KPI 与系统状态子卡、`SettingsSubpanel`、贴边弹窗侧栏、展开行、`.segmented` 轨道、引用块、代码块、禁用输入框、细边框中性 chip） |
 | 3. 悬停反馈 | `--surface-hover` | `hover:bg-surface-hover` | `#F4F4F5` | `#17171A` | 全部中性交互悬停态（表格行、可排序表头、次级/幽灵按钮、菜单项、侧栏链接、分页按钮） |
-| 4. 强中性填充 | `--surface-strong` | `bg-surface-strong` | `#E4E4E7` | `#27272A` | 骨架屏 `.skeleton`、进度条轨道 `.progress`、深色分段选中滑块、日期区间端点 |
+| 4. 强中性填充 | `--surface-strong` | `bg-surface-strong` | `#E4E4E7` | `#27272A` | 骨架屏 `.skeleton`、进度条轨道 `.progress`、深色分段选中滑块 |
 | 中性徽章与图标底色 | `--surface-badge` | `bg-surface-badge` | 引用 `--surface-hover` | 引用 `--surface-strong` | 灰色标签（含 `.badge-gray`）、计数、状态标记和菜单或卡片内的灰色图标底。文字、边框与彩色状态分别由组件指定 |
 | 反色浮层 | `--surface-inverse` | `bg-surface-inverse` | `#18181B` | `#0F0F10` | 深色提示与浮条：`.tooltip-panel`、`.tooltip-caret`、`SettingsSaveBar`、`.code-block` |
 | 表格选中行 | `--surface-selected` | `bg-surface-selected` | `#F5FBFF` | `#0E1F23` | `DataTable` 选中行及其固定列不透明底色，避免横向滚动时固定列透底 |
 
-文字色阶（Dual-Ink 语义分层）以 RGB 通道形式定义在 `style.css` 的 `:root` 与 `html.dark` 中，并由 `tailwind.config.js` 的 `colors.ink` 暴露。浅色模式将正文/数据（近黑）与导航/控件/辅助说明（冷岩蓝）分流，深色模式统一落在中性白灰阶：
+文字色阶以 RGB 通道形式定义在 `style.css` 的 `:root` 与 `html.dark` 中，并由 `tailwind.config.js` 的 `colors.ink` 暴露。两种主题都用中性灰阶区分正文、控件、说明和占位文字，常态导航与表单标签不使用品牌蓝：
 
 | 层级 | CSS 变量（`-rgb` / 实色） | Tailwind 工具类 | 浅色值 | 深色值 | 适用场景 |
 | --- | --- | --- | --- | --- | --- |
 | 1. 正文与数据 | `--ink-primary` | `text-ink` | `#18181B` | `#FAFAFA` | 页面/卡片/弹窗/分区标题（`h1–h4`）、指标数值、表格主数据（`td`）、输入框内已填文字 |
-| 2. 导航与控件 | `--ink-ui` | `text-ink-ui` | `#2D4F68` | `#DEE0E2` | 侧栏与顶栏导航、下拉与菜单项（`.menu-item`/`.dropdown-item`）、次级/幽灵按钮、表单字段标签（`.input-label`/`SettingRow`）、激活态中性页签 |
-| 3. 次要与辅助 | `--ink-secondary` | `text-ink-secondary` | `#426177` | `#A1A1AA` | 页面与表单说明、表头（`th`）、侧栏分组标题、非激活页签、次级行内操作文字、空态文案；浅色 `text-gray-500` 经 `:where(html:not(.dark)) .text-gray-500` 映射至 `var(--ink-secondary)` |
-| 4. 弱化与占位 | `--ink-muted` | `text-ink-muted` / `placeholder:text-ink-muted` | `#7A93A6` | `#8B8B94` | 全部输入框/选择器/搜索栏占位文字、`.kbd` 快捷键、`.menu-heading`、弱化辅助图标 |
+| 2. 导航与控件 | `--ink-ui` | `text-ink-ui` | `#3F3F46` | `#DEE0E2` | 侧栏与顶栏导航、下拉与菜单项（`.menu-item`/`.dropdown-item`）、次级/幽灵按钮、表单字段标签（`.input-label`/`SettingRow`）、激活态中性页签 |
+| 3. 次要与辅助 | `--ink-secondary` | `text-ink-secondary` | `#5B5B64` | `#A1A1AA` | 页面与表单说明、表头（`th`）、侧栏分组标题、非激活页签、次级行内操作文字、空态文案；浅色 `text-gray-500` 经 `:where(html:not(.dark)) .text-gray-500` 映射至 `var(--ink-secondary)` |
+| 4. 弱化与占位 | `--ink-muted` | `text-ink-muted` / `placeholder:text-ink-muted` | `#6F6F78` | `#8B8B94` | 全部输入框/选择器/搜索栏占位文字、`.kbd` 快捷键、`.menu-heading`、弱化辅助图标 |
 
 深色文字与中性色阶定义在 `tailwind.config.js` 的 `colors.dark`，深色边框定义在同文件的 `darkEdges`：
 
@@ -285,7 +291,7 @@
 
 | 边线档位 | 透明度 | 用途 |
 | --- | --- | --- |
-| `dark-400` | 18% | 激活边框，文本输入的焦点用法见[控件尺寸](#控件尺寸) |
+| `dark-400` | 18% | 激活边框，如已生效的筛选条件 |
 | `dark-500` | 8.5% | 较强边线、选中项细环 |
 | `dark-600` | 4.5% | 卡片、输入框、弹层默认边框 |
 | `dark-700` | 3.5% | 表格内分隔线、嵌套子卡细边线 |
@@ -294,26 +300,43 @@
 
 表面与配色约束：
 
-- 中性控件悬停：搜索、次级按钮、筛选、输入、选择器和分页悬停切 `bg-surface-hover` 并保留半透明边；有框自定义控件用 `border control-surface`，无框用 `hover:bg-surface-hover`，不加深边或阴影，禁用/只读不响应。
+- 中性控件悬停：搜索、次级按钮、筛选、输入、选择器和非当前页的分页按钮悬停切 `bg-surface-hover` 并保留半透明边；有框自定义控件用 `border control-surface`，无框用 `hover:bg-surface-hover`，不加深边或阴影，禁用/只读不响应。
 - 卡片内嵌套子卡：位于 `.card` 内的子卡统一用 `bg-surface-subtle` 配细边框。模型广场的可交互模型卡用 `border-black/6`，运维看板的静态子卡用 `border-gray-200/70`，深色均用 `dark:border-dark-700`。
-- 品牌色边界：`primary-*`（`600` `#12A7E8`、深 `500` `#00D2FF`、`700` `#0B8FD8`）与 `accent-*` 色值固定，限主按钮、激活导航/页签/链接、进度条、角标、开关/复选/焦点环、单选字与勾、`.code` 及图表主线；插件 `--tr-color-*` 映射 `--surface-*`/`--ink-*`。
+- 品牌色边界：`primary-*`（`600` `#12A7E8`、深 `500` `#00D2FF`、`700` `#0B8FD8`）与 `accent-*` 色值固定，限主按钮、激活导航/页签/链接、进度条、角标、开关/复选/焦点环、单选字与勾、[选项标签与信息卡](#choice_selection)、`.code` 及图表主线；插件 `--tr-color-*` 映射 `--surface-*`/`--ink-*`。
 - 品牌色保真：凡需品牌色之处须取参考组件在对应主题与交互态下的精确 token，严禁替换、调亮调暗或降低透明度（使用 `oil-ui-pro` 等外部 UI 技能时同样适用）；对比度与可读性一律通过布局、字重或周边表面解决。
 - 品牌与菜单选中态：未选中悬停统一用 `hover:bg-surface-hover`；`.sidebar-link-active` 用 `bg-primary-100 dark:bg-primary-500/8` 配品牌字，悬停时颜色保持不变（系统设置页签同此），单选菜单仅用品牌字配对勾。
-- 柔和中性激活态：分页当前页、紧凑分段（`.segmented`）、时间窗与日期快捷项统一采用柔和中性激活态（浅色 `bg-surface-hover text-ink`，深色 `dark:bg-surface-strong dark:text-white`）。
+- 柔和中性激活态：紧凑分段（`.segmented`）及分段式时间窗采用柔和中性激活态（浅色 `bg-surface-hover text-ink`，深色 `dark:bg-surface-strong dark:text-white`）。
 - 禁用离散中性色：`check:ui` 拦截 `dark-950`、深色 `gray/slate/zinc/neutral/stone/black` 底、浅色低阶灰底、半透明中性底、`<style>` 硬编码底、`text-primary-900/*` 与 `text-slate/zinc/neutral/stone-*`（品牌例外加 `check-ui-allow`）。
 - 透明度与中性边框：浅色容器/控件边用 `border-black/8`、分隔线 `border-black/6`；深色统一用 `dark-*`（修饰符与档位透明度相乘，如 `dark:border-dark-600/70` 为 3.15%，裸 CSS 用 `theme('borderColor.dark.600')`），禁 `gray`/`slate` 实色边。
 - 页面与导航底色：`html`/`body`/主题壳/滚动条轨道均用 `var(--page-bg)`（无渐变）。`.site-header` 与 `.sidebar` 均用不透明导航底色 `bg-surface dark:bg-surface-canvas`；顶栏与侧栏深色边线用 `dark-800`，控件与卡片用 `dark-600`。
 - 新手引导与遮罩：深色 `--overlay-bg` 为 `0.7`、`--overlay-bg-strong` 为 `0.85`。`styles/onboarding.css` 的弹窗主体、箭头、底栏和按钮背景统一读取 `var(--surface-*)`，状态提示盒通过 `--tour-*` 取色。
 - Vue Scoped 规则：`<style scoped>` 中深色后代规则必须写 `.dark .component-class`（含滚动条伪元素）。禁止写 `:global(.dark) .component-class`，避免编译为全局 `.dark` 污染根元素。
 
+<a id="choice_selection"></a>
+### 选项标签与信息卡
+
+- 选中的短标签用浅蓝底和浅蓝细边，信息卡用更鲜明的品牌蓝描边。选中态统一在 `style.css` 定义，调用处只设置布局、尺寸和业务内容。
+- 短标签用 `.choice-chip`，由 `aria-pressed`、`aria-selected` 或直属输入框的 `:checked` 驱动。选中时浅色用 `border-primary-200 bg-primary-100 text-primary-700`，深色用 `dark:border-primary-500/20 dark:bg-primary-500/8 dark:text-primary-500`。
+- 选中标签悬停不变色，未选中时使用中性悬停底色。始终保留 1px 边框占位。带勾的短标签使用直属 `.choice-check` 图标（`size="xs"`），由共享样式控制间距。未选中时隐藏勾并将其空间均分到内容两侧，保持文字居中和标签宽度不变。
+- 信息卡选中时用 `.choice-card-selected`，边框与卡内 `.choice-sparkline` 的走势线、端点统一用浅色 `primary-600` / 深色 `primary-500`。正文、数值、说明及业务图标保留原色，圆形 `.choice-indicator` 用复选框填色。未选中时用 `.control-surface` 或卡片自身的中性样式。
+- 分页当前页（`aria-current="page"`）和窄屏日期快捷标签沿用短标签的选中底色、文字色和 1px 描边。
+- 桌面日期快捷列表、选中日期（`aria-pressed`）和时分秒选项（`aria-selected`）只沿用短标签的选中底色和文字色。今日圆点默认用 `bg-ink-secondary`，选中时跟随文字颜色。
+- 紧凑分段和只读状态标记保留各自的中性样式。
+
+<a id="trend_chart_guides"></a>
 ## 图表主题
 
 - 响应式主题：`composables/useChartTheme.ts` 提供响应式 `colors`（`text`/`muted`/`grid`，zinc 色系）；门禁拦截 `classList.contains('dark')`，命令式组件（如 Stripe Elements）用 `watch` 更新外观。
+- 带坐标轴的时间趋势图共用 `components/charts/useTrendChart.ts`。横纵网格均为 1px 短虚线，四边以相同虚线独立闭合，不依赖首尾刻度。纵线对齐可见时间刻度（最多 8 个，窄屏自动减少），柱图对齐柱心。数值轴默认四等分，计数轴保持整数步长，双轴图只由左轴绘制水平网格。
+- 悬停或触摸选中时显示更深的纵向虚线，与提示框指向同一时段。均值线使用较长的水平虚线，计算口径由各指标决定。卡片缩略图、热力图和环图不使用趋势网格。
 - 调色板与字号：分布图统一用 `CHART_PALETTE`（12 色按序取色），“Others”用 `CHART_OTHER_COLOR`，token 趋势序列用 `CHART_SERIES_COLORS`；刻度字号 `CHART_TICK_FONT_SIZE`（10），图例字号 `CHART_LEGEND_FONT_SIZE`（11）。
 - 饼图与环图：扇区按原始值绘制，不做对数压缩、不设最小占比、零值不占区，“其他”按实际值计算。分组、端点、成员消费与运维请求时长分布用环形饼图（分组与端点旁留明细表，成员与时长用图例 + tooltip）。
 - 分布表悬停：模型、分组与端点分布表的名称与箭头固定用中性主色（`text-gray-900 dark:text-white`），可展开行通过整行悬停底色（`hover:bg-surface-hover`）提供交互反馈；关闭明细或分组 ID `<= 0` 的行无悬停底色。
-- 用户仪表盘趋势图（`UserDashboardUsageChart`）：纯折线无填充无辉光，单指标叠加 `colors.muted` 虚线上期对比线，本地插件绘制峰值环、均值虚线、标签胶囊和呼吸点，未结束时段画虚线。
-- 业务配色保留：`TeamMemberUsageCharts` 成员固定配色、`OpsSwitchRateTrendChart` 与 `DashboardView`（深色刻度 `#D4D4D8`、网格 `#27272A`）及 `DailyRevenueChart` 留在组件内。
+- 用户仪表盘趋势图（`UserDashboardUsageChart`）：请求数、Token 和实际消费按[时段内模型贡献](../interfaces/http_api.md#user_dashboard_trend)堆叠为直角柱。全期前五按首次出现顺序从下向上分层，同时出现按该桶 Token 降序、模型名升序排列；其他模型用灰色斜纹置顶。图例与柱层同序，排行按指标排序并与柱层同色。悬停占比以完整时段总量为分母。
+- 仪表盘模型柱用 `metricTones.ts` 的固定分类色。仪表盘和模型广场的缓存命中率主图折线和图例用 `CHART_SERIES_COLORS.cacheHitRate` 的紫色。图例无边框，柱用圆点、线用短线。摘要卡缩略图统一用折线，颜色跟随[信息卡选中态](#choice_selection)，上期仅用于摘要卡环比。
+- 用户仪表盘和模型广场运行数据的主折线与缩略线沿用管理端耗时趋势的同色半透明填充（`components/charts/usageTrendStyle.ts`）。从曲线到零基线保持约 12.5% 不透明度，断线处留白，孤立点不填色。
+- 运维看板的切换、吞吐和错误趋势共用 `views/admin/ops/utils/opsTrend.ts`。各序列使用 1.5px 实线，不填充曲线下方区域，图例用同色短线。单点序列保留圆点。
+- 管理端用户趋势与运维切换率图的刻度和图例在浅色模式下使用 `useChartTheme` 的 `colors.text`，深色使用 `#D4D4D8`。`TeamMemberUsageCharts` 成员配色与 `DailyRevenueChart` 业务配色保留在组件内。
 - 数值格式：token 格式化用 `utils/format.ts` 的 `formatTokens`（两位小数千分位）和 `formatTokensK`（一位小数）；`ProviderTodayStatsCell` 保留 K1/M2 混合精度。
 
 <a id="loading_feedback"></a>
@@ -416,7 +439,7 @@
 
 ## 合法例外
 
-- 营销页和落地页（`HomeView`、`KeyUsageView` 等公开页）的 hero 标题允许使用展示级字号。
+- 营销页和落地页（如 `HomeView`）的 hero 标题允许使用展示级字号。
 - `onboarding.css` 覆盖 driver.js 第三方样式时允许使用 `!important`。
 - `src/i18n/**` 导览文案 HTML 的内联样式属内容字符串，不参与 token 校验。
 - 测试文件里的负断言加 `check-ui-allow` 注释豁免。

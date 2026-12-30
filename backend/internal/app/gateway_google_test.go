@@ -19,6 +19,7 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/config"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/admission"
 	gatewayhttp "github.com/TokenFlux/TokenRouter/internal/gateway/httpapi"
+	gatewayexchange "github.com/TokenFlux/TokenRouter/internal/gateway/httpapi/exchange"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/promptpolicy"
 	gatewayprovider "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/provider/selection"
@@ -181,12 +182,12 @@ func TestGeminiNativeHTTP_PersistsReasoningEffort(t *testing.T) {
 			}, selection.DefaultOptions())
 			textResources := provideOpenAIHTTPResources(concurrency, cfg)
 			gemini := provideGeminiExecutor(provideGeminiForward(providers, nil, nil, nil, transport, nil, cfg, activity, nil, provideGeminiToolCalls()))
-			unified := &gatewayhttp.UnifiedTextExecutor{Gemini: gemini, Pricing: &admission.ModelPricing{Resolver: prices}}
+			unified := &gatewayexchange.UnifiedTextExecutor{Gemini: gemini, Pricing: &admission.ModelPricing{Resolver: prices}}
 			compat := selection.NewCompatible(selection.CompatibleDependencies{Generic: choices, Reads: selection.Reads{Providers: providers}, Shared: selection.Shared{Concurrency: concurrency}}, selection.DefaultOptions())
 			services := provideTransportBindings(nil, keys, textResources, nil, nil, nil, recorders, nil, nil, compat, unified)
-			b := provideTextAttemptBindings(services, compat, choices, unified, nil)
-			runtime := provideTextAttemptRuntime(b, nil, unified, nil)
-			handler := provideTextHTTP(nil, funding, keys, textResources, nil, nil, nil, (*promptpolicy.Service)(nil), cfg, runtime, activity, planner, nil, nil, nil, provideGeminiServices(choices, textResources))
+			b := provideTextAttemptBindings(services, compat, choices, unified, nil, nil, nil)
+
+			handler := provideTextHTTP(nil, funding, keys, textResources, nil, nil, nil, (*promptpolicy.Service)(nil), cfg, b, activity, planner, nil, nil, nil, provideGeminiServices(choices, textResources))
 
 			router := gin.New()
 			router.POST("/v1beta/models/*modelAction",

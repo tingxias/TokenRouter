@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json/jsontext"
-	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -17,6 +16,8 @@ import (
 	gatewayexecution "github.com/TokenFlux/TokenRouter/internal/gateway/execution"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/failover"
 	gatewayprovider "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/provider/compat"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/provider/modelinput"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/requeststate"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/session"
 	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry"
@@ -88,7 +89,7 @@ func (s *Gemini) ForwardConverted(
 	startTime := time.Now()
 
 	if source == protocol.ProtocolOpenAIResponses {
-		normalizedBody, normalized, err := gatewayprovider.NormalizeOpenAIResponsesLegacyIngress(body)
+		normalizedBody, normalized, err := compat.NormalizeOpenAIResponsesLegacyIngress(body)
 		if err != nil {
 			s.writeConvertedClientError(c, source, "", http.StatusBadRequest, "invalid_request_error", "", "Failed to parse request body")
 			return nil, apperror.BadRequest("MODEL_CAPABILITY_UNSUPPORTED", "Failed to parse request body").WithCause(err)
@@ -136,8 +137,8 @@ func (s *Gemini) ForwardConverted(
 	baseAttrs := attributes
 	targetProvider.Capabilities = &baseAttrs
 
-	adjusted := attributes.ForRequest(gatewayprovider.ModelRequestState(body))
-	dialect := gatewayprovider.ConversionDialect(ctx, targetProvider, adjusted, protocol.ProtocolGeminiGenerateContent)
+	adjusted := attributes.ForRequest(modelinput.ModelRequestState(body))
+	dialect := modelinput.ConversionDialect(ctx, targetProvider, adjusted, protocol.ProtocolGeminiGenerateContent)
 	if !dialect.StripEffort && gatewayprovider.ExecutionModelPolicy(targetProvider).ShouldStripWireEffort(ctx, originalModel) {
 		dialect.StripEffort = true
 	}
@@ -396,6 +397,7 @@ func (s *Gemini) handleConvertedHTTPFailure(
 		if source == protocol.ProtocolAnthropicMessages {
 			upstreamMsg := logredact.SanitizeUpstreamQueries(strings.TrimSpace(upstream.ExtractErrorMessage(respBody)))
 			c.Observe(ops.OpsUpstreamErrorEvent{
+				RuleBody:           respBody,
 				Platform:           targetProvider.Record.Platform,
 				ProviderID:         targetProvider.Record.ID,
 				ProviderName:       targetProvider.Record.Name,
@@ -421,6 +423,7 @@ func (s *Gemini) handleConvertedHTTPFailure(
 		}
 		upstreamMsg := logredact.SanitizeUpstreamQueries(strings.TrimSpace(upstream.ExtractErrorMessage(outcome.failover.ResponseBody)))
 		c.Observe(ops.OpsUpstreamErrorEvent{
+			RuleBody:           evBody,
 			Platform:           targetProvider.Record.Platform,
 			ProviderID:         targetProvider.Record.ID,
 			ProviderName:       targetProvider.Record.Name,
@@ -485,18 +488,9 @@ func (s *Gemini) classifyConvertedStreamFailure(
 	clientOutputStarted bool,
 ) (gemini.ConvertedStreamFailure, bool) {
 	body := streamErr.Body
-	if len(body) == 0 {
-		// Synthesize a typed Google error envelope from scalar fields when an
-		// upstream stream failure carried no raw JSON payload.
-		body = marshalSyntheticGoogleErrorBytes(streamErr.Status, streamErr.Message)
-	}
-	synthResp := &http.Response{
-		StatusCode: streamErr.Status,
-		Header:     upstreamHeaders.Clone(),
-		Body:       io.NopCloser(bytes.NewReader(body)),
-	}
-	defer func() { _ = synthResp.Body.Close() }()
-
+	// A local decoding failure has no provider event. Preserve the classified
+	// status separately until the selected client adapter builds its envelope.
+	synthResp := &http.Response{StatusCode: streamErr.Status, Header: upstreamHeaders.Clone()}
 	outcome := s.buildGeminiFailureOutcome(ctx, targetProvider, synthResp, body, mappedModel)
 	committed := clientOutputStarted
 	if !committed {
@@ -512,6 +506,7 @@ func (s *Gemini) classifyConvertedStreamFailure(
 		// Allow configured failover while only waiting heartbeats or staged
 		// non-semantic preamble frames have occurred on this attempt.
 		c.Observe(ops.OpsUpstreamErrorEvent{
+			RuleBody:           body,
 			Platform:           targetProvider.Record.Platform,
 			ProviderID:         targetProvider.Record.ID,
 			ProviderName:       targetProvider.Record.Name,
@@ -542,23 +537,20 @@ func (s *Gemini) classifyConvertedStreamFailure(
 	// Fall back to direct Output error methods when custom test wrappers omit
 	// ConvertedOutput; pre-output failures present once and report presented=true.
 	compatProto := geminiCompatProtocolForSource(source)
-	present := func(st int, errBody []byte) error {
-		if source == protocol.ProtocolAnthropicMessages {
-			return c.GeminiMappedError(targetProvider, st, requestID, errBody)
-		}
-		return c.GeminiOpenAICompatMappedError(targetProvider, st, requestID, errBody, compatProto)
-	}
 	if !clientOutputStarted {
 		var presented error
 		if customSkipped {
 			presented = c.GeminiCustomCodeSkippedError(targetProvider, streamErr.Status, requestID, body, func() {
-				fallback := marshalSyntheticGoogleErrorBytes(http.StatusInternalServerError, geminiCustomCodeSkippedClientMessage)
-				// Discard the companion error because GeminiCustomCodeSkippedError returns
-				// the canonical custom-code miss error to the outer caller.
-				_ = present(http.StatusInternalServerError, fallback)
+				if source == protocol.ProtocolAnthropicMessages {
+					_ = c.ClaudeError(http.StatusInternalServerError, "api_error", geminiCustomCodeSkippedClientMessage)
+				} else {
+					_ = c.GeminiOpenAICompatError(compatProto, http.StatusInternalServerError, "api_error", geminiCustomCodeSkippedClientMessage)
+				}
 			})
+		} else if source == protocol.ProtocolAnthropicMessages {
+			presented = c.GeminiMappedError(targetProvider, streamErr.Status, requestID, body)
 		} else {
-			presented = present(streamErr.Status, body)
+			presented = c.GeminiOpenAICompatMappedError(targetProvider, streamErr.Status, requestID, body, compatProto)
 		}
 		return gemini.ConvertedStreamFailure{
 			Status:  streamErr.Status,
@@ -585,32 +577,6 @@ func (s *Gemini) classifyConvertedStreamFailure(
 		Type:    "upstream_error",
 		Message: cleanMsg,
 	}, false
-}
-
-// marshalSyntheticGoogleErrorBytes encodes a minimal Google JSON error object
-// carrying code and message via encoding/json/v2 using private typed structs.
-// Encoding failures fall back to a static HTTP 502 error literal so policy
-// classifiers always receive valid JSON bytes.
-func marshalSyntheticGoogleErrorBytes(code int, message string) []byte {
-	// synthGoogleErrorBody carries numeric status and message inside a synthetic Google error object.
-	type synthGoogleErrorBody struct {
-		Code    int    `json:"code"`    // HTTP or Google status code
-		Message string `json:"message"` // sanitized diagnostic message
-	}
-	// synthGoogleErrorEnvelope wraps synthGoogleErrorBody under a top-level "error" member.
-	type synthGoogleErrorEnvelope struct {
-		Error synthGoogleErrorBody `json:"error"` // nested Google error payload
-	}
-	encoded, err := json.Marshal(synthGoogleErrorEnvelope{
-		Error: synthGoogleErrorBody{
-			Code:    code,
-			Message: message,
-		},
-	})
-	if err != nil {
-		return []byte(`{"error":{"code":502,"message":"Upstream stream failed"}}`)
-	}
-	return encoded
 }
 
 // writeConvertedClientError writes a client-protocol error response via
@@ -660,10 +626,10 @@ func extractConvertedGeminiEffort(
 	switch source {
 	case protocol.ProtocolOpenAIResponses:
 		eff := conversation.ExtractEffort(body, false, capability.NormalizeRecordedOpenAIEffortForModel, mappedModel, originalModel)
-		return gatewayprovider.ApplyThinkingEnabledFallbackWithResolution(eff, body, resolved, mappedModel)
+		return modelinput.ApplyThinkingEnabledFallbackWithResolution(eff, body, resolved, mappedModel)
 	case protocol.ProtocolOpenAIChatCompletions:
 		eff := conversation.ExtractEffort(body, true, capability.NormalizeRecordedOpenAIEffortForModel, mappedModel, originalModel)
-		return gatewayprovider.ApplyThinkingEnabledFallbackWithResolution(eff, body, resolved, mappedModel)
+		return modelinput.ApplyThinkingEnabledFallbackWithResolution(eff, body, resolved, mappedModel)
 	default:
 		if stripEffort && preStripEffort != "" {
 			return protocol.NormalizeClaudeOutputEffort(preStripEffort)

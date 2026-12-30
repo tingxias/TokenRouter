@@ -15,6 +15,8 @@ import (
 // OrderQueryStore supplies persisted order lists, audit history, and dashboard
 // inputs.
 type OrderQueryStore interface {
+	// RechargeSummary reads lifetime purchase flags and separate amounts since a boundary.
+	RechargeSummary(context.Context, int64, time.Time) (RechargeSummary, error)
 	// OrderAuditLogs returns audit rows for the supplied local order ID. The
 	// persistence adapter orders them by creation time; an error is distinct from
 	// an order with no audit rows.

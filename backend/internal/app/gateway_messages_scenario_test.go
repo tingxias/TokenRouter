@@ -22,6 +22,7 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/billing/pricing"
 	billingtestkit "github.com/TokenFlux/TokenRouter/internal/billing/testkit"
 	"github.com/TokenFlux/TokenRouter/internal/config"
+	conversationhttp "github.com/TokenFlux/TokenRouter/internal/gateway/conversation/httpapi"
 	gatewayhttp "github.com/TokenFlux/TokenRouter/internal/gateway/httpapi"
 	gatewayprovider "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/requeststate"
@@ -52,9 +53,9 @@ import (
 // gatewayExecutionProviderRows supplies grouped execution targets for Messages
 // preparation scenarios.
 type gatewayExecutionProviderRows struct {
-	// ExecutionProviderStore supplies unused reads; this fixture implements
+	// ProviderStore supplies unused reads; this fixture implements
 	// grouped candidate lookup for the Messages preparation paths exercised below.
-	gatewayprovider.ExecutionProviderStore
+	gatewaytestkit.ProviderStore
 
 	byGroup map[int64][]gatewayprovider.ExecutionProvider // grouped provider fixtures
 }
@@ -293,7 +294,7 @@ func newGatewaySessionLimitFixture(t *testing.T, providerType string, failover b
 		Logf:  logging.LegacyPrintf,
 		Event: logging.Event,
 	},
-	), gatewayhttp.SSEPingFormatClaude, 0), gatewayhttp.TextOptions{MaxBodyBytes: textOptions(cfg).MaxBodyBytes, MaxSwitches: 1}, newExecutionAvailabilityForTest(nil,
+	), gatewayhttp.SSEPingFormatClaude, 0), conversationhttp.TextOptions{MaxBodyBytes: textOptions(cfg).MaxBodyBytes, MaxSwitches: 1}, newExecutionAvailabilityForTest(nil,
 		nil, cfg), gatewayChoices,
 	)
 	key := &apikey.APIKey{

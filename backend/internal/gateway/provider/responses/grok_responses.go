@@ -208,6 +208,7 @@ func Forward(ctx context.Context, p Ports, o Options, in Input) (*gatewayexecuti
 					kind = "failover"
 				}
 				p.Observe(Notice{
+					RuleBody:           respBody,
 					Platform:           in.Platform,
 					ProviderID:         in.ProviderID,
 					ProviderName:       in.ProviderName,
@@ -293,6 +294,7 @@ func Forward(ctx context.Context, p Ports, o Options, in Input) (*gatewayexecuti
 		result.SearchCount = searchCount
 	}
 	if imageCount > 0 {
+		result.ImageReceipt = true
 		result.ImageCount = imageCount
 		result.ImageOutputSizes = imageOutputSizes
 	}

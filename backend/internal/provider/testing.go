@@ -28,9 +28,8 @@ import (
 // Execution writes through one guarded sink. Its first output failure cancels
 // the test context and is exposed even when a target ignores the write error.
 // The HTTP sink flushes successful emissions as they arrive. Background
-// aggregation accepts content and error events through JSON, normalizes their
-// text, and retains the last error message. The returned executor error and that
-// retained message jointly decide the stored test status.
+// aggregation preserves the same preview text. Test owns the success decision
+// for manual recovery, scheduled recovery and group availability.
 
 // TestRoute values identify execution families selected from provider metadata
 // before a prepared test request reaches its platform target.
@@ -52,14 +51,15 @@ const (
 
 // TestEvent is an SSE event emitted during provider testing.
 type TestEvent struct {
-	Type     string `json:"type"`                // event dispatch kind name
-	Text     string `json:"text,omitempty"`      // emitted test content fragment
-	Model    string `json:"model,omitempty"`     // test event model identifier
-	Status   string `json:"status,omitempty"`    // platform test status label
-	Code     string `json:"code,omitempty"`      // platform diagnostic code label
-	ImageURL string `json:"image_url,omitempty"` // image URL or data URL
-	AudioURL string `json:"audio_url,omitempty"` // audio URL or data URL for TTS playback
-	MimeType string `json:"mime_type,omitempty"` // image or audio MIME type
+	Type         string `json:"type"`                    // event dispatch kind name
+	Text         string `json:"text,omitempty"`          // emitted test content fragment
+	Model        string `json:"model,omitempty"`         // test event model identifier
+	Status       string `json:"status,omitempty"`        // platform test status label
+	Code         string `json:"code,omitempty"`          // platform diagnostic code label
+	ImageURL     string `json:"image_url,omitempty"`     // image URL or data URL
+	ThumbnailURL string `json:"thumbnail_url,omitempty"` // optional smaller preview of ImageURL
+	AudioURL     string `json:"audio_url,omitempty"`     // audio URL or data URL for TTS playback
+	MimeType     string `json:"mime_type,omitempty"`     // image or audio MIME type
 	// Data is included in JSON encoding of the whole event. Producers keep its
 	// mutable values stable during synchronous sink use; unsupported values make
 	// the background sink discard even otherwise usable content.
@@ -68,14 +68,25 @@ type TestEvent struct {
 	Error   string `json:"error,omitempty"`   // emitted test failure text
 }
 
-// DeepSeekToolTestInput carries optional tool-specific fields for standalone
-// DeepSeek OCR, TTS, and ASR connection tests.
+// DeepSeekSearchRegion preserves omitted edges for the provider's whole-image defaults.
+type DeepSeekSearchRegion struct {
+	XMin *float64 `json:"x_min,omitempty"`
+	YMin *float64 `json:"y_min,omitempty"`
+	XMax *float64 `json:"x_max,omitempty"`
+	YMax *float64 `json:"y_max,omitempty"`
+}
+
+// DeepSeekToolTestInput carries optional standalone tool probe parameters.
 type DeepSeekToolTestInput struct {
-	Purpose    string `json:"purpose,omitempty"`     // optional OCR purpose value
-	VoiceID    string `json:"voice_id,omitempty"`    // optional TTS voice identifier
-	FileBase64 string `json:"file_base64,omitempty"` // optional base64-encoded image, PDF, or audio bytes
-	FileName   string `json:"file_name,omitempty"`   // optional filename for multipart upload framing
-	MimeType   string `json:"mime_type,omitempty"`   // optional uploaded file MIME type
+	SearchType  string                `json:"search_type,omitempty" binding:"omitempty,oneof=text text_to_image image_to_image" jsonschema:"Search mode. Defaults to text. Only image_to_image accepts an image URL or file and optional region."`
+	ImageURL    string                `json:"image_url,omitempty"`    // HTTP(S) alternative to an inline search image
+	Region      *DeepSeekSearchRegion `json:"region,omitempty"`       // optional normalized search rectangle
+	NeedContent bool                  `json:"need_content,omitempty"` // request full Search result content
+	Purpose     string                `json:"purpose,omitempty"`      // optional OCR purpose value
+	VoiceID     string                `json:"voice_id,omitempty"`     // optional TTS voice identifier
+	FileBase64  string                `json:"file_base64,omitempty"`  // optional base64-encoded image, PDF, or audio bytes
+	FileName    string                `json:"file_name,omitempty"`    // optional filename for multipart upload framing
+	MimeType    string                `json:"mime_type,omitempty"`    // optional uploaded file MIME type
 }
 
 // TestRequest supplies provider selection and caller input for one synchronous
@@ -95,8 +106,8 @@ type TestRequest struct {
 	// SystemOneImages carries the caller's explicit TypeSafe image opt-in header.
 	// Scheduled probes leave it empty and retain their text-only request behavior.
 	SystemOneImages string
-	// DeepSeekTool supplies optional OCR purpose, TTS voice_id, or uploaded media
-	// bytes when Protocol selects a standalone DeepSeek tool endpoint.
+	// DeepSeekTool supplies optional search, media and speech parameters
+	// when Protocol selects a standalone DeepSeek tool endpoint.
 	DeepSeekTool *DeepSeekToolTestInput
 
 	ProviderID int64 // selected provider record identifier
@@ -125,6 +136,10 @@ type TestRequest struct {
 	// Originator: caller origin label
 	UserAgent, Originator string
 	Automatic             bool // automatic background probe indicator
+
+	// Recovery optionally collects the pre-test health window for a later
+	// authorized recovery. A caller owns this value for exactly one test.
+	Recovery *TestRecovery
 }
 
 // TestRoute identifies the platform execution family chosen for a prepared test.
@@ -220,21 +235,17 @@ type testGuardedSink struct {
 	// mu protects err and serializes writes through next. next and cancel are
 	// invoked while it is held, so those callbacks avoid reentering this guard; the
 	// first write failure stores err and closes later output admission.
-	mu     sync.Mutex         // sink output serialization lock
-	next   TestEventSink      // borrowed synchronous output sink
-	cancel context.CancelFunc // owning test context cancellation
-	err    error              // retained first output failure
+	mu       sync.Mutex         // sink output serialization lock
+	next     TestEventSink      // borrowed synchronous output sink
+	cancel   context.CancelFunc // owning test context cancellation
+	err      error              // retained first output failure
+	complete bool               // a successful terminal was delivered
+	failure  error              // first explicit provider failure, independent of sink errors
 }
 
-// testResultSink accumulates normalized content and the latest background error
-// event.
+// testResultSink collects normalized preview text under the guarded sink's lock.
 type testResultSink struct {
-	// mu protects texts and err across emission and result reads. Accepted content
-	// appends in lock order; each accepted error replaces err, including an empty
-	// message.
-	mu    sync.Mutex // result accumulation state lock
-	texts []string   // ordered accepted content fragments
-	err   string     // latest accepted error message
+	text strings.Builder
 }
 
 // NormalizeProviderTestType returns a lowercase known test kind after trimming
@@ -333,6 +344,7 @@ func NewTestService(loader TestLoader, options TestOptions) *TestService {
 // cooperation determines when that failure can finish execution. When errors.Is
 // cannot match the retained write error in the target result, Test joins that
 // error into the returned chain; a matching target result is returned unchanged.
+// @project-doc docs/operations/provider_maintenance.md#provider_test_completion
 func (s *TestService) Test(ctx context.Context, request TestRequest, sink TestEventSink) error {
 	if _, exists := usage.SystemRequestFromContext(ctx); !exists {
 		source := request.RequestSource
@@ -356,13 +368,27 @@ func (s *TestService) Test(ctx context.Context, request TestRequest, sink TestEv
 	defer cancel()
 	guarded := &testGuardedSink{next: sink, cancel: cancel}
 	err := s.execute(runCtx, request, guarded)
-	// A target may ignore a failed emission and return success or another error.
-	// Include the retained output failure so the caller can detect incomplete
-	// delivery.
-	if writeErr := guarded.failure(); writeErr != nil && !errors.Is(err, writeErr) {
+	// A nil execution error alone says nothing about the provider's terminal.
+	// Only a successful, delivered completion may restore a provider.
+	guarded.mu.Lock()
+	writeErr, failure, completed := guarded.err, guarded.failure, guarded.complete
+	guarded.mu.Unlock()
+	if writeErr != nil && !errors.Is(err, writeErr) {
 		return errors.Join(err, writeErr)
 	}
-	return err
+	if err != nil {
+		return err
+	}
+	if failure != nil {
+		return failure
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if !completed {
+		return s.fail(ctx, guarded, "Provider test ended without confirmed completion")
+	}
+	return nil
 }
 
 // execute validates test choices, loads one target, and passes it a prepared
@@ -589,15 +615,30 @@ func (s *testGuardedSink) Begin(ctx context.Context, commit bool) error {
 	return s.apply(func() error { return s.next.Begin(ctx, commit) })
 }
 
-// Emit forwards one event while output remains admitted and returns the first
-// failure. Keep mutable event data stable during the synchronous call; an
-// earlier failure suppresses this emission and returns its retained error.
+// Emit keeps the first explicit failure even if the target later emits
+// an empty error or reports success. A sink error still cancels execution.
 func (s *testGuardedSink) Emit(ctx context.Context, event TestEvent) error {
-	return s.apply(func() error { return s.next.Emit(ctx, event) })
+	return s.apply(func() error {
+		if s.failure != nil {
+			return nil
+		}
+		switch event.Type {
+		case "error", "test_complete":
+			if event.Type == "test_complete" && event.Success {
+				if s.complete {
+					return nil
+				}
+				s.complete = true
+			} else {
+				if strings.TrimSpace(event.Error) == "" {
+					event.Error = "Provider test failed"
+				}
+				s.failure = errors.New(event.Error)
+			}
+		}
+		return s.next.Emit(ctx, event)
+	})
 }
-
-// failure returns the first output error recorded by this guard.
-func (s *testGuardedSink) failure() error { s.mu.Lock(); defer s.mu.Unlock(); return s.err }
 
 // RunTestBackground collects a default-mode automatic test for the provider and
 // model. It supplies empty prompt and user agent, and execution failures become
@@ -612,85 +653,42 @@ func (s *TestService) RunTestBackground(ctx context.Context, id int64, model str
 // before and after Test; latency is their difference in whole milliseconds. Test
 // failures are represented in result data with a nil Go error.
 //
-// Collected content is concatenated, and the last accepted error event supplies
-// the message. A later empty error clears an earlier message when execution
-// returns nil; any returned execution error still selects failed status and
-// supplies its text if that message is empty. Image and completion events
-// contribute no response text or status decision to this collector.
+// Only Test decides whether recovery is allowed. The collector keeps partial
+// content independently of the error returned by the provider or its sink.
 func (s *TestService) RunTestBackgroundRequest(ctx context.Context, request TestRequest) (*ScheduledTestResult, error) {
 	started := s.options.Now()
 	sink := &testResultSink{}
 	request.Mode = ProviderTestModeDefault
 	request.Automatic = true
+	var recovery TestRecovery
+	request.Recovery = &recovery
 	testErr := s.Test(ctx, request, sink)
 	finished := s.options.Now()
-	text, message := sink.result()
-	status := "success"
-	if testErr != nil || message != "" {
+	status, message := "success", ""
+	if testErr != nil {
 		status = "failed"
-		// Use returned executor error text when the retained message is empty, so
-		// failed results report whichever diagnostic the executor actually supplied.
-		if message == "" && testErr != nil {
-			message = testErr.Error()
-		}
+		message = testErr.Error()
 	}
-	return &ScheduledTestResult{Status: status, ResponseText: text, ErrorMessage: message, LatencyMs: finished.Sub(started).Milliseconds(), StartedAt: started, FinishedAt: finished}, nil
+	return &ScheduledTestResult{recovery: recovery, Status: status, ResponseText: sink.text.String(), ErrorMessage: message, LatencyMs: finished.Sub(started).Milliseconds(), StartedAt: started, FinishedAt: finished}, nil
 }
 
 // Begin accepts stream preparation because background results require no HTTP
 // metadata.
 func (*testResultSink) Begin(context.Context, bool) error { return nil }
 
-// Emit collects content and error events after JSON encoding and decoding. Other
-// event kinds and encoding failures are accepted with a nil error and contribute
-// nothing. The whole event is encoded, so unsupported Data can discard an
-// otherwise usable text fragment.
-//
-// The JSON round trip substitutes invalid UTF-8 before text is accumulated,
-// matching the string normalization of wire decoding. Accepted nonempty content
-// appends under the result mutex. An accepted error replaces the previous
-// message even when empty, and the sink supplies no execution error for a
-// dropped event; the background method combines accepted messages with the
-// target error.
+// Emit retains content representable on the preview wire, including JSON
+// normalization of invalid UTF-8. Failure events are handled by the guard.
 func (s *testResultSink) Emit(_ context.Context, event TestEvent) error {
-	if event.Type != "content" && event.Type != "error" {
+	if event.Type != "content" {
 		return nil
 	}
-	// Round-trip the whole event before accumulating text so UTF-8 replacement
-	// follows JSON decoding and unencodable payload data cannot contribute a
-	// partial text event.
 	raw, err := json.Marshal(event)
 	if err != nil {
 		return nil
 	}
 	var wire TestEvent
-	// Discard failed wire decoding with a successful sink return, leaving earlier
-	// accumulated content and error state available for the background result
-	// decision.
-	if json.Unmarshal(raw, &wire) != nil {
-		return nil
-	}
-	// Change content and the retained error under one mutex so result reads observe
-	// accepted events coherently; a later empty error deliberately replaces an
-	// earlier message.
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	switch wire.Type {
-	case "content":
-		if wire.Text != "" {
-			s.texts = append(s.texts, wire.Text)
-		}
-	case "error":
-		s.err = wire.Error
+	if json.Unmarshal(raw, &wire) == nil {
+		_, _ = s.text.WriteString(wire.Text)
 	}
 	return nil
-}
-
-// result returns concatenated accepted content and the latest accepted error
-// message. It reads both under the accumulation mutex; an empty error can mean
-// no error event or a later event that cleared the message.
-func (s *testResultSink) result() (string, string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return strings.Join(s.texts, ""), s.err
 }

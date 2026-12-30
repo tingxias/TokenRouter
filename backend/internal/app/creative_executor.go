@@ -10,7 +10,7 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/creative"
 	creativeprovider "github.com/TokenFlux/TokenRouter/internal/creative/provider"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/errorpolicy"
-	gatewayhttp "github.com/TokenFlux/TokenRouter/internal/gateway/httpapi"
+	gatewayexchange "github.com/TokenFlux/TokenRouter/internal/gateway/httpapi/exchange"
 	gatewayimage "github.com/TokenFlux/TokenRouter/internal/gateway/image"
 	gatewayprovider "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/provider/generatecontent"
@@ -22,7 +22,6 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/protocol"
 	"github.com/TokenFlux/TokenRouter/internal/provider"
 	"github.com/TokenFlux/TokenRouter/internal/provider/modelrules"
-	provideradapter "github.com/TokenFlux/TokenRouter/internal/provider/provider"
 	"github.com/TokenFlux/TokenRouter/internal/routing"
 )
 
@@ -217,13 +216,11 @@ func provideCreativeExecutor(
 // unset, and MaxSwitches defaults to three when unconfigured.
 func provideImageDependencies(
 	cfg *config.Config,
-	auxiliary *gatewayhttp.OpenAIAuxiliary,
-	imageExecutor *gatewayhttp.OpenAIImagesExecutor,
-	grokExec *gatewayhttp.GrokExecutor,
+	imageExecutor *gatewayexchange.OpenAIImagesExecutor,
+	grokExec *gatewayexchange.GrokExecutor,
 	grokProber *provider.GrokQuotaService,
 	geminiForward *generatecontent.Gemini,
 	tokens *provider.GeminiTokenSource,
-	_ *provideradapter.UpstreamHealth,
 	errorRules *errorpolicy.ErrorPassthroughService,
 	opsService *ops.OpsService,
 	opsQueue *ops.ErrorLogQueue,
@@ -246,8 +243,8 @@ func provideImageDependencies(
 	if activity != nil {
 		out.Enter = activity.Enter
 	}
-	if auxiliary != nil && auxiliary.Requests != nil {
-		requests := auxiliary.Requests
+	if imageExecutor != nil && imageExecutor.Requests != nil {
+		requests := imageExecutor.Requests
 		out.Requests = requests
 		out.ImageResponses = requests.BuildImageResponses
 		out.Credentials = requests.Credentials
@@ -272,10 +269,10 @@ func provideImageDependencies(
 }
 
 // provideImageConversion binds the client-facing codec and heartbeat settings.
-func provideImageConversion(cfg *config.Config, targets *images.Dependencies, attributes *routing.ModelAttributeService) *gatewayhttp.ImageConversion {
+func provideImageConversion(cfg *config.Config, targets *images.Dependencies, attributes *routing.ModelAttributeService) *gatewayexchange.ImageConversion {
 	deps := *targets
 	deps.Attributes = attributes
-	out := &gatewayhttp.ImageConversion{Dependencies: deps}
+	out := &gatewayexchange.ImageConversion{Dependencies: deps}
 	if cfg != nil {
 		out.Keepalive = time.Duration(cfg.Gateway.Images.StreamKeepaliveIntervalSeconds) * time.Second
 	}

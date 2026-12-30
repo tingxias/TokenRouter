@@ -3,7 +3,10 @@ package postgres
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"time"
+
+	"github.com/lib/pq"
 
 	infrapostgres "github.com/TokenFlux/TokenRouter/internal/infra/postgres"
 	"github.com/TokenFlux/TokenRouter/internal/usage"
@@ -26,6 +29,27 @@ import (
 // overwriting concurrent live progress.
 
 const (
+	// Daily writes and the history repair check must compare the same keys
+	// and metrics. PostgreSQL supplies computed_at on insertion.
+	dailyRollupColumns = `
+			bucket_date, user_id, billing_user_id, team_id, api_key_id, group_id,
+			requested_model, request_type, stream, billing_type, billing_mode,
+			platform, inbound_endpoint, request_source, total_requests, input_tokens, output_tokens,
+			cache_creation_tokens, cache_read_tokens, total_cost, actual_cost,
+			provider_cost, total_duration_ms, duration_count, incomplete_cost_requests`
+	dailyRollupFromHours = `
+		SELECT
+			(bucket_start AT TIME ZONE 'UTC')::date,
+			user_id, billing_user_id, team_id, api_key_id, group_id,
+			requested_model, request_type, stream, billing_type, billing_mode,
+			platform, inbound_endpoint, request_source,
+			SUM(total_requests), SUM(input_tokens), SUM(output_tokens),
+			SUM(cache_creation_tokens), SUM(cache_read_tokens), SUM(total_cost),
+			SUM(actual_cost), SUM(provider_cost), SUM(total_duration_ms), SUM(duration_count), SUM(incomplete_cost_requests)
+		FROM usage_analytics_hourly
+		WHERE bucket_start >= $1 AND bucket_start < $2
+		GROUP BY 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14`
+
 	// usageAnalyticsRawDimensionsSQL supplies the ordered dimensions shared by
 	// hourly insertion and combined raw queries; callers alias usage_logs as ul.
 	// Missing payer IDs use the actor, absent team/group IDs become zero, and the
@@ -121,24 +145,27 @@ func (r *AggregationStore) aggregateUsageAnalyticsRange(ctx context.Context, sta
 	if scanEnd.After(hourEnd) {
 		scanEnd = hourEnd
 	}
-	// Use one database transaction for each replacement sequence; caller-supplied
-	// executors must provide the transaction holding their own delete and insert
-	// together.
-	if db, ok := r.sql.(*sql.DB); ok {
-		tx, err := db.BeginTx(ctx, nil)
-		if err != nil {
-			return err
-		}
-		txRepo := NewAggregationStoreWithSQL(tx, r.calendar)
-		if err := txRepo.aggregateUsageAnalyticsRangeInTx(ctx, hourStart, hourEnd, scanEnd, rebuildDaily); err != nil {
-			// Roll back the earlier replacement phases after a write fails; return that
-			// write error as the operation result even if rollback fails.
-			_ = tx.Rollback()
-			return err
-		}
-		return tx.Commit()
+	return r.withRollupTransaction(ctx, func(store *AggregationStore) error {
+		return store.aggregateUsageAnalyticsRangeInTx(ctx, hourStart, hourEnd, scanEnd, rebuildDaily)
+	})
+}
+
+// withRollupTransaction commits the entire bucket replacement together.
+// Transaction-backed executors keep their caller's transaction boundary.
+func (r *AggregationStore) withRollupTransaction(ctx context.Context, write func(*AggregationStore) error) error {
+	db, ok := r.sql.(*sql.DB)
+	if !ok {
+		return write(r)
 	}
-	return r.aggregateUsageAnalyticsRangeInTx(ctx, hourStart, hourEnd, scanEnd, rebuildDaily)
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := write(NewAggregationStoreWithSQL(tx)); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // aggregateUsageAnalyticsRangeInTx replaces hourly dimensions from raw
@@ -240,24 +267,9 @@ func (r *AggregationStore) RebuildUsageAnalyticsDailyRange(ctx context.Context, 
 	if !dayEnd.After(dayStart) {
 		return nil
 	}
-	// Use one database transaction for each replacement sequence; caller-supplied
-	// executors must provide the transaction holding their own delete and insert
-	// together.
-	if db, ok := r.sql.(*sql.DB); ok {
-		tx, err := db.BeginTx(ctx, nil)
-		if err != nil {
-			return err
-		}
-		txRepo := NewAggregationStoreWithSQL(tx, r.calendar)
-		if err := txRepo.rebuildUsageAnalyticsDailyRangeInTx(ctx, dayStart, dayEnd); err != nil {
-			// Roll back the earlier replacement phases after a write fails; return that
-			// write error as the operation result even if rollback fails.
-			_ = tx.Rollback()
-			return err
-		}
-		return tx.Commit()
-	}
-	return r.rebuildUsageAnalyticsDailyRangeInTx(ctx, dayStart, dayEnd)
+	return r.withRollupTransaction(ctx, func(store *AggregationStore) error {
+		return store.rebuildUsageAnalyticsDailyRangeInTx(ctx, dayStart, dayEnd)
+	})
 }
 
 // rebuildUsageAnalyticsDailyRangeInTx replaces daily dimensions from hourly
@@ -278,32 +290,13 @@ func (r *AggregationStore) rebuildUsageAnalyticsDailyRangeInTx(ctx context.Conte
 	`, dayStart, dayEnd); err != nil {
 		return err
 	}
-	_, err := r.sql.ExecContext(ctx, `
-		INSERT INTO usage_analytics_daily (
-			bucket_date, user_id, billing_user_id, team_id, api_key_id, group_id,
-			requested_model, request_type, stream, billing_type, billing_mode,
-			platform, inbound_endpoint, request_source, total_requests, input_tokens, output_tokens,
-			cache_creation_tokens, cache_read_tokens, total_cost, actual_cost,
-			provider_cost, total_duration_ms, duration_count, incomplete_cost_requests, computed_at
-		)
-		SELECT
-			(bucket_start AT TIME ZONE 'UTC')::date,
-			user_id, billing_user_id, team_id, api_key_id, group_id,
-			requested_model, request_type, stream, billing_type, billing_mode,
-			platform, inbound_endpoint, request_source,
-			SUM(total_requests), SUM(input_tokens), SUM(output_tokens),
-			SUM(cache_creation_tokens), SUM(cache_read_tokens), SUM(total_cost),
-			SUM(actual_cost), SUM(provider_cost), SUM(total_duration_ms), SUM(duration_count), SUM(incomplete_cost_requests), NOW()
-		FROM usage_analytics_hourly
-		WHERE bucket_start >= $1 AND bucket_start < $2
-		GROUP BY 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14
-	`, dayStart, dayEnd)
+	_, err := r.sql.ExecContext(ctx, `INSERT INTO usage_analytics_daily (`+dailyRollupColumns+`)`+dailyRollupFromHours, dayStart, dayEnd)
 	return err
 }
 
 // truncateUsageAnalyticsDay returns midnight for the UTC date containing
 // value's instant. Its result supplies multidimensional daily bounds
-// independently of the Calendar timezone used by dashboard aggregation.
+// independently of the display timezone used by dashboard queries.
 func truncateUsageAnalyticsDay(value time.Time) time.Time {
 	value = value.UTC()
 	return time.Date(value.Year(), value.Month(), value.Day(), 0, 0, 0, 0, time.UTC)
@@ -451,7 +444,7 @@ func (r *AggregationStore) ApplyUsageAnalyticsState(ctx context.Context, change 
 		// An early lock, merge, or save error leaves the transaction open. Deferred
 		// rollback releases it while the primary operation error remains returned.
 		defer func() { _ = tx.Rollback() }()
-		next, err := NewAggregationStoreWithSQL(tx, r.calendar).applyUsageAnalyticsStateInTx(ctx, change)
+		next, err := NewAggregationStoreWithSQL(tx).applyUsageAnalyticsStateInTx(ctx, change)
 		if err != nil {
 			return nil, err
 		}
@@ -465,8 +458,9 @@ func (r *AggregationStore) ApplyUsageAnalyticsState(ctx context.Context, change 
 
 // applyUsageAnalyticsStateInTx locks and reads the singleton before merging
 // fields owned by change.Kind. The caller supplies a transaction keeping FOR
-// UPDATE effective through the save. A missing singleton or rejected manual
-// target/cursor comparison ends the operation before replacement.
+// UPDATE effective through the save. A restore excluding usage data can omit
+// the singleton. Recreate it only on a confirmed missing row, then lock the
+// winner of concurrent initialization.
 //
 // Reading after the lock gives the merge current live and manual fields.
 // SaveUsageAnalyticsAggregationState then replaces the whole row using that
@@ -475,11 +469,17 @@ func (r *AggregationStore) ApplyUsageAnalyticsState(ctx context.Context, change 
 // belongs to the caller.
 func (r *AggregationStore) applyUsageAnalyticsStateInTx(ctx context.Context, change usage.AnalyticsStateChange) (*usage.UsageAnalyticsAggregationState, error) {
 	var id int64
-	// Acquire the singleton lock before reading field ownership inputs so another
-	// state writer cannot replace the observed manual target during this
-	// transaction.
-	if err := infrapostgres.ScanSingleRow(ctx, r.sql, "SELECT id FROM usage_analytics_aggregation_state WHERE id=1 FOR UPDATE", nil, &id); err != nil {
-		return nil, err
+	const lock = "SELECT id FROM usage_analytics_aggregation_state WHERE id=1 FOR UPDATE"
+	if err := infrapostgres.ScanSingleRow(ctx, r.sql, lock, nil, &id); err != nil {
+		if !errors.Is(err, sql.ErrNoRows) {
+			return nil, err
+		}
+		if _, err := r.sql.ExecContext(ctx, "INSERT INTO usage_analytics_aggregation_state (id) VALUES (1) ON CONFLICT (id) DO NOTHING"); err != nil {
+			return nil, err
+		}
+		if err := infrapostgres.ScanSingleRow(ctx, r.sql, lock, nil, &id); err != nil {
+			return nil, err
+		}
 	}
 	current, err := r.GetUsageAnalyticsAggregationState(ctx)
 	if err != nil {
@@ -493,4 +493,63 @@ func (r *AggregationStore) applyUsageAnalyticsStateInTx(ctx context.Context, cha
 		return nil, err
 	}
 	return &next, nil
+}
+
+// canExtendDailyRollup checks that every saved dimension and its counters
+// can be reproduced before repairing any hours. A retention increase cannot
+// bring back expired input. Comparing after filling gaps could hide a loss
+// in one hour behind new traffic in another.
+func (r *AggregationStore) canExtendDailyRollup(ctx context.Context, start, end time.Time) (bool, error) {
+	var covered bool
+	err := infrapostgres.ScanSingleRow(ctx, r.sql, `
+		SELECT NOT EXISTS (
+			SELECT `+dailyRollupColumns+` FROM usage_analytics_daily WHERE bucket_date = $3::date
+			EXCEPT
+			`+dailyRollupFromHours+`
+		)`, []any{start, end, start.Format(time.DateOnly)}, &covered)
+	return covered, err
+}
+
+// RepairUsageAnalyticsDay fills absent hours under the scheduler lease.
+// Preserve existing daily history when the surviving hours cannot account
+// for it. Explicit deletion repair has its own replacement semantics.
+// @project-doc docs/operations/pre_aggregation.md#usage_state_ownership
+func (r *AggregationStore) RepairUsageAnalyticsDay(ctx context.Context, day time.Time, rawRetained bool) error {
+	start := truncateUsageAnalyticsDay(day)
+	end := start.AddDate(0, 0, 1)
+	// Probe raw data only for absent hours. A partial restore can leave
+	// other hours with valid buckets but no logs, so keep those untouched.
+	var gaps pq.Int64Array
+	var missingDay bool
+	err := infrapostgres.ScanSingleRow(ctx, r.sql, `
+		SELECT ARRAY(
+			SELECT n FROM generate_series(0, 23) AS hours(n)
+			WHERE $4::boolean
+			  AND NOT EXISTS (SELECT 1 FROM usage_analytics_hourly
+			                  WHERE bucket_start = $1::timestamptz + n * interval '1 hour')
+			  AND EXISTS (SELECT 1 FROM usage_logs
+			              WHERE created_at >= $1::timestamptz + n * interval '1 hour'
+			                AND created_at < $1::timestamptz + (n + 1) * interval '1 hour')
+		), NOT EXISTS (SELECT 1 FROM usage_analytics_daily WHERE bucket_date = $3::date)
+		   AND EXISTS (SELECT 1 FROM usage_analytics_hourly WHERE bucket_start >= $1 AND bucket_start < $2)`,
+		[]any{start, end, start.Format(time.DateOnly), rawRetained}, &gaps, &missingDay)
+	if err != nil || len(gaps) == 0 && !missingDay {
+		return err
+	}
+	return r.withRollupTransaction(ctx, func(store *AggregationStore) error {
+		replaceDay, err := store.canExtendDailyRollup(ctx, start, end)
+		if err != nil {
+			return err
+		}
+		for _, offset := range gaps {
+			hour := start.Add(time.Duration(offset) * time.Hour)
+			if err := store.AggregateUsageAnalyticsHourlyRange(ctx, hour, hour.Add(time.Hour)); err != nil {
+				return err
+			}
+		}
+		if !replaceDay {
+			return nil
+		}
+		return store.rebuildUsageAnalyticsDailyRangeInTx(ctx, start, end)
+	})
 }

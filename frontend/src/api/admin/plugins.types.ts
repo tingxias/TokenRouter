@@ -39,6 +39,7 @@ export interface PluginTaskStatus {
 
 /** PluginInstallation exposes persisted administrative intent without secret values or paths. */
 export interface PluginInstallation {
+  page_locations?: Record<string, { path?: string; aliases?: string[] }> // Current page overrides and retained redirects.
   plugin_id: string // Publisher-qualified plugin installation identity.
   version: string // Accepted installed release version.
   source: 'index' | 'upload' | 'dev' // Accepted package distribution source.
@@ -81,12 +82,14 @@ export interface PluginUploadPreview {
 
 /** PluginInstallInput selects one distribution source and confirms the requested capabilities. */
 export interface PluginInstallInput {
+  page_paths?: Record<string, string> // Optional initial addresses by page ID.
   source: 'upload' | 'index' // Selected package distribution source.
   upload_token?: string // Staged upload reference when uploading.
   index_id?: number // Selected distribution index identifier.
   plugin_id?: string // Catalog-selected plugin installation identity.
   version?: string // Catalog-selected release semantic version.
   accept_permissions: string[] // Explicitly confirmed host capability names.
+  unlimited_credit?: boolean // Apply the reviewed unlimited credit policy on first install only.
   enable: boolean // Start after required configuration exists.
   ignore_host_version?: boolean // Skip minimum and maximum gateway versions.
   force?: boolean // Replace the same installed plugin ID.
@@ -105,6 +108,18 @@ export interface PluginConfig {
   values: Record<string, PluginConfigValue> // Ordinary values and secret-presence markers.
 }
 
+/** PluginStorageQuota caps retained KV keys and charged JSONB text plus key bytes. */
+export interface PluginStorageQuota {
+  max_keys: number // Key-count ceiling for this namespace.
+  max_bytes: number // Byte ceiling, in whole bytes.
+}
+
+/** PluginStorage includes current usage, which is never accepted in a write. */
+export interface PluginStorage extends PluginStorageQuota {
+  used_keys: number // Physical keys, including expired rows awaiting cleanup.
+  used_bytes: number // Charged key and JSONB text bytes.
+}
+
 /** PluginLimits contains fully resolved spending, entitlement, and email allowances. */
 export interface PluginLimits {
   wallet: PluginWalletLimits // Direct balance adjustment allowances.
@@ -119,6 +134,9 @@ export interface PluginWalletLimits {
   max_credit_per_user_per_day: number // Daily credit allowance per recipient.
   max_credit_per_day: number // Daily aggregate credit amount allowance.
   max_debit_per_op: number // Maximum debit amount per operation.
+  unlimited_credit_per_op?: boolean // Suspend the single-credit limit.
+  unlimited_credit_per_user_per_day?: boolean // Suspend the daily recipient limit.
+  unlimited_credit_per_day?: boolean // Suspend the aggregate daily limit.
 }
 
 /** PluginRedeemLimits caps face values, counts, plans, and frozen subscription days. */

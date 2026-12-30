@@ -11,7 +11,7 @@ import {
   readSource,
 } from './helpers/sourceSyntax'
 
-// surfaceTheme.spec.ts verifies the unified light and dark surface, Dual-Ink,
+// surfaceTheme.spec.ts verifies the unified light and dark surface, neutral ink,
 // border-calibration, link-underline, and empty-state contracts across Tailwind
 // configuration, global and secondary stylesheets, and plugin variables. It enforces
 // single declarations for every semantic surface and ink tier, preserves fixed brand
@@ -47,9 +47,9 @@ const SURFACE_TIERS = [
 // and exact RGB triplets for light and dark themes.
 const INK_TIERS = [
   ['DEFAULT', '--ink-primary-rgb', '--ink-primary', '24 24 27', '250 250 250'],
-  ['ui', '--ink-ui-rgb', '--ink-ui', '45 79 104', '222 224 226'],
-  ['secondary', '--ink-secondary-rgb', '--ink-secondary', '66 97 119', '161 161 170'],
-  ['muted', '--ink-muted-rgb', '--ink-muted', '122 147 166', '139 139 148'],
+  ['ui', '--ink-ui-rgb', '--ink-ui', '63 63 70', '222 224 226'],
+  ['secondary', '--ink-secondary-rgb', '--ink-secondary', '91 91 100', '161 161 170'],
+  ['muted', '--ink-muted-rgb', '--ink-muted', '111 111 120', '139 139 148'],
 ] as const
 
 describe('surface theme', () => {
@@ -134,6 +134,87 @@ describe('surface theme', () => {
     )
   })
 
+  // Hover must not outrank a selected button, tab or checkbox label.
+  it('keeps chip geometry stable and shares the navigation tint with pages and date pickers', () => {
+    expect(cssRules(parsedStyle, '.choice-chip').flatMap(applyTokens)).toEqual(
+      expect.arrayContaining(['border', 'border-black/8', 'bg-surface', 'dark:border-dark-600']),
+    )
+    const hover = ".choice-chip:where(:hover:not(:disabled, [aria-disabled='true']))"
+    expect(cssRules(parsedStyle, hover).flatMap(applyTokens)).toContain('bg-surface-hover')
+    const navigation = cssRules(parsedStyle, '.sidebar-link-active').flatMap(applyTokens)
+    const tint = [
+      'bg-primary-100',
+      'text-primary-700',
+      'dark:bg-primary-500/8',
+      'dark:text-primary-500',
+    ]
+    expect(navigation).toEqual(expect.arrayContaining(tint))
+    for (const selector of [
+      ".choice-chip[aria-pressed='true']",
+      ".choice-chip[aria-selected='true']",
+      '.choice-chip:has(> input:checked)',
+      ".pagination-page-button[aria-current='page']",
+      ".date-picker-preset[aria-pressed='true']",
+    ]) {
+      expect(cssRules(parsedStyle, selector).flatMap(applyTokens).sort()).toEqual(
+        [...tint, 'border-primary-200', 'dark:border-primary-500/20'].sort(),
+      )
+    }
+    const preset = cssRules(parsedStyle, '.date-picker-preset').flatMap(applyTokens)
+    expect(preset).toContain('max-sm:border')
+    expect(preset).not.toContain('border')
+    for (const selector of [
+      ".date-picker-day[aria-pressed='true']",
+      ".date-time-picker-option[aria-selected='true']",
+    ]) {
+      expect(cssRules(parsedStyle, selector).flatMap(applyTokens).sort()).toEqual([...tint].sort())
+    }
+  })
+
+  it('balances the space of an unchecked chip without moving calendar labels', () => {
+    const unchecked = ".choice-chip[aria-pressed='false']"
+    expect(cssRules(parsedStyle, '.choice-chip:has(> .choice-check)').flatMap(applyTokens)).toEqual(
+      ['gap-1'],
+    )
+    expect(cssRules(parsedStyle, `${unchecked} > .choice-check`).flatMap(applyTokens)).toEqual([
+      'hidden',
+    ])
+    for (const side of ['before', 'after']) {
+      const spacer = cssRules(parsedStyle, `${unchecked}:has(> .choice-check)::${side}`)
+      expect(spacer.flatMap(applyTokens)).toEqual(['w-1', 'shrink-0'])
+      expect(spacer.flatMap((rule) => declarations(rule, 'content'))).toEqual(["''"])
+    }
+    expect(
+      cssRules(parsedStyle, ".date-picker-preset[aria-pressed='false'] > .choice-check").flatMap(
+        applyTokens,
+      ),
+    ).toEqual(['invisible'])
+  })
+
+  // Show the applied count without changing the toolbar button's border in either theme.
+  it('keeps the active filter border neutral and highlights the count', () => {
+    const { styles } = parseVue('components/common/FilterDropdown.vue')
+    for (const sheet of [parsedStyle, styles]) {
+      const active = cssRules(sheet, '.filter-trigger-active').flatMap(applyTokens)
+      expect(active.filter((token) => /(^|:)border(-|$)/.test(token))).toEqual([])
+    }
+    expect(cssRules(styles, '.filter-trigger-count').flatMap(applyTokens)).toContain(
+      'bg-primary-600',
+    )
+  })
+
+  // Large selections must leave the card surface and typography untouched.
+  it('matches the selected card outline to its sparkline without tinting the card', () => {
+    const edge = ['border-primary-600', 'dark:border-primary-500']
+    expect(cssRules(parsedStyle, '.choice-card-selected').flatMap(applyTokens)).toEqual(edge)
+    expect(cssRules(parsedStyle, '.choice-sparkline').flatMap(applyTokens)).toEqual(
+      expect.arrayContaining(['text-gray-400', 'dark:text-dark-500']),
+    )
+    expect(
+      cssRules(parsedStyle, '.choice-card-selected .choice-sparkline').flatMap(applyTokens),
+    ).toEqual(['text-primary-600', 'dark:text-primary-500'])
+  })
+
   // Same-tier containers, table headers, and interactive controls must all resolve
   // to the primary surface token so peer elements never display mismatched shades.
   it.each([
@@ -150,25 +231,30 @@ describe('surface theme', () => {
     expect(cssRules(parsedStyle, selector).flatMap(applyTokens)).toContain('bg-surface')
   })
 
-  // Buttons, the global search trigger and closed pickers share the field
-  // hover fill. A second border or shadow change would amplify the contrast.
-  it('keeps neutral control borders stable on hover and distinct when expanded', () => {
+  // Moving the pointer from a trigger into its panel should retain the
+  // hover fill without introducing a stronger border or shadow.
+  it('shares one fill for hovered and expanded neutral controls', () => {
     const [hover] = cssRules(parsedStyle, '.input:read-write:hover:not(:focus)')
     expect(applyTokens(hover)).toEqual(['bg-surface-hover'])
     const selector = hover.selectors.find((item) => item.startsWith(':is('))
-    for (const control of ['.btn-secondary', '.control-surface', '.input-trigger']) {
+    expect(selector).toContain(":is(:hover, [aria-expanded='true'])")
+    expect(selector).toContain(':disabled')
+    expect(selector).toContain("[aria-disabled='true']")
+    expect(selector).toContain("[aria-selected='true']")
+    const controls = ['.btn-secondary', '.control-surface', '.input-trigger']
+    for (const control of controls) {
       expect(selector).toContain(control)
       expect(
         cssRules(parsedStyle, control)
           .flatMap(applyTokens)
           .filter((token) => token.includes('hover:')),
       ).toEqual([])
-      expect(
-        cssRules(parsedStyle, `${control}:where([aria-expanded='true'])`).flatMap(applyTokens),
-      ).toEqual(['border-black/[0.22]', 'dark:border-dark-400/80'])
     }
-    expect(selector).toContain(':disabled')
-    expect(selector).toContain("[aria-expanded='true']")
+    parsedStyle.walkRules(/aria-expanded/, (rule) => {
+      if (controls.some((control) => rule.selector.includes(control))) {
+        expect(applyTokens(rule)).toEqual(['bg-surface-hover'])
+      }
+    })
     const trigger = parseVue('components/layout/search/GlobalSearchTrigger.vue').elements.find(
       (element) => attribute(element, 'data-testid') === 'global-search-trigger',
     )
@@ -221,7 +307,7 @@ describe('surface theme', () => {
     expect(cssRules(parsedStyle, '.code').flatMap(applyTokens)).toEqual(
       expect.arrayContaining([
         'bg-primary-100',
-        'dark:bg-surface-subtle',
+        'dark:bg-primary-600/10',
         'text-primary-700',
         'dark:text-primary-300',
       ]),

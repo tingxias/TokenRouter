@@ -14,6 +14,8 @@ import (
 	gatewayexecution "github.com/TokenFlux/TokenRouter/internal/gateway/execution"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/failover"
 	gatewayprovider "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/provider/compat"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/provider/modelinput"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/requeststate"
 	"github.com/TokenFlux/TokenRouter/internal/pkg/apperror"
 	"github.com/TokenFlux/TokenRouter/internal/protocol"
@@ -106,8 +108,8 @@ type ConvertedAnthropicPorts interface {
 	// a non-nil failover error when outer provider switching is permitted. Nil
 	// returns proceed to final client error presentation.
 	FailoverHTTP(ctx context.Context, resp *http.Response, body []byte, msg, model string) error
-	// MapStatus maps upstream HTTP statuses >= 500 to 502 while preserving 4xx statuses for client error output.
-	MapStatus(status int) int
+	// WriteRejection applies display rules for a non-recoverable HTTP failure.
+	WriteRejection(protocol.ProtocolID, int, []byte, string)
 	// ResponsesEffort extracts normalized OpenAI Responses reasoning effort from
 	// client bytes for the first recognized model candidate. Absent or disabled
 	// effort controls return nil.
@@ -158,44 +160,16 @@ func ForwardConvertedAnthropic(
 	profile := p.Profile()
 	startTime := time.Now()
 
-	if source == protocol.ProtocolOpenAIResponses {
-		normalizedBody, normalized, err := gatewayprovider.NormalizeOpenAIResponsesLegacyIngress(body)
-		if err != nil {
-			p.SourceError(source, http.StatusBadRequest, "invalid_request_error", "Failed to parse request body")
-			return nil, apperror.BadRequest("MODEL_CAPABILITY_UNSUPPORTED", "Failed to parse request body").WithCause(err)
-		}
-		if normalized {
-			body = normalizedBody
-		}
+	body, clientInfo, err := conversation.InspectMessagesInput(source, body, requeststate.ClientModelFromContext(ctx), compat.NormalizeOpenAIResponsesLegacyIngress, func(status int, kind, message string) {
+		p.SourceError(source, status, kind, message)
+	})
+	if err != nil {
+		return nil, err
 	}
-
-	clientInfo, ok := requeststate.InspectConvertedClientBody(body)
-	if !ok {
-		p.SourceError(source, http.StatusBadRequest, "invalid_request_error", "Failed to parse request body")
-		parseErr := fmt.Errorf("parse %s request: invalid JSON object", source)
-		return nil, apperror.BadRequest("MODEL_CAPABILITY_UNSUPPORTED", "Failed to parse request body").WithCause(parseErr)
-	}
-
 	originalModel := clientInfo.Model
-	if source == protocol.ProtocolGeminiGenerateContent {
-		if ctxModel := requeststate.ClientModelFromContext(ctx); ctxModel != "" {
-			originalModel = ctxModel
-		}
-	} else if strings.TrimSpace(originalModel) == "" {
-		originalModel = requeststate.ClientModelFromContext(ctx)
-	}
-	if strings.TrimSpace(originalModel) == "" {
-		p.SourceError(source, http.StatusBadRequest, "invalid_request_error", "model is required")
-		return nil, apperror.BadRequest("MODEL_CAPABILITY_UNSUPPORTED", "model is required")
-	}
-
 	var clientStreamPtr *bool
-	if source == protocol.ProtocolGeminiGenerateContent {
-		if hinted, hasHint := requeststate.ClientStreamFromContext(ctx); hasHint {
-			clientStreamPtr = &hinted
-		}
-	} else if !clientInfo.HasStream {
-		if hinted, hasHint := requeststate.ClientStreamFromContext(ctx); hasHint {
+	if source == protocol.ProtocolGeminiGenerateContent || !clientInfo.HasStream {
+		if hinted, ok := requeststate.ClientStreamFromContext(ctx); ok {
 			clientStreamPtr = &hinted
 		}
 	}
@@ -267,7 +241,7 @@ func (p *compatibleMessages) Prepare(ctx context.Context, body []byte, model str
 		return nil, err
 	}
 	body = p.CachePolicy(ctx, body, model)
-	policy, err := gatewayprovider.ApplyAnthropicOutboundPolicy(ctx, nil, nil, model, body, nil)
+	policy, err := modelinput.ApplyAnthropicOutboundPolicy(ctx, nil, nil, model, body, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -303,7 +277,7 @@ func (p *compatibleMessages) Reject(ctx context.Context, status int, model strin
 	if err := p.FailoverHTTP(ctx, p.response, body, message, model); err != nil {
 		return err
 	}
-	p.WriteClientError(p.MapStatus(status), "server_error", message)
+	p.WriteRejection(p.source, status, body, message)
 	return fmt.Errorf("upstream error: %d %s", status, message)
 }
 
@@ -321,5 +295,5 @@ func (p *compatibleMessages) ThinkingFallback(effort *string, body []byte, _ str
 func (p *compatibleMessages) ReadConverted(ctx context.Context, exchange *convert.Exchange, _ bool, original, model string, effort *string, start time.Time) (*gatewayexecution.NativeResult, error) {
 	output := upstream.NewDeferredOutputContext(p.Sink())
 	opts := p.ConvertedOutputOptions(p.response, p.source, original, p.billingModel, model, p.bodyLen)
-	return gatewayprovider.ReadMessagesOutput(ctx, p.response, output, exchange, opts, original, model, effort, start)
+	return readConvertedOutput(ctx, p.response, output, exchange, opts, original, model, effort, start)
 }

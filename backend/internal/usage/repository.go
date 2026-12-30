@@ -70,17 +70,11 @@ type UsageLogRepository interface {
 	// each monetary field retains the cost meaning defined by ProviderStats.
 	GetProviderTodayStats(ctx context.Context, providerID int64) (*ProviderStats, error)
 
-	// GetDashboardStats returns global entity counts, recorded totals, activity,
-	// and recent request rates.
-	GetDashboardStats(ctx context.Context) (*DashboardStats, error)
-	// GetDashboardStatsWithRange restricts the Total usage fields to the supplied
-	// half-open range when aggregation is disabled. Today, current-hour, and
-	// entity counters retain their repository windows.
-	GetDashboardStatsWithRange(ctx context.Context, start, end time.Time) (*DashboardStats, error)
-	// GetDashboardPublicStats returns homepage token and user counters using the
-	// requested data-source choice. Callers supply retention bounds for raw usage
-	// totals; the PostgreSQL reader uses its calendar separately for today's tokens.
-	GetDashboardPublicStats(ctx context.Context, start, end time.Time, useAggregates bool) (*DashboardPublicStats, error)
+	// GetDashboardStats and GetDashboardPublicStats share the same cutoff and
+	// fallback interval. Rollups include retained history before rawStart.
+	// Both raw paths restrict cumulative metrics to [rawStart, now).
+	GetDashboardStats(ctx context.Context, rawStart, now time.Time, useAggregates bool) (*DashboardStats, error)
+	GetDashboardPublicStats(ctx context.Context, rawStart, now time.Time, useAggregates bool) (*DashboardPublicStats, error)
 	// GetPerformanceTrend aggregates valid measurements separately over a bounded usage scope.
 	GetPerformanceTrend(ctx context.Context, query PerformanceTrendQuery) (*PerformanceTrend, error)
 	// GetUsageTrendWithFilters returns usage buckets over the supplied half-open
@@ -89,9 +83,8 @@ type UsageLogRepository interface {
 	GetUsageTrendWithFilters(ctx context.Context, startTime, endTime time.Time, granularity string, userID, apiKeyID, providerID, groupID int64, model string, requestType *int16, stream *bool, billingType *int8) ([]TrendDataPoint, error)
 	// GetUsageTrendWithUsageFilters accepts a half-open range and unified
 	// selectors carrying team, personal, owned-team, and request-ID fields beyond
-	// the base signature. Unknown granularities use daily formatting in
-	// PostgreSQL; when other filters allow its legacy dashboard-bucket path,
-	// PostgreSQL can return those buckets before applying RequestID.
+	// the base signature. Unsupported aggregate dimensions, including a
+	// request ID, require raw usage records.
 	GetUsageTrendWithUsageFilters(ctx context.Context, startTime, endTime time.Time, granularity string, filters UsageLogFilters) ([]TrendDataPoint, error)
 	// GetModelStatsWithFilters groups matching records by their internal
 	// request-model dimension. It reads the supplied half-open range and base scalar

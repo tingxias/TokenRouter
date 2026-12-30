@@ -28,6 +28,56 @@ const timing = {
 }
 
 describe('request timeline', () => {
+  it.each([
+    [1, 'zstdDisabled'],
+    [2, 'zstdBelowThreshold'],
+    [3, 'zstdBusy'],
+    [4, 'zstdMemoryLimit'],
+    [5, 'zstdNoGain'],
+    [6, 'zstdEncodeError'],
+    [7, 'upstreamCompressed'],
+    [8, 'zstdCanceled'],
+    [null, 'upstreamIdentity'],
+    [99, 'upstreamIdentity'],
+  ] as const)('renders compression status %s for a failed dispatch', (code, label) => {
+    const wrapper = mount(RequestTimeline, {
+      props: {
+        timing: {
+          failed_at_ms: 10,
+          upstream_request_compressed: code === 7 ? 1 : 0,
+          upstream_request_compression_status: code,
+        },
+      },
+    })
+    expect(wrapper.text()).toContain('requests.timing.' + label)
+    wrapper.unmount()
+  })
+
+  it('shows independent inbound and upstream compression without extending the timeline', async () => {
+    const wrapper = mount(RequestTimeline, {
+      props: {
+        timing: {
+          ...timing,
+          request_compressed: 0,
+          upstream_request_original_bytes: 8388608,
+          upstream_request_compressed: 1,
+          upstream_request_zstd_level: 3,
+          upstream_request_compression_ms: 7,
+        },
+        duration: 1000,
+      },
+    })
+    expect(wrapper.text()).toContain('requests.timing.compressedNo')
+    expect(wrapper.text()).toContain('requests.timing.upstreamCompressed')
+    expect(wrapper.text()).toContain('requests.timing.zstdLevel')
+    expect(wrapper.text()).toContain('8.00MB')
+    const gateway = wrapper.get<HTMLButtonElement>('[data-segment]')
+    expect(gateway.element.style.width).toBe('2.5%')
+    await gateway.trigger('click')
+    expect(wrapper.text()).toContain('requests.timingNames.upstream_request_compression_ms')
+    wrapper.unmount()
+  })
+
   it('renders one scaled strip and distinguishes the longest interval from its end offset', () => {
     const wrapper = mount(RequestTimeline, { props: { timing, duration: 1000 } })
     const segments = wrapper.findAll<HTMLButtonElement>('[data-segment]')
@@ -55,10 +105,12 @@ describe('request timeline', () => {
     const gateway = wrapper.get('[data-phase="gateway"]')
     const send = wrapper.get('[data-segment="send"]')
     await gateway.trigger('mouseenter')
+    const hoveredClasses = gateway.classes()
     expect(send.classes()).toContain('opacity-90')
     await gateway.trigger('mouseleave')
     expect(send.classes()).not.toContain('opacity-90')
     await gateway.trigger('click')
+    expect(gateway.classes()).toEqual(hoveredClasses)
     expect(wrapper.get('[data-segment="gateway"]').attributes('aria-expanded')).toBe('true')
     const text = wrapper.get('[data-testid="timing-measurements"]').text()
     expect(text).toContain('requests.timingNames.provider_prepare_ms')

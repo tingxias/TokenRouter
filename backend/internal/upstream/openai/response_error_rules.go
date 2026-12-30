@@ -9,6 +9,7 @@ import (
 	"github.com/tidwall/sjson"
 
 	"github.com/TokenFlux/TokenRouter/internal/pkg/logredact"
+	"github.com/TokenFlux/TokenRouter/internal/protocol"
 	wire "github.com/TokenFlux/TokenRouter/internal/protocol/openai"
 	"github.com/TokenFlux/TokenRouter/internal/upstream"
 )
@@ -37,6 +38,15 @@ const (
 	OpenAIPropertyNameAboveMaxLengthCode  = "property_name_above_max_length"
 	OpenAICapacityShedRetryableClientCode = "server_error"
 )
+
+// StreamFailure is the immutable classification of an upstream event.
+// The exchange owns Payload for the duration of synchronous handling.
+type StreamFailure struct {
+	Payload     []byte
+	Message     string
+	Status      int
+	EventStatus int
+}
 
 // OpenAIStreamEventIsPreamble recognizes trimmed created and in-progress
 // Responses lifecycle event types.
@@ -270,56 +280,35 @@ func SanitizeOpenAICapacityShedErrorCodeForClient(payload []byte) ([]byte, bool)
 	return updated, changed
 }
 
-// OpenAIStreamFailedEventSemanticStatus derives an HTTP category from
-// context-window evidence, nested explicit statuses, and error
-// type/code/message. Context-window evidence takes precedence here; then nested
-// status values in the 400-599 range remain authoritative.
-//
-// Selected root status codes and rate-limit evidence precede generic
-// invalid-request type and authentication/permission inference. Structured
-// access-state failure becomes 403, capacity shedding becomes 503, and unknown
-// evidence uses 502. This semantic mapping differs from
-// OpenAIStreamFailureStatus, whose valid explicit statuses are checked again
-// and whose allowed inferred statuses are narrower.
-func OpenAIStreamFailedEventSemanticStatus(payload []byte, message string) int {
+// ClassifyStreamFailure distinguishes a numeric event from an inferred status.
+func ClassifyStreamFailure(payload []byte, message string) StreamFailure {
+	status := ExplicitEventStatus(payload)
+	f := StreamFailure{Payload: payload, Message: message, Status: status, EventStatus: status}
+	if status == 0 {
+		f.Status = inferStreamFailure(payload, message)
+	}
+	return f
+}
+
+func inferStreamFailure(payload []byte, message string) int {
+	if !gjson.ValidBytes(payload) {
+		return http.StatusBadGateway
+	}
 	if IsOpenAIContextWindowError(message, payload) {
 		return http.StatusBadRequest
 	}
-	// Nested HTTP-style error statuses can ride an HTTP 200 stream; preserve their
-	// selected value after context classification so caller policy can match codes such as 422.
-	for _, path := range []string{
-		"response.error.status_code",
-		"response.error.status",
-		"error.status_code",
-		"error.status",
-	} {
-		status := int(gjson.GetBytes(payload, path).Int())
-		if status >= http.StatusBadRequest && status <= 599 {
-			return status
-		}
-	}
-
-	code := strings.ToLower(strings.TrimSpace(gjson.GetBytes(payload, "response.error.code").String()))
-	if code == "" {
-		code = strings.ToLower(strings.TrimSpace(gjson.GetBytes(payload, "error.code").String()))
-	}
+	code := OpenAIStreamFailedEventErrorCode(payload)
 	errType := strings.ToLower(strings.TrimSpace(gjson.GetBytes(payload, "response.error.type").String()))
 	if errType == "" {
 		errType = strings.ToLower(strings.TrimSpace(gjson.GetBytes(payload, "error.type").String()))
 	}
 	combined := strings.TrimSpace(errType + " " + code + " " + strings.ToLower(strings.TrimSpace(message)))
-	for _, path := range []string{"response.error.status_code", "error.status_code", "status_code"} {
-		if status := int(gjson.GetBytes(payload, path).Int()); status == http.StatusUnauthorized ||
-			status == http.StatusForbidden || status == http.StatusTooManyRequests || status == 529 {
-			return status
-		}
-	}
 	switch {
-	// Rate-limit evidence can accompany a generic invalid-request type; classify
-	// it first so caller recovery sees the quota failure instead of a client-input verdict.
-	case strings.Contains(combined, "rate_limit"):
+	case isPayloadLimit(code, errType):
+		return http.StatusRequestEntityTooLarge
+	case IsWSRateLimitError(code, errType, message) || strings.Contains(combined, "rate_limit"):
 		return http.StatusTooManyRequests
-	case strings.Contains(errType, "invalid_request"):
+	case strings.Contains(errType, "invalid_request") || strings.Contains(code, "invalid_request") || strings.Contains(code, "bad_request") || code == "invalid_encrypted_content" || code == "previous_response_not_found":
 		return http.StatusBadRequest
 	case strings.Contains(combined, "authentication") || strings.Contains(combined, "unauthorized") || strings.Contains(combined, "invalid_api_key"):
 		return http.StatusUnauthorized
@@ -334,38 +323,22 @@ func OpenAIStreamFailedEventSemanticStatus(payload []byte, message string) int {
 	}
 }
 
-// OpenAIStreamFailureStatus selects the status used by stream failure/retry
-// policy. Blank or invalid JSON returns 502. A valid explicit nested or root
-// status in the 400-599 range wins, including when semantic classification
-// found a context-window failure.
-//
-// Without such a status, inferred authentication, permission, rate-limit, and
-// 529 categories remain available. Inferred 503 is retained only for recognized
-// capacity shedding; other semantic categories reduce to 502. Callers use their
-// separate context-window and client-error checks before deciding presentation
-// or failover from this status.
-func OpenAIStreamFailureStatus(payload []byte, message string) int {
-	if len(bytes.TrimSpace(payload)) == 0 || !gjson.ValidBytes(payload) {
-		return http.StatusBadGateway
-	}
-	semanticStatus := OpenAIStreamFailedEventSemanticStatus(payload, message)
-	// Actual valid error statuses outrank inferred semantic categories here, so
-	// provider policy can match a supplied custom status even when earlier inference differs.
-	for _, path := range []string{"response.error.status_code", "response.error.status", "error.status_code", "error.status", "status_code"} {
-		status := int(gjson.GetBytes(payload, path).Int())
-		if status >= http.StatusBadRequest && status <= 599 {
-			return status
+// ExplicitEventStatus reads only a valid status reported by the upstream.
+// Native lifecycle events can carry a protocol reason without an HTTP code.
+func ExplicitEventStatus(payload []byte) int {
+	return protocol.ExplicitFailureStatus(payload)
+}
+
+// isPayloadLimit distinguishes an explicit size label from context limits
+// and generic invalid-input categories in Responses, WS and Images events.
+func isPayloadLimit(code, kind string) bool {
+	for _, label := range []string{code, kind} {
+		switch label {
+		case "request_too_large", "request_too_large_error", "payload_too_large", "request_body_too_large":
+			return true
 		}
 	}
-	switch semanticStatus {
-	case http.StatusUnauthorized, http.StatusForbidden, http.StatusTooManyRequests, 529:
-		return semanticStatus
-	case http.StatusServiceUnavailable:
-		if IsOpenAIUpstreamCapacityShedEvent(payload) {
-			return semanticStatus
-		}
-	}
-	return http.StatusBadGateway
+	return false
 }
 
 // OpenAIStreamCredentialAuthFailure recognizes credential evidence in valid
@@ -407,6 +380,25 @@ func OpenAIStream403ProviderFailure(payload []byte, message string) bool {
 	return IsOpenAIUpstreamAccessStateError(message, payload) || OpenAIStreamCredentialAuthFailure(payload)
 }
 
+// StreamRequestRejection identifies deterministic client input and resource
+// failures. Recovery and pre-output delivery must agree on this boundary.
+func StreamRequestRejection(status int, payload []byte, message string) bool {
+	switch status {
+	case http.StatusBadRequest:
+		return !IsOpenAITransientProcessingError(status, message, payload) && !IsOpenAIUpstreamAccessStateError(message, payload)
+	case http.StatusNotFound:
+		switch OpenAIStreamFailedEventErrorCode(payload) {
+		case "resource_not_found", "file_not_found", "response_not_found", "previous_response_not_found":
+			return true
+		}
+		lower := strings.ToLower(message)
+		return strings.Contains(lower, "file does not exist") || strings.Contains(lower, "file not found") || strings.Contains(lower, "resource not found")
+	case 413, 415, 422, 451:
+		return true
+	}
+	return false
+}
+
 // OpenAIStreamFailedEventShouldFailover classifies failure evidence for caller
 // recovery before output. Cyber policy and context-window errors stop recovery
 // first; structured access-state errors permit it. A 403 needs
@@ -419,6 +411,13 @@ func OpenAIStream403ProviderFailure(payload []byte, message string) bool {
 // check also scans payload text. This predicate neither inspects writer state
 // nor consumes retry budget; the response reader enforces those conditions.
 func OpenAIStreamFailedEventShouldFailover(payload []byte, message string) bool {
+	return ClassifyStreamFailure(payload, message).ShouldFailover(false)
+}
+
+// ShouldFailover applies the replay veto once. A bare error requires
+// transient evidence while a failed terminal can permit general recovery.
+func (f StreamFailure) ShouldFailover(bare bool) bool {
+	payload, message := f.Payload, f.Message
 	if hit, _, _ := DetectOpenAICyberPolicy(payload); hit {
 		return false
 	}
@@ -428,17 +427,31 @@ func OpenAIStreamFailedEventShouldFailover(payload []byte, message string) bool 
 	if IsOpenAIUpstreamAccessStateError(message, payload) {
 		return true
 	}
-	semanticStatus := OpenAIStreamFailureStatus(payload, message)
+	semanticStatus := f.Status
+	if StreamRequestRejection(semanticStatus, payload, message) {
+		return false
+	}
 	if semanticStatus == http.StatusForbidden {
 		return OpenAIStream403ProviderFailure(payload, message)
 	}
 	// Stream HTTP 200 can carry a quota failure; the classified rate status
 	// admits caller retry policy before the later generic nonretryable-marker screen.
+	if bare && (semanticStatus == http.StatusUnauthorized || semanticStatus == 529) {
+		return true
+	}
 	if semanticStatus == http.StatusTooManyRequests {
 		return true
 	}
 	if IsOpenAITransientProcessingError(http.StatusBadRequest, message, payload) {
 		return true
+	}
+	if bare {
+		combined := strings.ToLower(strings.TrimSpace(message + " " +
+			gjson.GetBytes(payload, "error.message").String() + " " +
+			gjson.GetBytes(payload, "response.error.message").String()))
+		return strings.Contains(combined, "temporary") ||
+			strings.Contains(combined, "try again") ||
+			strings.Contains(combined, "please retry")
 	}
 	if IsOpenAICyberWarningText(message) || IsOpenAICyberWarningText(string(payload)) {
 		return false
@@ -483,30 +496,7 @@ func OpenAIStreamFailedEventShouldFailover(payload []byte, message string) bool 
 // Callers enforce output-state eligibility and decide whether to hold, retry,
 // or present the error; this helper reads the evidence only.
 func OpenAIStreamErrorEventShouldFailover(payload []byte, message string) bool {
-	if hit, _, _ := DetectOpenAICyberPolicy(payload); hit {
-		return false
-	}
-	if IsOpenAIContextWindowError(message, payload) {
-		return false
-	}
-	if IsOpenAIUpstreamAccessStateError(message, payload) {
-		return true
-	}
-	switch OpenAIStreamFailedEventSemanticStatus(payload, message) {
-	case http.StatusForbidden:
-		return OpenAIStream403ProviderFailure(payload, message)
-	case http.StatusUnauthorized, http.StatusTooManyRequests, 529:
-		return true
-	}
-	if IsOpenAITransientProcessingError(http.StatusBadRequest, message, payload) {
-		return true
-	}
-	combined := strings.ToLower(strings.TrimSpace(message + " " +
-		gjson.GetBytes(payload, "error.message").String() + " " +
-		gjson.GetBytes(payload, "response.error.message").String()))
-	return strings.Contains(combined, "temporary") ||
-		strings.Contains(combined, "try again") ||
-		strings.Contains(combined, "please retry")
+	return ClassifyStreamFailure(payload, message).ShouldFailover(true)
 }
 
 // IsOpenAITransientProcessingError recognizes selected request-processing

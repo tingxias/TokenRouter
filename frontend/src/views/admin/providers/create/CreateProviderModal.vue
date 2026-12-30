@@ -1495,6 +1495,7 @@
                   :hint="t('admin.providers.openai.responsesContinuationSupportedDesc')"
                   testid="create-openai-continuation-supported"
                 />
+                <ResponsesZstdFields v-model="responsesZstd" />
                 <SettingToggleRow
                   id="create-openai-images-url-to-b64-json"
                   v-model="openAIImagesURLToB64JSON"
@@ -2069,6 +2070,7 @@ import SettingsSection from '@/components/common/settings/SettingsSection.vue'
 import SettingsSegmented from '@/components/common/settings/SettingsSegmented.vue'
 import SettingsSubpanel from '@/components/common/settings/SettingsSubpanel.vue'
 import SettingsTabs from '@/components/common/settings/SettingsTabs.vue'
+import ResponsesZstdFields from '@/components/provider/form/ResponsesZstdFields.vue'
 import SettingToggleRow from '@/components/common/settings/SettingToggleRow.vue'
 import AnthropicOAuthLimitFields from '@/components/provider/form/AnthropicOAuthLimitFields.vue'
 import AnthropicOAuthRequestFields from '@/components/provider/form/AnthropicOAuthRequestFields.vue'
@@ -2224,6 +2226,7 @@ const {
   openaiFlattenNamespacesEnabled,
   openAICompactMode,
   openAINativeCompactionV2Mode,
+  responsesZstd,
   openAIResponsesContinuationSupported,
   openAIImagesGIFEnabled,
   openAIImagesURLToB64JSON,
@@ -3621,6 +3624,7 @@ const buildOpenAIExtra = (base?: Record<string, unknown>) =>
       openAINativeCompactionV2Mode: openAINativeCompactionV2Mode.value,
       openAIImagesGIFEnabled: openAIImagesGIFEnabled.value,
       openAIImagesURLToB64JSON: openAIImagesURLToB64JSON.value,
+      responsesZstd: responsesZstd.value,
       openAIResponsesContinuationSupported: openAIResponsesContinuationSupported.value,
     },
     base,

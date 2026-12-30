@@ -17,8 +17,9 @@ import (
 
 	"github.com/TokenFlux/TokenRouter/internal/app/lifecycle"
 	"github.com/TokenFlux/TokenRouter/internal/config"
-	gatewayhttp "github.com/TokenFlux/TokenRouter/internal/gateway/httpapi"
+	gatewayexchange "github.com/TokenFlux/TokenRouter/internal/gateway/httpapi/exchange"
 	gatewayprovider "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
+	gatewayqoder "github.com/TokenFlux/TokenRouter/internal/gateway/provider/qoder"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/requeststate"
 	"github.com/TokenFlux/TokenRouter/internal/modelcatalog"
 	"github.com/TokenFlux/TokenRouter/internal/modelcatalog/testkit"
@@ -124,7 +125,7 @@ func TestProviderTestAssemblyUsesGroupAttributes(t *testing.T) {
 				if platform == capability.PlatformOpenAI || platform == capability.PlatformGrok {
 					transport.body = `{"data":[{"b64_json":"QUJD"}]}`
 				} else {
-					transport.body = "data: {\"candidates\":[{\"content\":{\"parts\":[{\"inlineData\":{\"mimeType\":\"image/png\",\"data\":\"QUJD\"}}]}}]}\n\n"
+					transport.body = "data: " + `{"candidates":[{"content":{"parts":[{"inlineData":{"mimeType":"image/png","data":"QUJD"}}]},"finishReason":"STOP"}]}` + "\n\n"
 				}
 				request := provider.TestRequest{ProviderID: row.ID, GroupID: groupID, Model: "alias", Prompt: "draw"}
 				success := false
@@ -337,12 +338,12 @@ func TestQoderAttributeRoutesAcrossPreviewProbeAndGateway(t *testing.T) {
 	tokens := provideradapter.NewQoderTokenProvider(qoder.SessionBuilder{})
 	tokens.SetHTTPUpstream(transport, nil)
 	t.Cleanup(func() { require.NoError(t, tokens.StopContext(context.Background())) })
-	runtime := gatewayprovider.NewQoderRuntime(gatewayprovider.QoderRuntimeOptions{Attributes: attrs, Transport: transport, Tokens: tokens})
+	runtime := gatewayqoder.NewQoderRuntime(gatewayqoder.QoderRuntimeOptions{Attributes: attrs, Transport: transport, Tokens: tokens})
 	body, err := json.Marshal(map[string]any{"model": "public-name", "input": "test"})
 	require.NoError(t, err)
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
 	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil).WithContext(ctx)
-	_, err = (&gatewayhttp.UnifiedTextExecutor{Qoder: runtime}).Exchange(ctx, c, &gatewayprovider.ExecutionProvider{Record: *record}, gatewayhttp.TextExchange{Source: protocol.ProtocolOpenAIResponses, Body: body})
+	_, err = (&gatewayexchange.UnifiedTextExecutor{Qoder: runtime}).Exchange(ctx, c, &gatewayprovider.ExecutionProvider{Record: *record}, gatewayexchange.TextExchange{Source: protocol.ProtocolOpenAIResponses, Body: body})
 	require.NoError(t, err)
 	require.Len(t, transport.requests, 2)
 	for _, request := range transport.requests {

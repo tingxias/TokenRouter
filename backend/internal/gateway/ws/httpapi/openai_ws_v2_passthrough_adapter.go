@@ -58,7 +58,8 @@ type openAIWSCoreFrames struct {
 // passthroughClientFrames wraps client WebSocket delivery so response identity
 // is published before the client observes any text frame carrying response.id.
 type passthroughClientFrames struct {
-	gatewayhttp.WSClientFrames              // underlying client WebSocket frame adapter
+	gatewayhttp.WSClientFrames // underlying client WebSocket frame adapter
+	observeFailure             func(string, []byte)
 	bindResponse               func(string) // deduplicated response identity publisher
 }
 
@@ -89,7 +90,14 @@ func (f passthroughClientFrames) Write(ctx context.Context, typ int, body []byte
 			f.bindResponse(respID)
 		}
 	}
-	return f.WSClientFrames.Write(ctx, typ, body)
+	if err := f.WSClientFrames.Write(ctx, typ, body); err != nil {
+		return err
+	}
+	if typ == int(coderws.MessageText) && f.observeFailure != nil {
+		event, _, _ := openai.ParseWSEventEnvelope(body)
+		f.observeFailure(event, body)
+	}
+	return nil
 }
 
 // proxyResponsesWebSocketV2Passthrough binds a selected provider and client
@@ -198,6 +206,7 @@ func (s *OpenAIWebSocketExecutor) proxyResponsesWebSocketV2Passthrough(
 	return runtime.Run(ctx, passthroughClientFrames{
 		WSClientFrames: gatewayhttp.WSClientFrames{Conn: clientConn},
 		bindResponse:   bindResponseOnce,
+		observeFailure: func(event string, payload []byte) { markOpenAIWSClientVisibleFailure(c, event, payload, 0) },
 	}, firstClientMessage)
 }
 
@@ -213,8 +222,8 @@ func (s *OpenAIWebSocketExecutor) proxyResponsesWebSocketV2Passthrough(
 // WroteDownstream flag therefore prevent a later idle upstream failure from
 // being presented as a new initial provider attempt.
 func openAIWSPassthroughRelayClientClose(exit openaiwsv2.RelayExit, completedTurns int) (coderws.StatusCode, string, bool) {
-	if closeErr, ok := errors.AsType[*gatewayhttp.OpenAIWSClientCloseError](exit.Err); ok {
-		return closeErr.StatusCode(), closeErr.Reason(), true
+	if closeErr, ok := errors.AsType[*gatewayws.ClientCloseError](exit.Err); ok {
+		return coderws.StatusCode(closeErr.Status), closeErr.Reason, true
 	}
 	if _, ok := errors.AsType[*gatewayws.ActiveTurnTimeoutError](exit.Err); ok {
 		return coderws.StatusGoingAway, "upstream websocket read timeout; please reconnect", true
@@ -293,29 +302,29 @@ func (s *OpenAIWebSocketExecutor) mapOpenAIWSPassthroughDialError(
 		return err
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
-		return gatewayhttp.NewOpenAIWSClientCloseError(
-			coderws.StatusTryAgainLater,
+		return gatewayws.NewClientCloseError(
+			int(coderws.StatusTryAgainLater),
 			"upstream websocket connect timeout",
 			wrappedErr,
 		)
 	}
 	if statusCode == http.StatusTooManyRequests {
-		return gatewayhttp.NewOpenAIWSClientCloseError(
-			coderws.StatusTryAgainLater,
+		return gatewayws.NewClientCloseError(
+			int(coderws.StatusTryAgainLater),
 			"upstream websocket is busy, please retry later",
 			wrappedErr,
 		)
 	}
 	if statusCode == http.StatusUnauthorized || statusCode == http.StatusForbidden {
-		return gatewayhttp.NewOpenAIWSClientCloseError(
-			coderws.StatusPolicyViolation,
+		return gatewayws.NewClientCloseError(
+			int(coderws.StatusPolicyViolation),
 			"upstream websocket authentication failed",
 			wrappedErr,
 		)
 	}
 	if statusCode >= http.StatusBadRequest && statusCode < http.StatusInternalServerError {
-		return gatewayhttp.NewOpenAIWSClientCloseError(
-			coderws.StatusPolicyViolation,
+		return gatewayws.NewClientCloseError(
+			int(coderws.StatusPolicyViolation),
 			"upstream websocket handshake rejected",
 			wrappedErr,
 		)

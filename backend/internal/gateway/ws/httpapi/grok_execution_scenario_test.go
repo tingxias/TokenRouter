@@ -14,7 +14,10 @@ import (
 
 	gatewayexecution "github.com/TokenFlux/TokenRouter/internal/gateway/execution"
 	gatewayhttp "github.com/TokenFlux/TokenRouter/internal/gateway/httpapi"
+	gatewayexchange "github.com/TokenFlux/TokenRouter/internal/gateway/httpapi/exchange"
 	gatewayprovider "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/provider/health"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/provider/modelinput"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/requeststate"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/testkit"
 	"github.com/TokenFlux/TokenRouter/internal/modelcatalog"
@@ -155,7 +158,7 @@ func TestGrokModelNotFoundWritesFinalUpstreamID(t *testing.T) {
 	providerMappedModel := gatewayprovider.ExecutionModelPolicy(provider).Mapped("client-alias")
 	require.Equal(t, "grok-latest", providerMappedModel)
 
-	decision := gatewayprovider.ApplyGrokExecutionHealth(context.Background(), svc.Output.GrokHealth, provider, http.StatusNotFound, nil, []byte(`{"error":{"code":"model_not_found","message":"model not found"}}`), "", providerMappedModel)
+	decision := health.ApplyGrokExecutionHealth(context.Background(), svc.Output.GrokHealth, provider, http.StatusNotFound, nil, []byte(`{"error":{"code":"model_not_found","message":"model not found"}}`), "", providerMappedModel)
 
 	require.True(t, decision.StopScheduling)
 	require.Len(t, repo.modelRateLimitCalls, 1)
@@ -187,8 +190,8 @@ func TestGrokTransientErrorBlocksOnlyFinalModel(t *testing.T) {
 	canonicalModel := gatewayprovider.ExecutionModelPolicy(provider).NormalizeOpenAI(gatewayprovider.ExecutionModelPolicy(provider).Mapped("client-alias"))
 	body := []byte(`{"error":{"message":"temporary upstream failure"}}`)
 
-	first := gatewayprovider.ApplyGrokExecutionHealth(context.Background(), svc.Output.GrokHealth, provider, http.StatusBadGateway, nil, body, "", canonicalModel)
-	second := gatewayprovider.ApplyGrokExecutionHealth(context.Background(), svc.Output.GrokHealth, provider, http.StatusBadGateway, nil, body, "", canonicalModel)
+	first := health.ApplyGrokExecutionHealth(context.Background(), svc.Output.GrokHealth, provider, http.StatusBadGateway, nil, body, "", canonicalModel)
+	second := health.ApplyGrokExecutionHealth(context.Background(), svc.Output.GrokHealth, provider, http.StatusBadGateway, nil, body, "", canonicalModel)
 
 	require.False(t, first.StopScheduling)
 	require.False(t, second.StopScheduling)
@@ -211,7 +214,7 @@ func TestGrokCountTokensUsesCanonicalModel(t *testing.T) {
 			},
 		},
 	}
-	prepared, err := gatewayprovider.PrepareAnthropicInputTokensWithAttributes(
+	prepared, err := modelinput.PrepareAnthropicInputTokensWithAttributes(
 		t.Context(),
 		[]byte(`{"model":"claude-sonnet-4-5","messages":[{"role":"user","content":"hello"}]}`),
 		provider,
@@ -435,7 +438,7 @@ func TestGrokPermissionDeniedContentRefusalDoesNotMutateOrFailover(t *testing.T)
 	require.Zero(t, repo.rateLimitedCalls)
 	require.Zero(t, repo.updateCalls)
 	require.False(t, wsFixtureProviderBlocked(svc, provider))
-	require.False(t, gatewayprovider.ShouldFailoverGrokResponse(http.StatusForbidden, body))
+	require.False(t, health.ShouldFailoverGrokResponse(http.StatusForbidden, body))
 }
 
 // mediaErrorResponseFixture runs media forwarding against a supplied HTTP
@@ -444,7 +447,7 @@ func TestGrokPermissionDeniedContentRefusalDoesNotMutateOrFailover(t *testing.T)
 // dedicated fixture values. The copied executor shares other service
 // references and forwards the generated image request through its replacement
 // transport.
-func mediaErrorResponseFixture(executor *gatewayhttp.GrokExecutor, ctx context.Context, resp *http.Response, c *gin.Context, target *gatewayprovider.ExecutionProvider, requestID, model string) (*gatewayexecution.Observation, error) {
+func mediaErrorResponseFixture(executor *gatewayexchange.GrokExecutor, ctx context.Context, resp *http.Response, c *gin.Context, target *gatewayprovider.ExecutionProvider, requestID, model string) (*gatewayexecution.Observation, error) {
 	local := *executor
 	image := []string{"image"}
 	local.Attributes = &routing.ModelAttributeService{Catalog: routing.ModelAttributeCatalog{Lookup: func(string) modelcatalog.Attributes { return modelcatalog.Attributes{OutputModalities: &image} }}}

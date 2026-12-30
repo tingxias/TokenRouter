@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -118,6 +117,9 @@ type usageBillingSubscriptionRow struct {
 // transaction after funding and allowance changes succeed.
 // @project-doc docs/domains/routing_and_billing.md#usage_settlement
 type TaskProjection interface {
+	// LockFunding reads the durable split and fences competing terminal actions.
+	LockFunding(context.Context, *billing.TaskFundsCommand, string) (billing.TaskFundingState, error)
+	SaveFunding(context.Context, string, *billing.TaskFundingReceipt) error
 	// SaveReservation persists the held wallet amount, subscription allocations,
 	// mixed hold and settlement estimate for this task on the supplied billing
 	// transaction. A write failure returns to the billing owner for whole-attempt
@@ -494,7 +496,7 @@ func (r *SettlementStore) Reserve(ctx context.Context, cmd *billing.TaskFundsCom
 // delegates retries and transaction completion.
 func (r *SettlementStore) Capture(ctx context.Context, cmd *billing.TaskFundsCommand) (*billing.TaskFundsResult, error) {
 	return r.applyTaskBalanceHold(ctx, cmd, taskAllowanceCapture, func(ctx context.Context, tx *sql.Tx, cmd *billing.TaskFundsCommand, projection TaskProjection) (*billing.TaskFundsResult, error) {
-		return captureUsageBillingTaskBilling(ctx, tx, cmd, r.providerOutbox)
+		return captureUsageBillingTaskBilling(ctx, tx, cmd, r.calendar.Now(), r.providerOutbox)
 	})
 }
 
@@ -535,10 +537,14 @@ func (r *SettlementStore) applyTaskBalanceHold(
 	if r.taskProjections[cmd.Task.Scope] == nil {
 		return nil, fmt.Errorf("unsupported billing task scope: %s", cmd.Task.Scope)
 	}
-	cmd.Normalize()
-	if cmd.RequestID == "" {
+	if strings.TrimSpace(cmd.RequestID) == "" {
 		return nil, billing.ErrUsageBillingRequestIDRequired
 	}
+	// Reject invalid raw amounts before a tiny negative could round to zero.
+	if err := cmd.Validate(); err != nil {
+		return nil, err
+	}
+	cmd.Normalize()
 	original := cloneTaskBalanceHoldCommand(cmd)
 
 	// Start each retry from the normalized input snapshot. Publish computed
@@ -555,18 +561,8 @@ func (r *SettlementStore) applyTaskBalanceHold(
 	return result, err
 }
 
-// applyTaskBalanceHoldOnce owns one task funding transaction and claims its
-// action identity before locking the payer. A replay reconstructs an
-// Applied-false result from the supplied funding snapshot and leaves the
-// transaction for rollback. A new action obtains a fresh transaction-bound
-// participant from its registered scope; a missing factory or nil participant
-// fails.
-//
-// The caller supplies a nonnil funding callback. That callback runs before
-// allowance bookkeeping, and both participant writes share the same commit as
-// balances, subscription counters and deduplication. A nil callback result
-// becomes an empty Applied-true result. Any error leaves cleanup active; only
-// successful commit clears the rollback handle.
+// applyTaskBalanceHoldOnce serializes task state with owner funds. Action keys
+// detect replay, while the task lock also excludes a different terminal action.
 func (r *SettlementStore) applyTaskBalanceHoldOnce(
 	ctx context.Context,
 	cmd *billing.TaskFundsCommand,
@@ -590,9 +586,6 @@ func (r *SettlementStore) applyTaskBalanceHoldOnce(
 	if err != nil {
 		return nil, err
 	}
-	if !applied {
-		return taskBillingResultForCommand(cmd, operation), nil
-	}
 	if err := lockUsageBillingUser(ctx, tx, cmd.UserID); err != nil {
 		return nil, err
 	}
@@ -604,6 +597,14 @@ func (r *SettlementStore) applyTaskBalanceHoldOnce(
 	projection := factory(tx, cmd.Task)
 	if projection == nil {
 		return nil, errors.New("billing task projection is nil")
+	}
+	state, err := projection.LockFunding(ctx, cmd, operation.state())
+	if err != nil {
+		return nil, err
+	}
+	replay, err := prepareTaskAction(cmd, operation, state, applied)
+	if err != nil || replay != nil {
+		return replay, err
 	}
 	// Apply funding and task allocation writes before Key/member allowance
 	// bookkeeping. Both stages use the same participant and transaction, so a
@@ -617,6 +618,12 @@ func (r *SettlementStore) applyTaskBalanceHoldOnce(
 	}
 	result.Applied = true
 	if err := r.applyTaskAllowance(ctx, tx, cmd, operation, projection); err != nil {
+		return nil, err
+	}
+	result.BaseAmountUSD = cmd.ActualBaseAmountUSD
+	result.UsageCosts = cmd.UsageCosts
+	receipt := billing.NewTaskReceipt(cmd, result)
+	if err := projection.SaveFunding(ctx, operation.state(), receipt); err != nil {
 		return nil, err
 	}
 
@@ -643,19 +650,17 @@ func cloneTaskBalanceHoldCommand(cmd *billing.TaskFundsCommand) billing.TaskFund
 	return cloned
 }
 
-// taskAllowanceOperationName returns the existing batch-image-prefixed retry
-// log label for reserve, capture or release. Unknown enum values receive the
-// unknown label; task scope does not change these diagnostic operation names.
+// taskAllowanceOperationName supplies a stable operation label for deadlock logs.
 func taskAllowanceOperationName(operation taskAllowanceOperation) string {
 	switch operation {
 	case taskAllowanceReserve:
-		return "usage_billing_batch_image_reserve"
+		return "usage_billing_task_reserve"
 	case taskAllowanceCapture:
-		return "usage_billing_batch_image_capture"
+		return "usage_billing_task_capture"
 	case taskAllowanceRelease:
-		return "usage_billing_batch_image_release"
+		return "usage_billing_task_release"
 	default:
-		return "usage_billing_batch_image_unknown"
+		return "usage_billing_task_unknown"
 	}
 }
 
@@ -669,7 +674,7 @@ func taskAllowanceOperationName(operation taskAllowanceOperation) string {
 //
 // Capture with a recorded allowance refunds positive hold-minus-actual usage
 // under a savepoint and charges any accepted excess to current Key and member
-// windows. Older snapshots charge the full actual usage at capture instead.
+// windows. Without a hold, the entire usage is charged at capture.
 // Release refunds the recorded hold when its flag is set. Capture and release
 // then clear that flag; successful savepoint recovery can retain conservative
 // counts even while the flag and funding commit.
@@ -694,50 +699,41 @@ func (r *SettlementStore) applyTaskAllowance(ctx context.Context, tx *sql.Tx, cm
 			return err
 		}
 		return projection.SetAllowanceReserved(ctx, true)
-	case taskAllowanceCapture:
-		chargeAmount := cmd.ActualAmount
+	case taskAllowanceCapture, taskAllowanceRelease:
+		// Reconcile the exact values posted to each counter. A Key records eight
+		// places, while team membership records ten, even for the same charge.
+		held, actual := 0.0, 0.0
 		if cmd.AllowanceReserved {
-			// The saved flag identifies allowance already counted at submission. Refund
-			// only unused held usage; savepoint recovery keeps completed funding
-			// committable when paired counter refunds fail.
-			adjustment := cmd.HoldAmount - cmd.ActualAmount
-			chargeAmount = math.Max(-adjustment, 0)
-			if adjustment > 0 {
-				if err := rollbackTaskAllowanceBestEffort(ctx, tx, cmd.Task.ID, func() error {
-					if err := releaseTaskAPIKeyAllowance(ctx, tx, cmd.APIKeyID, adjustment, cmd.ReservedAt); err != nil {
+			held = cmd.HoldAmount
+		}
+		if operation == taskAllowanceCapture {
+			actual = billing.QuantizeTaskAmount(cmd.ActualAmount)
+		}
+		keyDelta := billing.QuantizeUsageBillingAmount(billing.QuantizeUsageBillingAmount(actual) - billing.QuantizeUsageBillingAmount(held))
+		memberDelta := billing.QuantizeTaskAmount(actual - held)
+		if keyDelta < 0 || memberDelta < 0 {
+			if err := rollbackTaskAllowanceBestEffort(ctx, tx, cmd.Task.ID, func() error {
+				if keyDelta < 0 {
+					if err := releaseTaskAPIKeyAllowance(ctx, tx, cmd.APIKeyID, -keyDelta, cmd.ReservedAt); err != nil {
 						return err
 					}
-					return releaseTaskMemberAllowance(ctx, tx, cmd, adjustment)
-				}); err != nil {
-					return err
 				}
-			}
-		}
-		if chargeAmount > 0 {
-			// Count accepted excess, or the full legacy charge, only after funding
-			// succeeds. These writes share its transaction and cannot double-count a replay.
-			chargeAnchors := billing.APIKeyRateLimitAnchors(r.calendar.Now(), r.calendar)
-			if err := chargeTaskAPIKey(ctx, tx, cmd.APIKeyID, chargeAmount, chargeAnchors); err != nil {
+				if memberDelta < 0 {
+					return releaseTaskMemberAllowance(ctx, tx, cmd, -memberDelta)
+				}
+				return nil
+			}); err != nil {
 				return err
 			}
-			if cmd.TeamID != nil && cmd.ActorUserID > 0 && cmd.ActorUserID != cmd.UserID {
-				if err := r.incrementUsageBillingTeamMember(ctx, tx, *cmd.TeamID, cmd.ActorUserID, chargeAmount, time.Now()); err != nil {
-					return err
-				}
+		}
+		if keyDelta > 0 {
+			anchors := billing.APIKeyRateLimitAnchors(r.calendar.Now(), r.calendar)
+			if err := chargeTaskAPIKey(ctx, tx, cmd.APIKeyID, keyDelta, anchors); err != nil {
+				return err
 			}
 		}
-		return projection.SetAllowanceReserved(ctx, false)
-	case taskAllowanceRelease:
-		// Refund this cancellation's full recorded hold beneath one allowance
-		// savepoint. Paired Key/member updates can otherwise retain different counts
-		// when the later refund fails.
-		if cmd.AllowanceReserved {
-			if err := rollbackTaskAllowanceBestEffort(ctx, tx, cmd.Task.ID, func() error {
-				if err := releaseTaskAPIKeyAllowance(ctx, tx, cmd.APIKeyID, cmd.HoldAmount, cmd.ReservedAt); err != nil {
-					return err
-				}
-				return releaseTaskMemberAllowance(ctx, tx, cmd, cmd.HoldAmount)
-			}); err != nil {
+		if memberDelta > 0 && cmd.TeamID != nil && cmd.ActorUserID > 0 && cmd.ActorUserID != cmd.UserID {
+			if err := r.incrementUsageBillingTeamMember(ctx, tx, *cmd.TeamID, cmd.ActorUserID, memberDelta, r.calendar.Now()); err != nil {
 				return err
 			}
 		}
@@ -759,8 +755,8 @@ func (r *SettlementStore) applyTaskAllowance(ctx context.Context, tx *sql.Tx, cm
 // successful callback also releases its savepoint before returning. The
 // surrounding transaction owner decides commit or rollback and supplies
 // callback execution within the same transaction.
-func rollbackTaskAllowanceBestEffort(ctx context.Context, tx *sql.Tx, batchID string, rollback func() error) error {
-	const savepoint = "batch_image_allowance_rollback"
+func rollbackTaskAllowanceBestEffort(ctx context.Context, tx *sql.Tx, taskID string, rollback func() error) error {
+	const savepoint = "task_allowance_rollback"
 	if _, err := tx.ExecContext(ctx, "SAVEPOINT "+savepoint); err != nil {
 		return err
 	}
@@ -774,7 +770,7 @@ func rollbackTaskAllowanceBestEffort(ctx context.Context, tx *sql.Tx, batchID st
 		if _, releaseErr := tx.ExecContext(ctx, "RELEASE SAVEPOINT "+savepoint); releaseErr != nil {
 			return releaseErr
 		}
-		logger.LegacyPrintf("repository.usage_billing", "[BatchImage] allowance rollback skipped: batch=%s error=%v", batchID, err)
+		logger.LegacyPrintf("repository.usage_billing", "[TaskFunding] allowance rollback skipped: task=%s error=%v", taskID, err)
 		return nil
 	}
 	_, err := tx.ExecContext(ctx, "RELEASE SAVEPOINT "+savepoint)
@@ -1044,7 +1040,7 @@ func releaseTaskMemberAllowance(ctx context.Context, tx *sql.Tx, cmd *billing.Ta
 }
 
 // chargeTaskAPIKey records completed usage absent from a task's allowance hold.
-// Legacy captures supply the entire actual charge; captures above a recorded
+// Unreserved work supplies the entire actual charge; captures above a recorded
 // hold supply only the excess. It updates the original Key ID without admission
 // or deletion filters, and a missing row is a successful no-op. Rolling windows
 // share apiKeyRateLimitUsageSetSQL with the caller-supplied anchors.
@@ -1078,20 +1074,19 @@ func chargeTaskAPIKey(ctx context.Context, tx *sql.Tx, apiKeyID int64, amount fl
 // event use the caller's transaction, which recovers earlier effects after a
 // later error.
 func (r *SettlementStore) applyUsageBillingEffects(ctx context.Context, tx *sql.Tx, cmd *billing.UsageBillingCommand, result *billing.UsageBillingApplyResult) error {
-	remainingAmount, subscriptionAmount, allocations, err := allocateUsageBillingSubscriptions(ctx, tx, cmd, r.calendar.Now())
+	plan, err := allocateUsageBillingSubscriptions(ctx, tx, cmd, r.calendar.Now(), false)
+	remainingAmount, subscriptionAmount, allocations := plan.Remaining, plan.SubscriptionAmount, plan.Allocations
 	if err != nil {
 		return err
 	}
+	result.Exchanges = plan.Exchanges
 	result.BillingAllocations = allocations
 	result.SubscriptionAmountUSD = subscriptionAmount
 
 	// Completed upstream usage needs a full monetary settlement. The planner caps
 	// subscription counters, and uncovered base uses the wallet rate even when
 	// the payer's available balance becomes debt.
-	balanceAmount := remainingAmount
-	if billing.UsesBaseAmount(cmd) {
-		balanceAmount = remainingAmount * billing.NonNegativeRate(cmd.BalanceRateMultiplier)
-	}
+	balanceAmount := billing.WalletCharge(cmd, remainingAmount)
 	if balanceAmount > 0 {
 		newBalance, deductedAmount, err := deductUsageBillingBalance(ctx, tx, cmd.UserID, balanceAmount)
 		if err != nil {
@@ -1109,7 +1104,7 @@ func (r *SettlementStore) applyUsageBillingEffects(ctx context.Context, tx *sql.
 
 	billableAmount := result.SubscriptionAmountUSD + result.BalanceAmountUSD
 	if cmd.TeamID != nil && cmd.ActorUserID > 0 && cmd.ActorUserID != cmd.UserID {
-		if err := r.incrementUsageBillingTeamMember(ctx, tx, *cmd.TeamID, cmd.ActorUserID, billableAmount, time.Now()); err != nil {
+		if err := r.incrementUsageBillingTeamMember(ctx, tx, *cmd.TeamID, cmd.ActorUserID, billing.QuantizeUsageBillingAmount(billableAmount), time.Now()); err != nil {
 			return err
 		}
 	}
@@ -1162,7 +1157,6 @@ func (r *SettlementStore) applyUsageBillingEffects(ctx context.Context, tx *sql.
 // active members receive each daily, weekly and monthly increment using starts
 // derived from the store calendar.
 func (r *SettlementStore) incrementUsageBillingTeamMember(ctx context.Context, tx *sql.Tx, teamID, actorUserID int64, amount float64, now time.Time) error {
-	amount = billing.QuantizeUsageBillingAmount(amount)
 	if amount <= 0 {
 		return nil
 	}
@@ -1292,28 +1286,56 @@ func usageBillingNullableFloat64Ptr(v sql.NullFloat64) *float64 {
 	return &v.Float64
 }
 
-// allocateUsageBillingSubscriptions locks eligible payer subscriptions in
-// expiry, start and ID order and applies billing's ordered allocation plan.
-// The caller locks the payer first and supplies a normalized command. Balance
-// mode or a nonpositive basis skips this query; an optional preferred ID
-// narrows the eligible rows.
-//
-// Positive groups require an unrestricted or matching plan, while pinned mode
-// without a group requires an unrestricted plan. Rows must be free of refund
-// holds and use database NOW for eligibility; the planner evaluates effective
-// windows and source rates at now so daily midnight resets and replacement
-// anchors follow the store's configured calendar zone. Each planned counter
-// update is persisted in order on the same transaction, so a later failure
-// requires owner rollback before exposing any allocation.
-func allocateUsageBillingSubscriptions(ctx context.Context, tx *sql.Tx, cmd *billing.UsageBillingCommand, now time.Time) (float64, float64, []billing.BillingAllocation, error) {
-	amountUSD, querySubscriptions, err := billing.SubscriptionAllocationRequest(cmd)
+// allocateUsageBillingSubscriptions locks eligible grants once and computes
+// any uncontended comparison from those same rows before publishing updates.
+// @project-doc docs/domains/routing_and_billing.md#api_cost_guard
+func allocateUsageBillingSubscriptions(ctx context.Context, tx *sql.Tx, cmd *billing.UsageBillingCommand, now time.Time, reserve bool) (billing.SubscriptionAllocationPlan, error) {
+	amount, query, err := billing.SubscriptionAllocationRequest(cmd)
+	if err != nil || !query {
+		return billing.SubscriptionAllocationPlan{Remaining: amount, UncontendedRemaining: amount}, err
+	}
+	snapshots, err := lockSubscriptionSnapshots(ctx, tx, cmd)
 	if err != nil {
-		return 0, 0, nil, err
+		return billing.SubscriptionAllocationPlan{}, err
 	}
-	if !querySubscriptions {
-		return amountUSD, 0, nil, nil
+	plan, err := billing.AllocateSubscriptions(cmd, snapshots, now)
+	if err != nil {
+		return plan, err
 	}
+	plan.UncontendedRemaining = plan.Remaining
+	if reserve && len(cmd.SoftHolds.Subscriptions) > 0 && plan.Remaining > 0 {
+		unheld := *cmd
+		unheld.SoftHolds = billing.SoftHolds{}
+		baseline, err := billing.AllocateSubscriptions(&unheld, snapshots, now)
+		if err != nil {
+			return plan, err
+		}
+		plan.UncontendedRemaining = baseline.Remaining
+	}
+	for i, row := range plan.Updates {
+		if reserve {
+			windows := &billing.ReservationWindows{}
+			if billing.PositiveSubscriptionLimit(row.DailyLimitUSD) {
+				windows.Daily = row.DailyWindowStart
+			}
+			if billing.PositiveSubscriptionLimit(row.WeeklyLimitUSD) {
+				windows.Weekly = row.WeeklyWindowStart
+			}
+			if billing.PositiveSubscriptionLimit(row.MonthlyLimitUSD) {
+				windows.Monthly = row.MonthlyWindowStart
+			}
+			plan.Allocations[i].Windows = windows
+		}
+		if err := updateUsageBillingSubscription(ctx, tx, row.ID, row.DailyWindowStart, row.WeeklyWindowStart, row.MonthlyWindowStart, row.DailyUsageUSD, row.WeeklyUsageUSD, row.MonthlyUsageUSD); err != nil {
+			return plan, err
+		}
+	}
+	return plan, nil
+}
 
+// lockSubscriptionSnapshots closes the read cursor before the caller writes
+// counters. Grants are locked in spending order in the payer transaction.
+func lockSubscriptionSnapshots(ctx context.Context, tx *sql.Tx, cmd *billing.UsageBillingCommand) ([]billing.SettlementSubscription, error) {
 	query := `
 		SELECT
 			id,
@@ -1389,7 +1411,7 @@ func allocateUsageBillingSubscriptions(ctx context.Context, tx *sql.Tx, cmd *bil
 	`
 	rows, err := tx.QueryContext(ctx, query, args...)
 	if err != nil {
-		return 0, 0, nil, err
+		return nil, err
 	}
 	// Read every locked snapshot and close its cursor before issuing counter
 	// updates on this connection. Early read failures discard secondary close
@@ -1414,35 +1436,23 @@ func allocateUsageBillingSubscriptions(ctx context.Context, tx *sql.Tx, cmd *bil
 			&row.PlanGroupRateMultipliersRaw,
 		); err != nil {
 			_ = rows.Close()
-			return 0, 0, nil, err
+			return nil, err
 		}
 		subscriptions = append(subscriptions, row)
 	}
 	if err := rows.Err(); err != nil {
 		_ = rows.Close()
-		return 0, 0, nil, err
+		return nil, err
 	}
 	if err := rows.Close(); err != nil {
-		return 0, 0, nil, err
+		return nil, err
 	}
 
 	snapshots := make([]billing.SettlementSubscription, len(subscriptions))
 	for i, row := range subscriptions {
 		snapshots[i] = settlementSubscriptionSnapshot(row)
 	}
-	plan, err := billing.AllocateSubscriptions(cmd, snapshots, now)
-	if err != nil {
-		return 0, 0, nil, err
-	}
-	// Persist the planner's ordered quota replacements after all snapshots are
-	// collected. The transaction owner recovers preceding rows if a later update
-	// fails, preventing partial allocation publication.
-	for _, row := range plan.Updates {
-		if err := updateUsageBillingSubscription(ctx, tx, row.ID, row.DailyWindowStart, row.WeeklyWindowStart, row.MonthlyWindowStart, row.DailyUsageUSD, row.WeeklyUsageUSD, row.MonthlyUsageUSD); err != nil {
-			return 0, 0, nil, err
-		}
-	}
-	return plan.Remaining, plan.SubscriptionAmount, plan.Allocations, nil
+	return snapshots, nil
 }
 
 // normalizeUsageBillingSubscriptionRow returns a row copy with billing's
@@ -1567,40 +1577,13 @@ func deductUsageBillingBalance(ctx context.Context, tx *sql.Tx, userID int64, am
 	return newBalance, deductedAmount, nil
 }
 
-// reserveUsageBillingTaskBilling reserves eligible subscription quota at now,
-// freezes uncovered wallet money and stores their task funding split on the
-// caller's transaction. Nil or nonpositive hold-and-base input returns an empty
-// result, while now supplies the configured calendar zone for daily midnight
-// resets. A pinned mode rejects any remaining basis beyond its small tolerance;
-// subscription writes may already have occurred, so the owner recovers that
-// failure before submission.
-//
-// Versioned pricing retains covered base and source rates and calculates the
-// capture estimate from the resulting split. The computed mixed hold replaces
-// cmd.HoldAmount before allowance charging, after the action fingerprint has
-// been claimed. SaveReservation persists the same split and estimate before
-// the outer transaction can commit; its failure also requires recovery of
-// preceding quota and wallet writes.
+// reserveUsageBillingTaskBilling locks quota before freezing any wallet gap.
+// A new task cannot exchange the wallet portions of existing reservations.
 func reserveUsageBillingTaskBilling(ctx context.Context, tx *sql.Tx, projection TaskProjection, cmd *billing.TaskFundsCommand, now time.Time) (*billing.TaskFundsResult, error) {
 	result := &billing.TaskFundsResult{}
-	if cmd == nil || (cmd.HoldAmount <= 0 && cmd.BaseAmountUSD <= 0) {
-		return result, nil
-	}
-	allocationCommand := &billing.UsageBillingCommand{
-		APIKeyBillingMode:               cmd.APIKeyBillingMode,
-		PreferredSubscriptionID:         cmd.PreferredSubscriptionID,
-		UserID:                          cmd.UserID,
-		GroupID:                         cmd.GroupID,
-		BillableAmountUSD:               cmd.HoldAmount,
-		BaseAmountUSD:                   cmd.BaseAmountUSD,
-		SubscriptionRateMultiplier:      cmd.SubscriptionRateMultiplier,
-		SubscriptionRateMultiplierScale: cmd.SubscriptionRateMultiplierScale,
-		BalanceRateMultiplier:           cmd.BalanceRateMultiplier,
-		DisablePlanGroupRateMultiplier:  cmd.DisablePlanGroupRateMultiplier,
-		IncludeAllocationPricing:        cmd.PricingSnapshotVersion >= 2,
-	}
-	allocationCommand.Normalize()
-	remainingBase, subscriptionAmount, allocations, err := allocateUsageBillingSubscriptions(ctx, tx, allocationCommand, now)
+	allocationCommand := cmd.AllocationCommand(cmd.BaseAmountUSD)
+	plan, err := allocateUsageBillingSubscriptions(ctx, tx, allocationCommand, now, true)
+	remainingBase, subscriptionAmount, allocations := plan.Remaining, plan.SubscriptionAmount, plan.Allocations
 	if err != nil {
 		return nil, err
 	}
@@ -1608,18 +1591,26 @@ func reserveUsageBillingTaskBilling(ctx context.Context, tx *sql.Tx, projection 
 	// rejects remaining basis beyond this tolerance before wallet freezing,
 	// requiring transaction rollback before task submission.
 	if allocationCommand.APIKeyBillingMode == billing.APIKeyBillingModeSubscription && remainingBase > 1e-10 {
+		if plan.UncontendedRemaining <= 1e-10 {
+			return nil, billing.ErrConcurrentCostLimitExceeded
+		}
 		return nil, billing.ErrPreferredSubscriptionInsufficient
 	}
-	balanceAmount := remainingBase
-	if billing.UsesBaseAmount(allocationCommand) {
-		balanceAmount = remainingBase * billing.NonNegativeRate(cmd.BalanceRateMultiplier)
-	}
-	// Quantize the wallet portion using billing's unified decimal quantizer
-	// before freezing it, so the saved funding split matches the guarded update.
-	balanceAmount = billing.QuantizeUsageBillingAmount(balanceAmount)
-
+	balanceAmount := billing.WalletCharge(allocationCommand, remainingBase)
 	balanceCommand := *cmd
 	balanceCommand.HoldAmount = balanceAmount
+	if balanceAmount > 0 && (cmd.SoftHolds.Wallet > 0 || plan.UncontendedRemaining != remainingBase) {
+		var available float64
+		if err := tx.QueryRowContext(ctx, "SELECT balance FROM users WHERE id=$1", cmd.UserID).Scan(&available); err != nil {
+			return nil, err
+		}
+		if available+1e-10 < billing.WalletCharge(allocationCommand, plan.UncontendedRemaining) {
+			return nil, billing.ErrTaskInsufficientBalance
+		}
+		if available+1e-10 < balanceAmount+cmd.SoftHolds.Wallet {
+			return nil, billing.ErrConcurrentCostLimitExceeded
+		}
+	}
 	balanceResult, err := reserveUsageBillingTaskBalance(ctx, tx, &balanceCommand)
 	if err != nil {
 		return nil, err
@@ -1639,22 +1630,8 @@ func reserveUsageBillingTaskBilling(ctx context.Context, tx *sql.Tx, projection 
 			RateMultiplier: billing.NonNegativeRate(cmd.BalanceRateMultiplier),
 		})
 	}
-	result.HoldAmountUSD = subscriptionAmount + balanceAmount
+	result.HoldAmountUSD = billing.QuantizeTaskAmount(subscriptionAmount + balanceAmount)
 	result.EstimatedAmountUSD = result.HoldAmountUSD
-	if cmd.PricingSnapshotVersion >= 2 && cmd.BaseAmountUSD > 0 {
-		captureCommand := *cmd
-		captureCommand.BalanceHoldAmount = balanceAmount
-		captureCommand.SubscriptionHoldAllocations = allocations
-		captureCommand.ActualBaseAmountUSD = cmd.BaseAmountUSD
-		plan, planErr := billing.PlanTaskCapture(&captureCommand)
-		if planErr != nil {
-			return nil, planErr
-		}
-		result.EstimatedAmountUSD = plan.ActualAmountUSD
-	}
-	// Versioned base fingerprints omit the final mixed hold, allowing this
-	// computed total to replace it after claim. Save the funding split before the
-	// outer allowance stage uses that total.
 	cmd.HoldAmount = result.HoldAmountUSD
 	if err := projection.SaveReservation(ctx, balanceAmount, allocations, result.HoldAmountUSD, result.EstimatedAmountUSD); err != nil {
 		return nil, err
@@ -1662,60 +1639,47 @@ func reserveUsageBillingTaskBilling(ctx context.Context, tx *sql.Tx, projection 
 	return result, nil
 }
 
-// captureUsageBillingTaskBilling plans actual task charges from the supplied
-// reservation snapshot, refunds unused subscription usage and settles the held
-// wallet portion in that order. The outer wrapper supplies a nonnil command
-// and an owned transaction with the payer locked. Snapshots with positive
-// holds and recorded allowance or source metadata require the owner's
-// reserve-key/API-Key claim; legacy frozen-only snapshots bypass that lookup.
-//
-// PlanTaskCapture determines retained charges and refunds before SQL changes
-// begin. Its actual amount updates cmd, and the returned result combines
-// retained allocations with wallet observations. A later wallet or refund
-// error can follow earlier subscription writes, so the transaction owner
-// recovers the whole attempt before publishing success.
-func captureUsageBillingTaskBilling(ctx context.Context, tx *sql.Tx, cmd *billing.TaskFundsCommand, providerOutbox ...ProviderQuotaOutbox) (*billing.TaskFundsResult, error) {
-	// Recorded source or allowance metadata makes capture depend on the supplied
-	// reserve-key/API-Key pair being visible. Legacy frozen-only snapshots bypass
-	// this identity check, leaving the owner responsible for their held wallet
-	// amount.
-	if cmd != nil && cmd.HoldAmount > 0 && (cmd.AllowanceReserved || cmd.BalanceHoldAmount > 0 || len(cmd.SubscriptionHoldAllocations) > 0) {
-		held, err := taskHoldClaimExists(ctx, tx, taskHoldClaimRequestID(cmd), cmd.APIKeyID)
-		if err != nil {
-			return nil, err
-		}
-		if !held {
-			return nil, errors.New("batch image billing hold is missing")
-		}
-	}
-	plan, err := billing.PlanTaskCapture(cmd)
+// captureUsageBillingTaskBilling consumes already paid grants before asking
+// normal settlement to cover every remaining base dollar, even when the
+// original reservation included a wallet share.
+func captureUsageBillingTaskBilling(ctx context.Context, tx *sql.Tx, cmd *billing.TaskFundsCommand, now time.Time, outbox ProviderQuotaOutbox) (*billing.TaskFundsResult, error) {
+	remaining, kept, refunds, err := billing.RetainReservation(cmd.ActualBaseAmountUSD, cmd.SubscriptionHoldAllocations)
 	if err != nil {
 		return nil, err
 	}
-	cmd.ActualAmount = plan.ActualAmountUSD
-	// Refund unused subscription counters before wallet capture. Both use the
-	// same transaction, so a later frozen-wallet failure requires rollback of
-	// these preceding counter changes.
-	if err := releaseTaskSubscriptionAllocations(ctx, tx, cmd, plan.SubscriptionReleases); err != nil {
+	if err := releaseTaskSubscriptionAllocations(ctx, tx, cmd, refunds); err != nil {
 		return nil, err
 	}
-
-	balanceCommand := *cmd
-	balanceCommand.HoldAmount = plan.BalanceHoldAmount
-	balanceCommand.ActualAmount = plan.BalanceAmountUSD
-	balanceResult, err := captureUsageBillingTaskBalance(ctx, tx, &balanceCommand)
+	charge := cmd.AllocationCommand(remaining)
+	plan, err := allocateUsageBillingSubscriptions(ctx, tx, charge, now, false)
+	remaining, subscription, extra := plan.Remaining, plan.SubscriptionAmount, plan.Allocations
 	if err != nil {
 		return nil, err
 	}
-	if balanceResult == nil {
-		balanceResult = &billing.TaskFundsResult{}
+	for _, a := range kept {
+		subscription += a.AmountUSD
 	}
-	balanceResult.SubscriptionAmountUSD = plan.SubscriptionAmountUSD
-	balanceResult.BalanceAmountUSD = plan.BalanceAmountUSD
-	balanceResult.HoldAmountUSD = billing.TotalTaskHoldAmount(cmd)
-	balanceResult.EstimatedAmountUSD = plan.ActualAmountUSD
-	balanceResult.ActualAmountUSD = plan.ActualAmountUSD
-	balanceResult.BillingAllocations = plan.BillingAllocations
+	wallet := billing.WalletCharge(charge, remaining)
+	balanceCmd := *cmd
+	balanceCmd.HoldAmount = cmd.BalanceHoldAmount
+	balanceCmd.ActualAmount = wallet
+	balanceResult, err := captureUsageBillingTaskBalance(ctx, tx, &balanceCmd)
+	if err != nil {
+		return nil, err
+	}
+	cmd.ActualAmount = subscription + wallet
+	balanceResult.Exchanges = plan.Exchanges
+	balanceResult.SubscriptionAmountUSD = subscription
+	balanceResult.BalanceAmountUSD = wallet
+	balanceResult.HoldAmountUSD = cmd.HoldAmount
+	balanceResult.EstimatedAmountUSD = cmd.HoldAmount
+	balanceResult.ActualAmountUSD = cmd.ActualAmount
+	balanceResult.BillingAllocations = append(kept, extra...)
+	if wallet > 0 {
+		balanceResult.BillingAllocations = append(balanceResult.BillingAllocations, billing.BillingAllocation{
+			Type: billing.BillingAllocationTypeBalance, AmountUSD: wallet, BaseAmountUSD: remaining, RateMultiplier: cmd.BalanceRateMultiplier,
+		})
+	}
 	// Apply optional API-key or Bedrock provider spending quota increments inside
 	// the same capture transaction so deduplicated replays never double-count
 	// provider usage, while tolerating a deleted provider during delayed recovery.
@@ -1724,10 +1688,6 @@ func captureUsageBillingTaskBilling(ctx context.Context, tx *sql.Tx, cmd *billin
 			strings.EqualFold(strings.TrimSpace(cmd.ProviderType), capability.ProviderTypeBedrock)) {
 		quotaAmount := billing.QuantizeUsageBillingAmount(cmd.ProviderQuotaCost)
 		if quotaAmount > 0 {
-			var outbox ProviderQuotaOutbox
-			if len(providerOutbox) > 0 {
-				outbox = providerOutbox[0]
-			}
 			quotaState, quotaErr := incrementUsageBillingProviderQuota(ctx, tx, cmd.ProviderID, quotaAmount, outbox)
 			if quotaErr != nil && !errors.Is(quotaErr, billing.ErrProviderNotFound) {
 				return nil, quotaErr
@@ -1761,7 +1721,10 @@ func releaseUsageBillingTaskBilling(ctx context.Context, tx *sql.Tx, cmd *billin
 	// frozen money attributed to other tasks. Return an empty funding result; the
 	// outer allowance stage still handles its supplied flag.
 	if !held {
-		logger.LegacyPrintf("repository.usage_billing", "[BatchImage] release skipped, hold was never reserved: batch=%s", cmd.Task.ID)
+		if cmd.AllowanceReserved || cmd.BalanceHoldAmount > 0 || len(cmd.SubscriptionHoldAllocations) > 0 {
+			return nil, billing.ErrTaskFundingConflict
+		}
+		logger.LegacyPrintf("repository.usage_billing", "[TaskFunding] release skipped, hold was never reserved: task=%s", cmd.Task.ID)
 		return &billing.TaskFundsResult{}, nil
 	}
 	// Return recorded subscription usage before releasing the effective wallet
@@ -1770,7 +1733,7 @@ func releaseUsageBillingTaskBilling(ctx context.Context, tx *sql.Tx, cmd *billin
 	if err := releaseTaskSubscriptionAllocations(ctx, tx, cmd, cmd.SubscriptionHoldAllocations); err != nil {
 		return nil, err
 	}
-	balanceAmount := billing.EffectiveTaskBalanceHoldAmount(cmd)
+	balanceAmount := cmd.BalanceHoldAmount
 	return releaseUsageBillingTaskFrozenBalance(ctx, tx, cmd.UserID, balanceAmount)
 }
 
@@ -1780,40 +1743,36 @@ func releaseUsageBillingTaskBilling(ctx context.Context, tx *sql.Tx, cmd *billin
 // supplied order in the caller's transaction; zero matched rows return
 // ErrSubscriptionNotFound.
 //
-// Each current positive-limit window decreases only when its interval contains
-// ReservedAt, and usage clamps at zero. The ID/payer predicate permits refunds
-// after soft deletion or status changes, while a later window retains its own
-// usage. A later entry failure can follow earlier refunds, so the transaction
-// owner recovers the complete funding attempt.
+// Refund each counter only while its saved window is still current.
 func releaseTaskSubscriptionAllocations(ctx context.Context, tx *sql.Tx, cmd *billing.TaskFundsCommand, allocations []billing.BillingAllocation) error {
 	if cmd == nil {
 		return nil
 	}
-	// Attribute refunds to SQL intervals of one calendar day, seven days or
-	// thirty days containing ReservedAt. Day-based timestamptz additions follow
-	// the database session calendar across offset changes; later windows retain
-	// their own usage when the reservation lies outside those intervals.
 	for _, allocation := range allocations {
 		if allocation.Type != billing.BillingAllocationTypeSubscription || allocation.SubscriptionID == nil || allocation.AmountUSD <= 0 {
 			continue
 		}
+		windows := allocation.Windows
+		if windows == nil {
+			return billing.ErrTaskFundingConflict
+		}
 		result, err := tx.ExecContext(ctx, `
-			UPDATE user_subscriptions
-			SET daily_usage_usd = CASE
+   UPDATE user_subscriptions
+   SET daily_usage_usd = CASE
 					WHEN daily_limit_usd IS NOT NULL AND daily_limit_usd > 0
-						AND daily_window_start <= $4 AND $4 < daily_window_start + INTERVAL '1 day'
+						AND daily_window_start = $4
 					THEN GREATEST(0, daily_usage_usd - $1) ELSE daily_usage_usd END,
 				weekly_usage_usd = CASE
 					WHEN weekly_limit_usd IS NOT NULL AND weekly_limit_usd > 0
-						AND weekly_window_start <= $4 AND $4 < weekly_window_start + INTERVAL '7 days'
+						AND weekly_window_start = $5
 					THEN GREATEST(0, weekly_usage_usd - $1) ELSE weekly_usage_usd END,
 				monthly_usage_usd = CASE
 					WHEN monthly_limit_usd IS NOT NULL AND monthly_limit_usd > 0
-						AND monthly_window_start <= $4 AND $4 < monthly_window_start + INTERVAL '30 days'
+						AND monthly_window_start = $6
 					THEN GREATEST(0, monthly_usage_usd - $1) ELSE monthly_usage_usd END,
 				updated_at = NOW()
 			WHERE id = $2 AND user_id = $3
-		`, allocation.AmountUSD, *allocation.SubscriptionID, cmd.UserID, cmd.ReservedAt)
+		`, allocation.AmountUSD, *allocation.SubscriptionID, cmd.UserID, windows.Daily, windows.Weekly, windows.Monthly)
 		if err != nil {
 			return err
 		}
@@ -1826,69 +1785,6 @@ func releaseTaskSubscriptionAllocations(ctx context.Context, tx *sql.Tx, cmd *bi
 		}
 	}
 	return nil
-}
-
-// taskBillingResultForCommand reconstructs an Applied-false replay result from
-// the caller's task snapshot. Nil, release and unknown-operation commands
-// return an empty result. Capture uses PlanTaskCapture; a planning error is
-// suppressed into that empty replay result because this path applies no new
-// funds.
-//
-// Reserve totals positive subscription entries and the effective wallet hold,
-// retaining their optional allocation pointers. Versioned base pricing may
-// recompute its estimate through a capture plan; a failed estimate leaves the
-// hold-based default. These figures describe supplied funding metadata and do
-// not reread current balances or validate recorded allocation identities.
-func taskBillingResultForCommand(cmd *billing.TaskFundsCommand, operation taskAllowanceOperation) *billing.TaskFundsResult {
-	result := &billing.TaskFundsResult{Applied: false}
-	if cmd == nil {
-		return result
-	}
-	if operation == taskAllowanceCapture {
-		plan, err := billing.PlanTaskCapture(cmd)
-		// A replay applies no new funding writes. A failed capture reconstruction is
-		// suppressed into Applied false with empty amounts, so callers do not
-		// mistake it for a newly charged result.
-		if err != nil {
-			return result
-		}
-		result.SubscriptionAmountUSD = plan.SubscriptionAmountUSD
-		result.BalanceAmountUSD = plan.BalanceAmountUSD
-		result.HoldAmountUSD = billing.TotalTaskHoldAmount(cmd)
-		result.EstimatedAmountUSD = plan.ActualAmountUSD
-		result.ActualAmountUSD = plan.ActualAmountUSD
-		result.BillingAllocations = plan.BillingAllocations
-		return result
-	}
-	if operation != taskAllowanceReserve {
-		return result
-	}
-	for _, allocation := range cmd.SubscriptionHoldAllocations {
-		if allocation.Type == billing.BillingAllocationTypeSubscription && allocation.AmountUSD > 0 {
-			result.SubscriptionAmountUSD += allocation.AmountUSD
-			result.BillingAllocations = append(result.BillingAllocations, allocation)
-		}
-	}
-	result.BalanceAmountUSD = billing.EffectiveTaskBalanceHoldAmount(cmd)
-	if result.BalanceAmountUSD > 0 {
-		result.BillingAllocations = append(result.BillingAllocations, billing.BillingAllocation{
-			Type:      billing.BillingAllocationTypeBalance,
-			AmountUSD: result.BalanceAmountUSD,
-		})
-	}
-	result.HoldAmountUSD = result.SubscriptionAmountUSD + result.BalanceAmountUSD
-	result.EstimatedAmountUSD = result.HoldAmountUSD
-	if cmd.PricingSnapshotVersion >= 2 && cmd.BaseAmountUSD > 0 {
-		captureCommand := *cmd
-		captureCommand.ActualBaseAmountUSD = cmd.BaseAmountUSD
-		// Recompute versioned estimates from the recorded split when planning
-		// succeeds. A planning error retains the hold-based estimate because this
-		// replay path cannot replace already stored funding metadata.
-		if plan, err := billing.PlanTaskCapture(&captureCommand); err == nil {
-			result.EstimatedAmountUSD = plan.ActualAmountUSD
-		}
-	}
-	return result
 }
 
 // reserveUsageBillingTaskBalance transfers a positive task hold from an
@@ -1909,8 +1805,8 @@ func reserveUsageBillingTaskBalance(ctx context.Context, tx *sql.Tx, cmd *billin
 	}
 	var balance, frozen float64
 	err := tx.QueryRowContext(ctx, `
-		UPDATE users
-		SET balance = balance - $1,
+  UPDATE users
+  SET balance = balance - $1,
 			frozen_balance = COALESCE(frozen_balance, 0) + $1,
 			updated_at = NOW()
 		WHERE id = $2 AND deleted_at IS NULL AND balance >= $1
@@ -1939,12 +1835,8 @@ func reserveUsageBillingTaskBalance(ctx context.Context, tx *sql.Tx, cmd *billin
 // Hold and actual amounts use scaled-binary eight-place rounding; wholly
 // nonpositive inputs return an empty result.
 //
-// Without TaskOverageChargeBalance, a rounded actual-minus-hold difference
-// greater than 1e-8 fails before SQL. An authorized excess debits available
-// balance even when it becomes negative. The update removes only the original
-// hold from frozen funds, preserving other tasks' reservations. A missing update
-// is classified by a payer reread as missing user or insufficient frozen
-// balance, leaving the owner to recover preceding funding writes.
+// A completed request can debit available funds beyond its own hold. It
+// cannot consume frozen money belonging to any other task.
 func captureUsageBillingTaskBalance(ctx context.Context, tx *sql.Tx, cmd *billing.TaskFundsCommand) (*billing.TaskFundsResult, error) {
 	// Round both task wallet operands before the excess check and frozen-balance
 	// adjustment. The comparison therefore uses the same eight-place amounts sent
@@ -1953,11 +1845,6 @@ func captureUsageBillingTaskBalance(ctx context.Context, tx *sql.Tx, cmd *billin
 	actualAmount := billing.QuantizeUsageBillingAmount(cmd.ActualAmount)
 	if holdAmount <= 0 && actualAmount <= 0 {
 		return &billing.TaskFundsResult{}, nil
-	}
-	// Bounded tasks retain their excess guard. Accepted overages use this same
-	// atomic update to release the original hold and debit only its missing funds.
-	if cmd.OveragePolicy != billing.TaskOverageChargeBalance && actualAmount-holdAmount > 0.00000001 {
-		return nil, billing.ErrTaskSettlementCostExceedsHold
 	}
 	var balance, frozen float64
 	err := tx.QueryRowContext(ctx, `
@@ -1984,7 +1871,7 @@ func captureUsageBillingTaskBalance(ctx context.Context, tx *sql.Tx, cmd *billin
 	} else if !exists {
 		return nil, billing.ErrUserNotFound
 	}
-	return nil, errors.New("batch image frozen balance is insufficient")
+	return nil, errors.New("task frozen balance is insufficient")
 }
 
 // releaseUsageBillingTaskFrozenBalance returns a rounded positive held amount
@@ -2028,7 +1915,7 @@ func releaseUsageBillingTaskFrozenBalance(ctx context.Context, tx *sql.Tx, userI
 	} else if !exists {
 		return nil, billing.ErrUserNotFound
 	}
-	return nil, errors.New("batch image frozen balance is insufficient")
+	return nil, errors.New("task frozen balance is insufficient")
 }
 
 // taskHoldClaimExists reports whether the original reserve-key/API-Key pair is

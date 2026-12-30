@@ -11,7 +11,7 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/billing"
 	"github.com/TokenFlux/TokenRouter/internal/config"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/admission"
-	gatewayhttp "github.com/TokenFlux/TokenRouter/internal/gateway/httpapi"
+	gatewayexchange "github.com/TokenFlux/TokenRouter/internal/gateway/httpapi/exchange"
 	"github.com/TokenFlux/TokenRouter/internal/provider"
 )
 
@@ -52,9 +52,9 @@ func TestCompletionRuntimeOwnsIsolatedRatesAndSharedRecorders(t *testing.T) {
 	recorders := ProvideGatewayCompletionRecorders(nil, rates, nil, nil, nil, nil, nil, nil, nil, nil, nil, health, tasks, cfg)
 	require.Zero(t, repo.calls)
 	prices := &billing.PriceResolver{}
-	unified := &gatewayhttp.UnifiedTextExecutor{Pricing: &admission.ModelPricing{Resolver: prices}}
+	unified := &gatewayexchange.UnifiedTextExecutor{Pricing: &admission.ModelPricing{Resolver: prices}}
 	openai := provideTransportBindings(nil, nil, nil, nil, nil, nil, recorders, nil, nil, nil, unified)
-	forward := provideTextAttemptBindings(openai, nil, nil, unified, nil)
+	forward := provideTextAttemptBindings(openai, nil, nil, unified, nil, nil, nil)
 	require.Same(t, prices, unified.Pricing.Resolver)
 	require.NotNil(t, forward.Forward.Exchange)
 	require.Same(t, recorders.OpenAI, forward.Recorder)

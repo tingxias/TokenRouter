@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { setActivePinia, createPinia } from 'pinia'
 import { useAppStore } from '@/stores/app'
+import { checkUpdates } from '@/api/admin/system'
 import { getPublicSettings } from '@/api/auth'
 import type { PublicSettings } from '@/api/settings.types'
 import { i18n } from '@/i18n'
@@ -371,6 +372,26 @@ describe('useAppStore', () => {
 
       expect(result).toBe(false)
       expect(store.publicSettingsLoaded).toBe(false)
+    })
+
+    it('retries a failed release lookup and caches the next successful response', async () => {
+      const store = useAppStore()
+      const version = {
+        current_version: '1.0.0',
+        latest_version: '1.0.0',
+        has_update: false,
+        build_type: 'release',
+        cached: false,
+      }
+      vi.mocked(checkUpdates)
+        .mockResolvedValueOnce({ ...version, warning: 'offline' })
+        .mockResolvedValueOnce(version)
+      await store.fetchVersion()
+      expect(store.versionCheckFailed).toBe(true)
+      expect(store.versionLoaded).toBe(false)
+      await store.fetchVersion()
+      expect(store.versionCheckFailed).toBe(false)
+      expect(await store.fetchVersion()).toMatchObject({ cached: true })
     })
 
     // resetVersionState clears cached release details and drops any in-flight check.

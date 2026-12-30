@@ -14,6 +14,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -205,6 +206,34 @@ func buildTestSigV4BedrockProvider(region string) *gatewayprovider.ExecutionProv
 				"aws_region":            region,
 			},
 		},
+	}
+}
+
+// TestConvertedStreamErrorCode checks the metadata shared by buffered and
+// streaming clients. A specific compatible reason must survive conversion.
+func TestConvertedStreamErrorCode(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		started  bool
+		status   int
+		upstream string
+		wantType string
+		wantCode string
+	}{
+		{"before_output", false, 413, "rate_limit_error", "invalid_request_error", "invalid_request_error"},
+		{"after_output", true, 413, "rate_limit_error", "invalid_request_error", "invalid_request_error"},
+		{"compatible", true, 413, "request_too_large", "invalid_request_error", "request_too_large"},
+		{"quota", true, 429, "request_too_large", "rate_limit_error", "rate_limit_error"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := &convertedAttempt{s: &Runtime{}, provider: &gatewayprovider.ExecutionProvider{}}
+			frame := fmt.Appendf(nil, `{"type":"error","error":{"status":%d,"type":%q,"message":"rejected"}}`, tc.status, tc.upstream)
+			failure := a.classifyStreamFailure(t.Context(), frame, "rejected", "model", tc.started)
+			require.NoError(t, failure.Failover)
+			require.Equal(t, tc.status, failure.Status)
+			require.Equal(t, tc.wantType, failure.Type)
+			require.Equal(t, tc.wantCode, failure.Code)
+		})
 	}
 }
 
@@ -637,4 +666,32 @@ func TestRuntimeConverted_VertexAndOAuthToolRestoration(t *testing.T) {
 		assert.Equal(t, "session_exec", respObj.Output[0].Name)
 		assert.Equal(t, "ls -la", respObj.Output[0].Input)
 	})
+}
+
+// TestConvertedPartialRejectionAndFailover preserves the partial bytes for
+// both policy and observation while the response remains owned by the runner.
+func TestConvertedPartialRejectionAndFailover(t *testing.T) {
+	const body = `{"error":{"message":"try later"}}`
+	boundary := newConvertedBoundaryFixture(t, httptest.NewRecorder(), "/v1/responses")
+	response := &http.Response{
+		StatusCode: 503, Header: http.Header{"X-Request-Id": {"attempt"}, "Retry-After": {"4"}},
+		Body: io.NopCloser(io.MultiReader(strings.NewReader(body), iotest.ErrReader(io.ErrUnexpectedEOF))),
+	}
+	attempt := &convertedAttempt{s: &Runtime{}, c: boundary, provider: gatewayprovider.NewExecutionProvider(&providercore.Record{ID: 7, Platform: capability.PlatformAnthropic}), response: response}
+	raw, message := attempt.ReadRejection()
+	require.Equal(t, body, string(raw))
+	require.Equal(t, "try later", message)
+	replayed, err := io.ReadAll(response.Body)
+	require.NoError(t, err)
+	require.NoError(t, response.Body.Close())
+	require.Equal(t, raw, replayed)
+	var failure *failover.UpstreamFailoverError
+	require.ErrorAs(t, attempt.Failover(response.StatusCode, message, raw, true), &failure)
+	response.Header.Set("Retry-After", "99")
+	require.Equal(t, "4", http.Header(failure.ResponseHeaders).Get("Retry-After"))
+	require.True(t, failure.RetryableOnSameProvider)
+	require.Equal(t, raw, failure.ResponseBody)
+	require.Len(t, boundary.notices, 1)
+	require.Equal(t, raw, boundary.notices[0].RuleBody)
+	require.Equal(t, "attempt", boundary.notices[0].UpstreamRequestID)
 }

@@ -1327,3 +1327,62 @@ func TestStopCancelsSubscriptionRuleLoad(t *testing.T) {
 	defer cancel()
 	require.NoError(t, svc.StopContext(ctx))
 }
+
+// TestErrorRuleStatusBounds checks persistence validation independently of
+// legacy runtime handling. Loading a rule never mutates its persisted values.
+func TestErrorRuleStatusBounds(t *testing.T) {
+	for _, code := range []int{-1, 0, 200, 399, 400, 413, 429, 599, 600, 1000} {
+		rule := fixtureRule()
+		rule.ResponseCode = &code
+		svc := &ErrorPassthroughService{}
+		warnings := 0
+		svc.observe = func(string, ...any) { warnings++ }
+		svc.setLocalCache([]*ErrorPassthroughRule{rule})
+		status, kind, msg, matched, ok := svc.ResolveResponse("openai", 503, nil, 502, "upstream_error", "safe", nil)
+		require.True(t, ok)
+		require.Equal(t, "original", msg)
+		require.Equal(t, code, *matched.ResponseCode)
+		if code < 400 || code > 599 {
+			require.Error(t, rule.Validate())
+			require.Equal(t, 1, warnings)
+			require.Equal(t, 502, status)
+			require.Equal(t, "upstream_error", kind)
+		} else {
+			require.NoError(t, rule.Validate())
+			require.Zero(t, warnings)
+			require.Equal(t, code, status)
+			if code == 429 {
+				require.Equal(t, "rate_limit_error", kind)
+			}
+			if code == 413 {
+				require.Equal(t, "invalid_request_error", kind)
+			}
+		}
+		rule.PassthroughCode = true
+		require.NoError(t, rule.Validate())
+	}
+}
+
+// TestSafeMessage keeps actionable model information while removing URL
+// paths, embedded credentials and echoed private data.
+func TestSafeMessage(t *testing.T) {
+	require.Equal(t, "Unsupported model gpt-test. See [URL]", SafeMessage("Unsupported model gpt-test. See https://relay.example.test/v1/projects/example?access_token=PRIVATE"))
+	for _, value := range []string{
+		"request to projects/private-id failed", "Authorization: Bearer PRIVATE", "Prompt: PRIVATE", "cookie: SESSION",
+		"Bearer private", "key sk-private", "api_key=private", "prompt = private", `{"authorization":"secret"}`,
+	} {
+		require.Empty(t, SafeMessage(value))
+	}
+}
+
+// TestFailurePrecedence guards the distinction between source, inference and display.
+func TestFailurePrecedence(t *testing.T) {
+	for _, tc := range []struct{ wire, explicit, inferred, want, event int }{
+		{413, 429, 429, 413, 0}, {200, 413, 429, 413, 413}, {0, 413, 400, 413, 413}, {200, 0, 429, 429, 0}, {0, 0, 0, 502, 0},
+	} {
+		f := Classify(tc.wire, tc.explicit, tc.inferred)
+		if f.HTTPStatus != tc.wire || f.Status != tc.want || f.EventStatus != tc.event {
+			t.Fatalf("classification %+v for %+v", f, tc)
+		}
+	}
+}

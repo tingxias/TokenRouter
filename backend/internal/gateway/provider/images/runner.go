@@ -16,6 +16,8 @@ import (
 	gatewaygeneration "github.com/TokenFlux/TokenRouter/internal/gateway/generation"
 	gatewayimage "github.com/TokenFlux/TokenRouter/internal/gateway/image"
 	gatewayprovider "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/provider/grok"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/provider/transport"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/requeststate"
 	"github.com/TokenFlux/TokenRouter/internal/ops"
 	"github.com/TokenFlux/TokenRouter/internal/protocol"
@@ -320,7 +322,7 @@ func (s *runSession) GenerationEligible(ctx context.Context, _ gatewaygeneration
 	if !s.currentSel.Provider.View().IsGrok() {
 		return true, "", nil
 	}
-	eligible, reason, err := gatewayprovider.CheckGrokMediaEligibility(ctx, s.currentSel.Provider, s.runner.GrokProber)
+	eligible, reason, err := grok.CheckGrokMediaEligibility(ctx, s.currentSel.Provider, s.runner.GrokProber)
 	if !eligible && s.runner.GrokProber == nil && reason == "billing_probe_unavailable" {
 		return true, "", nil
 	}
@@ -366,7 +368,7 @@ func (s *runSession) ForwardGeneration(ctx context.Context, _ gatewaygeneration.
 		}
 	}
 	started := time.Now()
-	diag := *s.runner.ExecuteIR(execCtx, prov, s.request)
+	diag := *s.runner.executeIR(execCtx, prov, s.request, &taskExchange{})
 	elapsedMs := time.Since(started).Milliseconds()
 	s.upstreamLatencyMs += elapsedMs
 	s.currentDiag = diag
@@ -462,10 +464,8 @@ func (s *runSession) CompleteGeneration(ctx context.Context, _ gatewaygeneration
 			referenceModel = prov.Capabilities.Target.AttributeModel
 		}
 	}
-	image := s.currentDiag.Response.Parts[0].Media
 	s.completedResult = &gatewayimage.ExecuteResult{
 		ServedImageQuality: s.currentDiag.ServedImageQuality,
-		Outputs:            []codecimages.Output{{Bytes: image.Bytes, Mime: image.MIME}},
 		ProviderID:         prov.Record.ID,
 		Platform:           prov.Record.Platform,
 		UpstreamModel:      s.currentModel,
@@ -473,6 +473,8 @@ func (s *runSession) CompleteGeneration(ctx context.Context, _ gatewaygeneration
 		ServiceTier:        s.currentDiag.ServiceTier,
 		Usage:              s.currentDiag.creativeUsage(),
 	}
+	image := s.currentDiag.Response.Parts[0].Media
+	s.completedResult.Outputs = []codecimages.Output{{Bytes: image.Bytes, Mime: image.MIME}}
 }
 
 // SwitchGeneration satisfies GenerationPorts when generation.Run transitions providers.
@@ -704,7 +706,7 @@ func (s *runSession) prepareAttemptContext(ctx context.Context) context.Context 
 	if requestedModel == "" {
 		requestedModel = s.run.Model
 	}
-	out = gatewayprovider.WithClientModelIfAbsent(out, requestedModel)
+	out = transport.WithClientModelIfAbsent(out, requestedModel)
 	return out
 }
 

@@ -53,6 +53,7 @@ export const useAppStore = defineStore('app', () => {
   const latestVersion = ref<string>('')
   const hasUpdate = ref<boolean>(false)
   const buildType = ref<string>('source')
+  const versionCheckFailed = ref(false)
   const releaseInfo = ref<ReleaseInfo | null>(null)
   let versionGeneration = 0
 
@@ -146,10 +147,8 @@ export const useAppStore = defineStore('app', () => {
   // forwarded to the API, but any caller reaching the busy check returns null while a
   // request is active.
   //
-  // A successful request publishes release fields and marks the cache loaded before
-  // returning its response. Failure logs the error and returns null while retaining
-  // previous cache contents and loaded state. Request settlement releases the busy
-  // flag for a later caller.
+  // A failed refresh can still carry display metadata. Do not cache that result
+  // as a successful check or claim that the installed version is current.
   async function fetchVersion(force = false): Promise<VersionInfo | null> {
     if (versionLoaded.value && !force) {
       return {
@@ -177,12 +176,15 @@ export const useAppStore = defineStore('app', () => {
       hasUpdate.value = data.has_update
       buildType.value = data.build_type || 'source'
       releaseInfo.value = data.release_info || null
-      versionLoaded.value = true
+      versionCheckFailed.value = Boolean(data.warning)
+      versionLoaded.value = !versionCheckFailed.value
       return data
     } catch (error) {
       // Retain the last displayed release details on request failure and return null,
       // allowing callers to distinguish failure from cached success.
       if (currentGeneration === versionGeneration) {
+        versionCheckFailed.value = true
+        versionLoaded.value = false
         console.error('Failed to fetch version:', error)
       }
       return null
@@ -213,6 +215,7 @@ export const useAppStore = defineStore('app', () => {
     latestVersion.value = ''
     hasUpdate.value = false
     buildType.value = 'source'
+    versionCheckFailed.value = false
     releaseInfo.value = null
   }
 
@@ -328,6 +331,7 @@ export const useAppStore = defineStore('app', () => {
     latestVersion,
     hasUpdate,
     buildType,
+    versionCheckFailed,
     releaseInfo,
     backendModeEnabled,
     toggleMobileSidebar,

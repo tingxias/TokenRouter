@@ -948,6 +948,9 @@ export default {
       uploadImage: '上传图片',
       remove: '移除',
       logoHint: 'PNG、JPG 或 SVG 格式，最大 300KB。建议：80x80px 正方形图片。',
+      generateFavicon: '生成站点图标',
+      faviconPending: '图标已生成，保存设置后生效。',
+      faviconFailed: '站点图标生成失败，将继续使用原 Logo。请尝试上传本地图片。',
       logoSizeError: '图片大小超过 300KB 限制（{size}KB）',
       logoTypeError: '请选择图片文件',
       logoReadError: '读取图片文件失败',
@@ -1010,7 +1013,30 @@ export default {
         '余额充值本金、全局限额及未指定币种套餐默认使用的 ISO 三字母币种码（默认 CNY）',
       exchangeRatesTitle: '多币种结算汇率',
       exchangeRatesHint:
-        '按 1 外币 = X {baseCurrency} 填写（例如基准币种为 CNY 时填 1 USD = 7.25 CNY）。跨币种渠道在未配置对应正数汇率时会在结账页自动禁用。',
+        '按 1 外币 = X {baseCurrency} 结算。自动模式每 6 小时检查一次 Frankfurter 每日参考汇率，未获取到有效汇率的跨币种渠道暂不可用。',
+      exchangeMode: '{currency} 汇率模式',
+      exchangeManualLabel: '{currency} 手动汇率',
+      exchangeAuto: '自动',
+      exchangeManual: '手动',
+      exchangeSync: '立即同步',
+      exchangeSyncing: '同步中…',
+      exchangeSaveFirst: '请先保存汇率设置。保存后将自动同步新增币种。',
+      exchangeLastSuccess: '上次同步成功：{time}',
+      exchangeQuoteDate: '报价日期：{date}',
+      exchangeFallback: '首次同步成功前沿用已保存的手动汇率。',
+      exchangePending: '等待同步',
+      exchangeRetained: '继续使用上次有效汇率。',
+      exchangeUnavailable: '相关跨币种支付暂不可用。',
+      exchangeStale: '报价已超过 7 天，请核对汇率。',
+      exchangeSyncSuccess: '汇率同步成功',
+      exchangeSyncPartial: '部分汇率未能同步，请查看对应币种的提示。',
+      exchangeConfigChanged: '汇率设置已变更，请刷新页面。',
+      exchangeErrors: {
+        unavailable: '无法获取汇率。',
+        missing: '数据源未提供该币种报价。',
+        invalid: '报价或日期无效。',
+        older: '收到的报价早于已保存的报价。',
+      },
       exchangeRatesEmpty:
         '尚未配置外币结算汇率。同币种渠道可直接收款；若启用外币渠道请添加对应汇率。',
       addExchangeRate: '添加币种汇率',
@@ -1158,6 +1184,9 @@ export default {
       customMethodUpstreamType: '上游 type',
       customMethodDisplayName: '显示名称',
       customMethodDisplayNamePlaceholder: '如：信用卡',
+      stripeAutoCreateInvoice: '自动生成发票（Invoice）',
+      stripeAutoCreateInvoiceHint:
+        'Stripe 在付款成功后自动开票。所有启用的 Stripe 实例都关闭此项后，用户无需填写账单信息，仍可查看付款收据。仅影响新订单。',
       stripeWebhookHint: '请在 Stripe Dashboard 中将以下地址配置为 Webhook 端点：',
       stripeWebhookApiVersionHint:
         'Webhook 端点的 API 版本请与当前集成的 Stripe SDK 对齐，建议选择 {version}；版本不一致可能导致回调事件解析失败。',
@@ -1474,7 +1503,7 @@ export default {
     homeFeaturedModels: {
       title: '首页模型展示',
       description:
-        '配置首页「已支持的 AI 模型」板块展示的单模型卡片，按此处顺序展示，最多 12 个。留空时首页保持按服务商类别聚合的默认展示。',
+        '首页「已支持的 AI 模型」板块按所选顺序展示模型，最多 12 个。留空时隐藏整个板块。',
       clear: '清空',
       add: '添加模型',
       remove: '删除模型',
@@ -1645,14 +1674,15 @@ export default {
       title: '使用记录',
       description: '与终端用户可见的用量及失败请求记录相关的设置。',
     },
-    chatCostGuard: {
-      title: '对话费用保护',
-      description: '在转发对话请求前估算预期费用，并在请求执行期间通过 Redis 软预占控制并发透支。',
-      enabled: '启用对话费用保护',
+    apiCostGuard: {
+      title: 'API 请求费用保护',
+      description: '转发前估算对话和生图费用，临时预占额度以减少并发透支。创作台任务独立预占。',
+      enabled: '启用 API 请求费用保护',
       enabledHint:
-        '开启后，文本和 Gemini 生成请求会在转发前校验单次费用上限，并在请求运行期间预占估算费用。',
+        '适用于文本对话、Images 生成和编辑、Gemini 生成及 Responses 每轮请求。可选生图工具按对话预估。',
       maxRequestCost: '单次请求费用上限',
-      maxRequestCostHint: '拒绝预估费用超过该上限的请求。设为 0 表示不限制单次请求费用。',
+      maxRequestCostHint:
+        '首选资金来源的预估费用或各来源的预占合计超过上限时，拒绝请求。实际费用可能更高。设为 0 取消单次上限。',
       overdraftTolerance: '小额透支容忍度',
       overdraftToleranceHint: '并发预占时允许的额外余额缓冲额度，超过后拒绝新请求。默认为 10。',
       estimateMultiplier: '估算倍率系数',
@@ -1749,6 +1779,7 @@ export default {
 
     // Messages
     nameRequired: '请输入规则名称',
+    invalidResponseCode: '自定义错误状态码必须是 400 到 599 之间的整数',
     conditionsRequired: '请至少配置一个错误码或关键词',
     ruleCreated: '规则创建成功',
     ruleUpdated: '规则更新成功',

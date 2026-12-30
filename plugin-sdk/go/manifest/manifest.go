@@ -15,24 +15,25 @@ import (
 
 // Manifest describes one immutable release and its host-facing contributions.
 type Manifest struct {
-	SchemaVersion  int           `json:"schemaVersion"`            // manifest schema major
-	ID             string        `json:"id"`                       // publisher-qualified plugin identity
-	Version        string        `json:"version"`                  // unprefixed release SemVer
-	APIVersion     int           `json:"apiVersion"`               // host protocol major
-	MinHostVersion string        `json:"minHostVersion"`           // inclusive host version
-	MaxHostVersion string        `json:"maxHostVersion,omitempty"` // exclusive host version
-	Name           LocalizedText `json:"name"`                     // localized display name
-	Description    LocalizedText `json:"description"`              // localized release description
-	Publisher      Publisher     `json:"publisher"`                // publisher attribution metadata
-	Homepage       string        `json:"homepage,omitempty"`       // project homepage URL
-	License        string        `json:"license"`                  // declared license identifier
-	Icon           string        `json:"icon,omitempty"`           // package-relative display icon
-	Permissions    []string      `json:"permissions,omitempty"`    // requested host capabilities
-	Network        []string      `json:"network,omitempty"`        // declared external hostnames
-	Resources      Resources     `json:"resources,omitempty"`      // process resource hints
-	Backend        *Backend      `json:"backend,omitempty"`        // optional process contribution
-	Frontend       *Frontend     `json:"frontend,omitempty"`       // optional browser contribution
-	Config         Config        `json:"config,omitempty"`         // administrator configuration schema
+	SchemaVersion            int           `json:"schemaVersion"`                      // manifest schema major
+	ID                       string        `json:"id"`                                 // publisher-qualified plugin identity
+	Version                  string        `json:"version"`                            // unprefixed release SemVer
+	APIVersion               int           `json:"apiVersion"`                         // host protocol major
+	MinHostVersion           string        `json:"minHostVersion"`                     // inclusive host version
+	MaxHostVersion           string        `json:"maxHostVersion,omitempty"`           // exclusive host version
+	Name                     LocalizedText `json:"name"`                               // localized display name
+	Description              LocalizedText `json:"description"`                        // localized release description
+	Publisher                Publisher     `json:"publisher"`                          // publisher attribution metadata
+	Homepage                 string        `json:"homepage,omitempty"`                 // project homepage URL
+	License                  string        `json:"license"`                            // declared license identifier
+	Icon                     string        `json:"icon,omitempty"`                     // package-relative display icon
+	Permissions              []string      `json:"permissions,omitempty"`              // requested host capabilities
+	UnlimitedCreditByDefault bool          `json:"unlimitedCreditByDefault,omitempty"` // initial selection for wallet.credit during installation review
+	Network                  []string      `json:"network,omitempty"`                  // declared external hostnames
+	Resources                Resources     `json:"resources,omitempty"`                // process resource hints
+	Backend                  *Backend      `json:"backend,omitempty"`                  // optional process contribution
+	Frontend                 *Frontend     `json:"frontend,omitempty"`                 // optional browser contribution
+	Config                   Config        `json:"config,omitempty"`                   // administrator configuration schema
 }
 
 // Publisher identifies the release author displayed during installation review.
@@ -73,9 +74,9 @@ type Task struct {
 	TimeoutSeconds *int `json:"timeoutSeconds,omitempty"`
 }
 
-// Frontend declares browser assets and authenticated page and menu contributions.
+// Frontend declares browser assets and embedded and standalone page contributions.
 type Frontend struct {
-	Entry  string   `json:"entry"`            // package-relative IIFE script
+	Entry  string   `json:"entry,omitempty"`  // package-relative IIFE script
 	Styles []string `json:"styles,omitempty"` // package-relative CSS stylesheets
 	Pages  []Page   `json:"pages"`            // authenticated page declarations
 	Menus  []Menu   `json:"menus,omitempty"`  // sidebar menu declarations
@@ -83,10 +84,12 @@ type Frontend struct {
 
 // Page maps a component registration to an audience-scoped relative route.
 type Page struct {
-	ID       string        `json:"id"`       // component registration identifier
-	Path     string        `json:"path"`     // plugin-relative route path
-	Audience string        `json:"audience"` // user or admin
-	Title    LocalizedText `json:"title"`    // localized document title
+	Mount    string        `json:"mount,omitempty"`    // optional absolute site path
+	Document string        `json:"document,omitempty"` // independent HTML entry, empty for a host component
+	ID       string        `json:"id"`                 // component registration identifier
+	Path     string        `json:"path"`               // plugin-relative route path
+	Audience string        `json:"audience"`           // public, user or admin
+	Title    LocalizedText `json:"title"`              // localized document title
 }
 
 // Menu links a sidebar entry to an already declared page.

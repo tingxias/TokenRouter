@@ -4,6 +4,19 @@
 // data survives uninstalling an installed contribution.
 
 export default {
+  paths: {
+    title: 'Page paths',
+    custom: 'Custom path',
+    redirect: 'Keep redirects from old addresses',
+    aliases: 'Retained redirects',
+    conflict: 'Path {path} is reserved by {owner}',
+    standalone: 'Standalone app',
+    embedded: 'Embedded page',
+    public: 'Public',
+    user: 'Signed in',
+    admin: 'Admin',
+    save: 'Save path',
+  },
   updated: 'Plugin updated.',
   rollback: 'Roll back',
   rollbackTo: 'Roll back to v{version}',
@@ -101,6 +114,26 @@ export default {
     'Plugins are disabled by the server. Existing installations can still be inspected or uninstalled.',
   noConfiguration: 'This plugin has no configuration fields.',
   incompleteHint: 'Required fields may be left empty while this plugin is disabled.',
+  storage: {
+    title: 'Storage usage',
+    capacity: 'Storage space',
+    keys: 'Keys',
+    remaining: '{value} remaining',
+    used: '{value} used',
+    ceiling: 'Storage quota',
+    maxKeys: 'Key limit',
+    maxKeysHint:
+      'Each record uses one key. A user can have multiple records. Updating a record does not add a key.',
+    maxBytes: 'Capacity limit',
+    maxBytesHint:
+      'All users of this plugin share this space. Each record’s JSON value is limited to 64 KiB.',
+    unit: 'Capacity unit',
+    invalid: 'Enter a whole number from 0 to {max}.',
+    hint: 'Usage counts the bytes in keys and JSON text. Expired records count until cleanup.',
+    policy:
+      'Setting either limit to zero or reaching a limit blocks new keys. Existing live records can still be edited or deleted.',
+    blocked: 'These limits block new keys. Reducing a limit keeps existing records.',
+  },
   limitsTitle: 'Plugin usage limits',
   logsEmpty: 'No recent logs.',
   logsHint:
@@ -128,7 +161,9 @@ export default {
   },
   limits: {
     amountUnit: 'Amount unit: {unit}.',
-    zeroHint: 'A value of 0 prohibits the corresponding action.',
+    zeroHint: 'A limit of 0 prohibits the corresponding action.',
+    unlimited: 'Unlimited',
+    unlimitedFor: 'No limit for {field}',
     allowedPlans: 'Allowed subscription plans',
     plansHint: 'An empty selection prohibits subscription issuance.',
     noPlans: 'No plans are available for selection.',
@@ -237,6 +272,11 @@ export default {
       name: 'Read usage statistics',
       description: 'Read user usage summaries, batch statistics, and rankings.',
     },
+    paymentSelf: {
+      name: 'Read own top-up and subscription summary',
+      description:
+        'Check the current user’s paid top-up and subscription history flags, credits added and monthly limits purchased since a given time.',
+    },
     paymentRead: {
       name: 'Read orders',
       description: 'Read user order summaries.',
@@ -278,6 +318,9 @@ export default {
     platform: 'Package platform',
     manifestDigest: 'Manifest SHA-256',
     enableAfterInstall: 'Enable after installation',
+    unlimitedCredit: 'Unlimited wallet credits',
+    unlimitedCreditHint:
+      'Allow credits without a per-operation, daily per-user or daily plugin limit. You can set each limit separately after installation.',
     trustWarning:
       'Install only packages from a publisher you trust. Plugin code runs with host access.',
     install: 'Install',
@@ -348,6 +391,7 @@ export default {
     tabs: {
       overview: 'Overview',
       config: 'Configuration',
+      storage: 'Storage',
       limits: 'Limits',
       logs: 'Logs',
       versions: 'Versions',
@@ -364,7 +408,6 @@ export default {
     otherSource:
       'This plugin is installed from another source. Enable "Force overwrite installation" in the install review to switch to this source.',
     configTitle: 'Plugin configuration',
-    configHint: 'Changes apply as soon as they are saved; the plugin does not restart.',
     noConfigurationHint: 'The publisher did not declare any settings for this plugin.',
     limitsHint:
       'Caps on what the plugin may do with funds and entitlements. Set a value to 0 to forbid that action.',

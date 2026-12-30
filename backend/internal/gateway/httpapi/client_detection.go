@@ -47,9 +47,9 @@ type ClientDetection struct {
 	Version    string                        // extracted CLI version
 }
 
-// applyClaudeCodeDetection writes the boolean classification and specific
+// ApplyClaudeCodeDetection writes the boolean classification and specific
 // launch surface together into execution hints.
-func applyClaudeCodeDetection(ctx context.Context, result ClientDetection) context.Context {
+func ApplyClaudeCodeDetection(ctx context.Context, result ClientDetection) context.Context {
 	if !result.ClaudeCode {
 		return requeststate.SetClaudeCodeClient(ctx, false)
 	}
@@ -164,7 +164,7 @@ func PrepareMessageClientContext(c *gin.Context, body []byte, bounds func(contex
 	ctx := c.Request.Context()
 	detected := DetectClaudeCodeRequest(c, body, parsed, probe)
 	if detected.ClaudeCode {
-		ctx = applyClaudeCodeDetection(ctx, detected)
+		ctx = ApplyClaudeCodeDetection(ctx, detected)
 	} else {
 		ctx = requeststate.SetClaudeCodeClient(ctx, false)
 	}
@@ -177,7 +177,25 @@ func PrepareMessageClientContext(c *gin.Context, body []byte, bounds func(contex
 		}
 	}
 	if !streamCoerced {
-		c.Set(parsedRequestContextKey, parsed)
+		RememberMessagesRequest(c, parsed)
 	}
 	return nil
+}
+
+// ParseMessagesBody reuses admission parsing on an unchanged body. Each
+// attempt gets its own request state, including after a provider switch.
+func ParseMessagesBody(c *gin.Context, body []byte) (*requeststate.ParsedRequest, error) {
+	if raw, ok := c.Get(parsedRequestContextKey); ok {
+		if existing, ok := raw.(*requeststate.ParsedRequest); ok && existing != nil {
+			if parsed, err := existing.CloneForBody(body); parsed != nil || err != nil {
+				return parsed, err
+			}
+		}
+	}
+	return requeststate.ParseGatewayRequest(requeststate.NewRequestBodyRefWithContext(c.Request.Context(), body), "anthropic")
+}
+
+// RememberMessagesRequest publishes the latest prepared request for synchronous reuse.
+func RememberMessagesRequest(c *gin.Context, parsed *requeststate.ParsedRequest) {
+	c.Set(parsedRequestContextKey, parsed)
 }

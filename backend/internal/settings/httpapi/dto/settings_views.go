@@ -166,6 +166,7 @@ type SystemSettings struct {
 	DefaultLocale               string                          `json:"default_locale"`                  // default user-facing language code
 	SiteName                    string                          `json:"site_name"`                       // source site display name
 	SiteLogo                    string                          `json:"site_logo"`                       // site logo reference text
+	SiteFaviconReady            bool                            `json:"site_favicon_ready"`              // current logo has a saved PNG
 	SiteShareImage              string                          `json:"site_share_image"`                // Saved cover image data URL.
 	SiteSubtitle                string                          `json:"site_subtitle"`                   // source site subtitle text
 	APIBaseURL                  string                          `json:"api_base_url"`                    // displayed gateway API address
@@ -297,25 +298,27 @@ type SystemSettings struct {
 	AdvancedSchedulerEffectiveStickyEscapeErrorRate  string                              `json:"advanced_scheduler_effective_sticky_escape_error_rate"` // resolved error-rate escape threshold
 	OpenAIQuotaAutoPauseSettings                     providercore.QuotaAutoPauseSettings `json:"openai_provider_quota_auto_pause"`                      // global OpenAI quota pause thresholds
 
-	PaymentEnabled                   bool                         `json:"payment_enabled"`                      // payment system availability switch
-	PaymentMinAmount                 float64                      `json:"payment_min_amount"`                   // minimum recharge payment amount
-	PaymentMaxAmount                 float64                      `json:"payment_max_amount"`                   // maximum recharge payment amount
-	PaymentDailyLimit                float64                      `json:"payment_daily_limit"`                  // per-user daily recharge allowance
-	PaymentOrderTimeoutMin           int                          `json:"payment_order_timeout_minutes"`        // minutes
-	PaymentMaxPendingOrders          int                          `json:"payment_max_pending_orders"`           // per-user pending payment order allowance
-	PaymentEnabledTypes              []string                     `json:"payment_enabled_types"`                // enabled payment method type list
-	PaymentBalanceDisabled           bool                         `json:"payment_balance_disabled"`             // subscription balance-payment disable switch
-	PaymentBalanceRechargeMultiplier float64                      `json:"payment_balance_recharge_multiplier"`  // recharge balance grant multiplier
-	PaymentBaseCurrency              string                       `json:"payment_base_currency"`                // three-letter ISO pricing base currency
-	PaymentExchangeRates             payment.ExchangeRateSettings `json:"payment_exchange_rates"`               // foreign currency rates in base currency
-	PaymentSubscriptionUSDToCNYRate  float64                      `json:"payment_subscription_usd_to_cny_rate"` // subscription USD-to-CNY conversion rate
-	PaymentRechargeFeeRate           float64                      `json:"payment_recharge_fee_rate"`            // global recharge fee percentage
-	PaymentMethodFees                payment.MethodFeeSettings    `json:"payment_method_fees"`                  // per-method recharge fee settings
-	PaymentLoadBalanceStrat          string                       `json:"payment_load_balance_strategy"`        // payment instance selection strategy
-	PaymentProductNamePrefix         string                       `json:"payment_product_name_prefix"`          // source payment product-name prefix
-	PaymentProductNameSuffix         string                       `json:"payment_product_name_suffix"`          // source payment product-name suffix
-	PaymentHelpImageURL              string                       `json:"payment_help_image_url"`               // source payment help image reference
-	PaymentHelpText                  string                       `json:"payment_help_text"`                    // source payment help display text
+	PaymentEnabled                    bool                                  `json:"payment_enabled"`                       // payment system availability switch
+	PaymentMinAmount                  float64                               `json:"payment_min_amount"`                    // minimum recharge payment amount
+	PaymentMaxAmount                  float64                               `json:"payment_max_amount"`                    // maximum recharge payment amount
+	PaymentDailyLimit                 float64                               `json:"payment_daily_limit"`                   // per-user daily recharge allowance
+	PaymentOrderTimeoutMin            int                                   `json:"payment_order_timeout_minutes"`         // minutes
+	PaymentMaxPendingOrders           int                                   `json:"payment_max_pending_orders"`            // per-user pending payment order allowance
+	PaymentEnabledTypes               []string                              `json:"payment_enabled_types"`                 // enabled payment method type list
+	PaymentBalanceDisabled            bool                                  `json:"payment_balance_disabled"`              // subscription balance-payment disable switch
+	PaymentBalanceRechargeMultiplier  float64                               `json:"payment_balance_recharge_multiplier"`   // recharge balance grant multiplier
+	PaymentBaseCurrency               string                                `json:"payment_base_currency"`                 // three-letter ISO pricing base currency
+	PaymentExchangeRates              payment.ExchangeRateSettings          `json:"payment_exchange_rates"`                // foreign currency rates in base currency
+	PaymentExchangeRateAutoCurrencies []string                              `json:"payment_exchange_rate_auto_currencies"` // server-managed currency codes
+	PaymentExchangeRateSyncState      map[string]payment.ExchangeRateStatus `json:"payment_exchange_rate_sync_state"`      // last quote and refresh outcome per automatic currency
+	PaymentSubscriptionUSDToCNYRate   float64                               `json:"payment_subscription_usd_to_cny_rate"`  // subscription USD-to-CNY conversion rate
+	PaymentRechargeFeeRate            float64                               `json:"payment_recharge_fee_rate"`             // global recharge fee percentage
+	PaymentMethodFees                 payment.MethodFeeSettings             `json:"payment_method_fees"`                   // per-method recharge fee settings
+	PaymentLoadBalanceStrat           string                                `json:"payment_load_balance_strategy"`         // payment instance selection strategy
+	PaymentProductNamePrefix          string                                `json:"payment_product_name_prefix"`           // source payment product-name prefix
+	PaymentProductNameSuffix          string                                `json:"payment_product_name_suffix"`           // source payment product-name suffix
+	PaymentHelpImageURL               string                                `json:"payment_help_image_url"`                // source payment help image reference
+	PaymentHelpText                   string                                `json:"payment_help_text"`                     // source payment help display text
 
 	PaymentCancelRateLimitEnabled bool   `json:"payment_cancel_rate_limit_enabled"`     // payment cancellation throttle switch
 	PaymentCancelRateLimitMax     int    `json:"payment_cancel_rate_limit_max"`         // allowed cancellations per selected window
@@ -326,16 +329,16 @@ type SystemSettings struct {
 	PaymentAlipayForceQRCode             bool `json:"payment_alipay_force_qrcode"`               // mobile Alipay QR-code preference
 	PaymentAlipayMobilePrecreateDeepLink bool `json:"payment_alipay_mobile_precreate_deep_link"` // mobile Alipay precreation link preference
 
-	BalanceLowNotifyEnabled         bool                           `json:"balance_low_notify_enabled"`          // low-balance mail notification switch
-	BalanceLowNotifyThreshold       float64                        `json:"balance_low_notify_threshold"`        // low-balance mail trigger amount
-	BalanceLowNotifyRechargeURL     string                         `json:"balance_low_notify_recharge_url"`     // source low-balance recharge destination
-	SubscriptionExpiryNotifyEnabled bool                           `json:"subscription_expiry_notify_enabled"`  // subscription expiry mail notification switch
-	ChatCostGuardEnabled            bool                           `json:"chat_cost_guard_enabled"`             // enables chat cost precheck and holds
-	ChatCostGuardMaxRequestCost     float64                        `json:"chat_cost_guard_max_request_cost"`    // global single-request cap, 0 disables
-	ChatCostGuardOverdraftTolerance float64                        `json:"chat_cost_guard_overdraft_tolerance"` // allowed overdraft buffer for positive accounts
-	ChatCostGuardEstimateMultiplier float64                        `json:"chat_cost_guard_estimate_multiplier"` // safety multiplier applied to base estimate
-	ProviderQuotaNotifyEnabled      bool                           `json:"provider_quota_notify_enabled"`       // provider quota mail notification switch
-	ProviderQuotaNotifyEmails       []identitydto.NotifyEmailEntry `json:"provider_quota_notify_emails"`        // provider quota mail recipient records
+	BalanceLowNotifyEnabled         bool                           `json:"balance_low_notify_enabled"`         // low-balance mail notification switch
+	BalanceLowNotifyThreshold       float64                        `json:"balance_low_notify_threshold"`       // low-balance mail trigger amount
+	BalanceLowNotifyRechargeURL     string                         `json:"balance_low_notify_recharge_url"`    // source low-balance recharge destination
+	SubscriptionExpiryNotifyEnabled bool                           `json:"subscription_expiry_notify_enabled"` // subscription expiry mail notification switch
+	APICostGuardEnabled             bool                           `json:"api_cost_guard_enabled"`             // enables API cost precheck and holds
+	APICostGuardMaxRequestCost      float64                        `json:"api_cost_guard_max_request_cost"`    // global single-request cap, 0 disables
+	APICostGuardOverdraftTolerance  float64                        `json:"api_cost_guard_overdraft_tolerance"` // allowed overdraft buffer for positive accounts
+	APICostGuardEstimateMultiplier  float64                        `json:"api_cost_guard_estimate_multiplier"` // safety multiplier applied to base estimate
+	ProviderQuotaNotifyEnabled      bool                           `json:"provider_quota_notify_enabled"`      // provider quota mail notification switch
+	ProviderQuotaNotifyEmails       []identitydto.NotifyEmailEntry `json:"provider_quota_notify_emails"`       // provider quota mail recipient records
 
 	// ProviderSchedulingThresholds is filled by GetSettings from the Snapshot
 	// map and omitted when nil. The shared response builder leaves it unset,

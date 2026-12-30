@@ -3,7 +3,6 @@ package generatecontent
 import (
 	"bytes"
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -11,7 +10,6 @@ import (
 	"time"
 
 	"github.com/TokenFlux/TokenRouter/internal/billing/pricing"
-	egressadapter "github.com/TokenFlux/TokenRouter/internal/egress/provider"
 	"github.com/TokenFlux/TokenRouter/internal/egress/urlpolicy"
 	gatewayexecution "github.com/TokenFlux/TokenRouter/internal/gateway/execution"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/failover"
@@ -28,7 +26,6 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
 	"github.com/TokenFlux/TokenRouter/internal/upstream"
 	gemininative "github.com/TokenFlux/TokenRouter/internal/upstream/gemini"
-	geminicli "github.com/TokenFlux/TokenRouter/internal/upstream/gemini/codeassist"
 )
 
 // gemini_attempts.go executes native Gemini actions and shared exchange retries,
@@ -274,6 +271,7 @@ func (s *Gemini) ForwardNative(ctx context.Context, output Output, provider *gat
 					evBody := outcome.failover.ResponseBody
 					upstreamMsg := logredact.SanitizeUpstreamQueries(strings.TrimSpace(upstream.ExtractErrorMessage(evBody)))
 					c.Observe(ops.OpsUpstreamErrorEvent{
+						RuleBody:           evBody,
 						Platform:           provider.Record.Platform,
 						ProviderID:         provider.Record.ID,
 						ProviderName:       provider.Record.Name,
@@ -313,9 +311,7 @@ func (s *Gemini) ForwardNative(ctx context.Context, output Output, provider *gat
 	}
 	if executeErr != nil {
 		executeErr = c.classifyDispatch(ctx, provider, executeErr)
-		executeErr = s.streamFailure(ctx, c, provider, result, executeErr, func(status int, body []byte) error {
-			return c.GeminiNativeUpstreamError(provider, &http.Response{StatusCode: status, Header: result.UpstreamHeaders}, body, result.RequestID, false)
-		})
+		executeErr = s.streamFailure(ctx, c, provider, result, executeErr)
 		if !result.HasUsage && !result.Served {
 			return nil, executeErr
 		}
@@ -427,11 +423,11 @@ func (s *Gemini) buildGeminiFailureOutcome(
 		message := strings.ToLower(strings.TrimSpace(upstream.ExtractErrorMessage(body)))
 		outcome.googleConfigError = !isGeminiRelay(provider) && resp.StatusCode == http.StatusBadRequest && upstream.IsGoogleProjectConfigError(message)
 		defaultFailover := outcome.googleConfigError || s.shouldFailoverGeminiUpstreamError(resp.StatusCode)
-		if !decision.ShouldFailover(gatewayprovider.ExecutionErrorPolicy(provider), resp.StatusCode, defaultFailover) {
+		if !decision.ShouldFailover(gatewayhealth.ExecutionErrorPolicy(provider), resp.StatusCode, defaultFailover) {
 			return outcome
 		}
 	}
-	outcome.failover = gatewayprovider.HTTPFailure(provider, resp, body, decision)
+	outcome.failover = gatewayhealth.HTTPFailure(provider, resp, body, decision)
 	return outcome
 }
 
@@ -460,40 +456,6 @@ func (s *Gemini) upstreamErrorDetail(body []byte) string {
 	return logredact.TruncateUTF8(string(body), maxBytes)
 }
 
-// ForwardAIStudioGET reads one selected-provider model resource through the
-// native model reader. Nil provider returns an error; transport and token
-// callbacks use current provider inputs, and response headers follow the
-// injected filter.
-func (s *Gemini) ForwardAIStudioGET(ctx context.Context, provider *gatewayprovider.ExecutionProvider, path string) (*gemininative.HTTPResult, error) {
-	if provider == nil {
-		return nil, errors.New("provider is nil")
-	}
-	options := gemininative.ModelGetOptions{
-		Mode:        gemininative.CredentialMode(provider.Record.Type),
-		BaseURL:     func() string { return provider.View().GetGeminiBaseURL(geminicli.AIStudioBaseURL) },
-		APIKey:      func() string { return provider.View().GetCredential("api_key") },
-		ValidateURL: s.validateUpstreamBaseURL,
-		Enter:       s.Enter,
-		Do: func(req *http.Request) (*http.Response, error) {
-			proxy := ""
-			if provider.Record.ProxyID != nil && provider.Record.Proxy != nil {
-				proxy = provider.Record.Proxy.URL()
-			}
-			return s.Transport.Do(req, proxy, provider.Record.ID, provider.Record.Concurrency)
-		},
-		FilterHeaders: func(header http.Header) http.Header {
-			return egressadapter.FilterHeaders(header, s.HeaderFilter)
-		},
-		ApplyHeaders: gatewayprovider.BindExecutionHeaders(ctx, provider),
-	}
-	if s.Tokens != nil {
-		options.Token = func(ctx context.Context) (string, error) {
-			return gatewayprovider.ExecutionToken(ctx, s.Tokens, provider)
-		}
-	}
-	return gemininative.ReadAIStudioModel(ctx, path, options)
-}
-
 // applyGeminiUpstreamErrorPolicy selects explicit policy before the default
 // Gemini observer. An applied temporary marker is consumed first and returns
 // the persisted scheduling decision from the retry loop.
@@ -511,7 +473,7 @@ func (s *Gemini) applyGeminiUpstreamErrorPolicy(
 	body []byte,
 	mappedModel string,
 ) providercore.UpstreamErrorDecision {
-	decision := providercore.ErrorDecisionWithoutPersistence(gatewayprovider.ExecutionErrorPolicy(provider), statusCode)
+	decision := providercore.ErrorDecisionWithoutPersistence(gatewayhealth.ExecutionErrorPolicy(provider), statusCode)
 	if s == nil || provider == nil {
 		return decision
 	}

@@ -603,13 +603,11 @@ func (r *parallelCreativeRunRepo) ListCreativeRunsDueForTransientCleanup(ctx con
 	return r.creativeFakeRunRepo.ListCreativeRunsDueForTransientCleanup(ctx, cutoff, limit)
 }
 
-// IncrementCreativeRunAttempt serializes one base fake execution-counter
-// increment and its returned value. The count is observed under the same
-// wrapper mutex; missing rows retain the fake task-not-found error.
-func (r *parallelCreativeRunRepo) IncrementCreativeRunAttempt(ctx context.Context, runID string) (int, error) {
+// ScheduleCreativeRunRetry commits an execution retry for the current attempt.
+func (r *parallelCreativeRunRepo) ScheduleCreativeRunRetry(ctx context.Context, id string, attempt int, dispatched bool, due time.Time) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.creativeFakeRunRepo.IncrementCreativeRunAttempt(ctx, runID)
+	return r.creativeFakeRunRepo.ScheduleCreativeRunRetry(ctx, id, attempt, dispatched, due)
 }
 
 // IncrementCreativeRunSettlementAttempt serializes one base fake
@@ -700,4 +698,10 @@ func (s *parallelCreativeTransient) OpenOutput(ctx context.Context, id string, i
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.creativeFakeTransient.OpenOutput(ctx, id, index)
+}
+
+func (r *parallelCreativeRunRepo) SetDispatchPending(ctx context.Context, id string, pending bool) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.creativeFakeRunRepo.SetDispatchPending(ctx, id, pending)
 }

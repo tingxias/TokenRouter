@@ -457,6 +457,9 @@ func DiffSettings(before *composite.Snapshot, after *composite.Snapshot, beforeA
 	if before.SiteShareImage != after.SiteShareImage {
 		changed = append(changed, "site_share_image")
 	}
+	if req.SiteFavicon != "" {
+		changed = append(changed, "site_favicon")
+	}
 	if before.SiteLogo != after.SiteLogo {
 		changed = append(changed, "site_logo")
 	}
@@ -619,6 +622,14 @@ func DiffSettings(before *composite.Snapshot, after *composite.Snapshot, beforeA
 	if !equalUserPromptReplacementConfig(before.UserPromptReplacementConfig, after.UserPromptReplacementConfig) {
 		changed = append(changed, "user_prompt_replacement_config")
 	}
+	// Payment rates are reconciled by their participant, not the composite snapshot.
+	// Audit submitted policy names without logging quotes or provider responses.
+	if req.PaymentExchangeRateAutoCurrencies != nil {
+		changed = append(changed, "payment_exchange_rate_auto_currencies")
+	}
+	if req.PaymentExchangeRates != nil {
+		changed = append(changed, "payment_exchange_rates")
+	}
 	if before.PaymentVisibleMethodAlipaySource != after.PaymentVisibleMethodAlipaySource {
 		changed = append(changed, "payment_visible_method_alipay_source")
 	}
@@ -705,17 +716,17 @@ func DiffSettings(before *composite.Snapshot, after *composite.Snapshot, beforeA
 	if before.SubscriptionExpiryNotifyEnabled != after.SubscriptionExpiryNotifyEnabled {
 		changed = append(changed, "subscription_expiry_notify_enabled")
 	}
-	if before.ChatCostGuardEnabled != after.ChatCostGuardEnabled {
-		changed = append(changed, "chat_cost_guard_enabled")
+	if before.APICostGuardEnabled != after.APICostGuardEnabled {
+		changed = append(changed, "api_cost_guard_enabled")
 	}
-	if before.ChatCostGuardMaxRequestCost != after.ChatCostGuardMaxRequestCost {
-		changed = append(changed, "chat_cost_guard_max_request_cost")
+	if before.APICostGuardMaxRequestCost != after.APICostGuardMaxRequestCost {
+		changed = append(changed, "api_cost_guard_max_request_cost")
 	}
-	if before.ChatCostGuardOverdraftTolerance != after.ChatCostGuardOverdraftTolerance {
-		changed = append(changed, "chat_cost_guard_overdraft_tolerance")
+	if before.APICostGuardOverdraftTolerance != after.APICostGuardOverdraftTolerance {
+		changed = append(changed, "api_cost_guard_overdraft_tolerance")
 	}
-	if before.ChatCostGuardEstimateMultiplier != after.ChatCostGuardEstimateMultiplier {
-		changed = append(changed, "chat_cost_guard_estimate_multiplier")
+	if before.APICostGuardEstimateMultiplier != after.APICostGuardEstimateMultiplier {
+		changed = append(changed, "api_cost_guard_estimate_multiplier")
 	}
 	if before.ProviderQuotaNotifyEnabled != after.ProviderQuotaNotifyEnabled {
 		changed = append(changed, "provider_quota_notify_enabled")

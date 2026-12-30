@@ -136,10 +136,7 @@ func provideOpsIngress(repo ops.OpsRepository, s *ops.OpsService) *ops.OpsIngres
 	return a
 }
 
-// provideReleaseClient captures release proxy policy and the configured GitHub token
-// from process configuration. cfg is required; the selected
-// direct-on-proxy-error flag is passed to the release adapter for its request
-// behavior.
+// provideReleaseClient configures the release proxy and GitHub API token.
 func provideReleaseClient(cfg *config.Config) opsadapter.ReleaseClient {
 	return opsadapter.NewReleaseClient(opsadapter.ReleaseOptions{ProxyURL: cfg.OutboundProxy.URL, GitHubToken: cfg.Update.GitHubToken})
 }

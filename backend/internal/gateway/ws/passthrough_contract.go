@@ -204,6 +204,8 @@ type PassthroughPort interface {
 	// MayContainModel identifies response labels eligible for client model
 	// metadata restoration.
 	MayContainModel(string) bool
+	// ClientFailure projects an accepted upstream error into the client protocol.
+	ClientFailure([]byte) []byte
 	// ReplaceModel restores supported model metadata from the provider identifier
 	// to the client identifier.
 	ReplaceModel([]byte, string, string) []byte
@@ -230,9 +232,6 @@ type PassthroughPort interface {
 	// session path; passthrough attempts a selected instruction before internal
 	// relay cancellation.
 	RelayClose(RelayExit, int) (int, string, bool)
-	// CloseError constructs the selected client-close instruction with its
-	// retained underlying cause.
-	CloseError(int, string, error) error
 	// FirstOutputFailure records provider timeout feedback and constructs a
 	// failover error for an expired first-output budget. Passthrough calls it for
 	// every such expiry before choosing client presentation. Later turns or

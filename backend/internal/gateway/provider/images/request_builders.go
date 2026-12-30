@@ -11,6 +11,7 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/billing/pricing"
 	gatewayimage "github.com/TokenFlux/TokenRouter/internal/gateway/image"
 	gatewayprovider "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
+	gatewaygrok "github.com/TokenFlux/TokenRouter/internal/gateway/provider/grok"
 	"github.com/TokenFlux/TokenRouter/internal/modelcatalog"
 	"github.com/TokenFlux/TokenRouter/internal/protocol"
 	"github.com/TokenFlux/TokenRouter/internal/protocol/convert"
@@ -26,7 +27,8 @@ import (
 // imageAttempt keeps the encoded payload with its request identity so a
 // credential recovery can replay it without rebuilding or remapping the IR.
 type imageAttempt struct {
-	fixedTier      string // populated only for resolution-priced dialects
+	exchange       *taskExchange // set only for durable worker execution
+	fixedTier      string        // populated only for resolution-priced dialects
 	quality        string
 	body           []byte
 	contentType    string
@@ -148,7 +150,7 @@ func projectImageOptions(req *ir.Request, route convert.Route, attributes modelc
 			}
 		}
 	case route.Dialect.Image.Grok:
-		codec := gatewayprovider.GrokMediaCodec()
+		codec := gatewaygrok.GrokMediaCodec()
 		o.Size = codec.GrokImagineImageResolutionFromSize(size)
 		if o.Size == "" {
 			o.Size = "2k"
@@ -492,4 +494,15 @@ func normalizeGeminiGeometry(imageSize, aspectRatio string) (string, string) {
 		ratio = nearestAspect(fmt.Sprintf("%d:%d", w, h), []string{"1:1", "3:2", "2:3", "16:9", "9:16", "4:3", "3:4", "21:9", "9:21"})
 	}
 	return tier, ratio
+}
+
+// ProjectEstimate applies the same outbound geometry as conversion without
+// allocating the encoded request or copying reference bytes.
+func ProjectEstimate(target *gatewayprovider.ExecutionProvider, model string, options *ir.ImageOptions) *ir.ImageOptions {
+	upstream := target.Route.Protocol()
+	route := convert.Route{Upstream: upstream}
+	route.Dialect.Image.Grok = target.Record.Platform == capability.PlatformGrok
+	request := &ir.Request{Model: model, Image: options.Clone()}
+	projectImageOptions(request, route, gatewayprovider.ExecutionModelAttributes(target, model))
+	return request.Image
 }

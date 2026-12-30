@@ -19,7 +19,7 @@
         <ModelIdLabel :model-id="model.id" />
         <span
           v-if="group && siblingGroups.length <= 1"
-          class="inline-flex items-center gap-1 rounded-compact bg-surface-subtle px-1.5 py-0.5 text-xs font-medium text-gray-600 dark:text-dark-300"
+          class="group-tag gap-1 bg-surface-subtle px-1.5 font-medium text-gray-600 dark:text-dark-300"
         >
           <ProviderIcon :brand="groupBrandSource(group)" size="12px" hide-fallback />
           {{ group.name }}
@@ -84,12 +84,7 @@
           v-for="item in siblingGroups"
           :key="item.group.id"
           type="button"
-          class="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors duration-fast"
-          :class="
-            item.group.id === activeGroupId
-              ? 'border-black/30 bg-surface text-gray-900 dark:border-dark-400 dark:text-white'
-              : 'control-surface text-gray-600 hover:text-gray-900 dark:text-dark-300 dark:hover:text-dark-100'
-          "
+          class="choice-chip inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium"
           :aria-pressed="item.group.id === activeGroupId"
           :data-testid="`runtime-metrics-group-${item.group.id}`"
           @click="handleGroupChange(item.group.id)"
@@ -115,11 +110,7 @@
           :aria-selected="selectedMetric === metricKey"
           :data-testid="`runtime-metric-card-${metricKey}`"
           class="flex min-w-0 flex-col gap-2 rounded-surface border bg-surface p-3.5 text-left transition-colors duration-fast"
-          :class="
-            selectedMetric === metricKey
-              ? 'border-black/30 dark:border-dark-400'
-              : 'control-surface'
-          "
+          :class="selectedMetric === metricKey ? 'choice-card-selected' : 'control-surface'"
           @click="selectedMetric = metricKey"
         >
           <span class="truncate text-xs font-medium text-gray-500 dark:text-dark-400">
@@ -135,12 +126,7 @@
             </span>
             <UsageSparkline
               v-if="metricsData"
-              class="h-6 w-10 min-w-0 sm:h-7 sm:w-16"
-              :class="
-                selectedMetric === metricKey
-                  ? 'text-gray-900 dark:text-dark-100'
-                  : 'text-gray-400 dark:text-dark-500'
-              "
+              class="choice-sparkline h-6 w-10 min-w-0 sm:h-7 sm:w-16"
               :values="metricSeries(metricKey)"
               :low-samples="alignedPoints.map((point) => isLowSample(point, metricKey))"
               :span-gaps="false"
@@ -170,7 +156,10 @@
             class="flex flex-wrap items-center gap-3 text-xs text-gray-500 dark:text-dark-400"
           >
             <span class="inline-flex items-center gap-1.5">
-              <span class="h-0.5 w-3 rounded-full bg-primary-500"></span>
+              <span
+                class="h-0.5 w-3 rounded-full bg-current text-primary-600 dark:text-primary-500"
+                :style="cacheLineStyle"
+              ></span>
               {{ t('marketplace.runtimeMetrics.trendLegend') }}
             </span>
             <span
@@ -186,6 +175,7 @@
                 stroke="currentColor"
                 stroke-width="1.5"
                 class="text-primary-600 dark:text-primary-500"
+                :style="cacheLineStyle"
                 aria-hidden="true"
               >
                 <path d="M0 5h7M13 5h7" stroke-dasharray="3 2" opacity="0.55" />
@@ -280,6 +270,7 @@ import ProviderIcon from '@/components/common/ProviderIcon.vue'
 import Skeleton from '@/components/common/Skeleton.vue'
 import Icon from '@/components/icons/Icon.vue'
 import UsageSparkline from '@/components/user/dashboard/UsageSparkline.vue'
+import { CHART_SERIES_COLORS } from '@/composables/useChartTheme'
 import { groupBrandSource } from '@/utils/marketplaceCatalog'
 import { vSegmented } from '@/directives/segmented'
 import { getAvailableMarketplaceModelMetrics, getMarketplaceModelMetrics } from '@/api/marketplace'
@@ -343,6 +334,11 @@ const authStore = useAuthStore()
 const preset = ref<RuntimeMetricsPreset>('24h')
 const activeRange = ref<RuntimeMetricsRange>(resolvePresetMetricsRange('24h'))
 const selectedMetric = ref<MarketplaceRuntimeMetricKey>('ttft')
+const cacheLineStyle = computed(() =>
+  selectedMetric.value === 'cache_hit_rate'
+    ? { color: CHART_SERIES_COLORS.cacheHitRate }
+    : undefined,
+)
 const loading = ref(false)
 const errorMessage = ref('')
 const rangeWarning = ref('')

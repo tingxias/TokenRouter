@@ -42,13 +42,7 @@ const openAt = async (left: number) => {
     props: { activeCount: 0 },
     global: { stubs },
   })
-  vi.spyOn(wrapper.element, 'getBoundingClientRect').mockReturnValue({
-    left,
-    right: left + 36,
-    top: 0,
-    bottom: 36,
-    width: 36,
-  } as DOMRect)
+  vi.spyOn(wrapper.element, 'getBoundingClientRect').mockReturnValue(new DOMRect(left, 0, 36, 36))
   await wrapper.get('button').trigger('click')
   return wrapper.get('.filter-panel')
 }
@@ -128,13 +122,25 @@ describe('FilterDropdown', () => {
   // reset publishes one request.
   it('没有生效条件时不显示重置，有条件时显示并触发 reset', async () => {
     const wrapper = mount(FilterDropdown, { props: { activeCount: 0 }, global: { stubs } })
-    await wrapper.get('button').trigger('click')
+    const trigger = wrapper.get('button')
+    expect(trigger.classes()).toContain('btn-filter')
+    expect(trigger.get('icon-stub').attributes('name')).toBe('listFilter')
+    await trigger.trigger('click')
+    expect(trigger.classes()).not.toContain('filter-trigger-active')
     expect(wrapper.find('[data-testid="filter-reset"]').exists()).toBe(false)
 
     await wrapper.setProps({ activeCount: 2 })
-    expect(wrapper.get('button').text()).toBe('2')
+    expect(trigger.classes()).toContain('filter-trigger-active')
+    expect(trigger.get('.filter-trigger-count').text()).toBe('2')
+    await trigger.trigger('click')
+    expect(trigger.attributes('aria-expanded')).toBe('false')
+    expect(trigger.classes()).toContain('filter-trigger-active')
+    await trigger.trigger('click')
     await wrapper.get('[data-testid="filter-reset"]').trigger('click')
     expect(wrapper.emitted('reset')).toHaveLength(1)
+    await wrapper.setProps({ activeCount: 0 })
+    expect(trigger.classes()).not.toContain('filter-trigger-active')
+    expect(trigger.find('.filter-trigger-count').exists()).toBe(false)
   })
 
   // A panel with three fields opens. Every field expands, including those without an

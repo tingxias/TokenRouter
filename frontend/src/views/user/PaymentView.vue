@@ -280,7 +280,7 @@
                 </section>
 
                 <!-- Include the card's top margin in the collapse so the gap closes with the form. -->
-                <Collapse :open="isStripeSelected" unmount-on-hide>
+                <Collapse :open="stripeBillingRequired" unmount-on-hide>
                   <section class="card mt-4 p-4 sm:p-6">
                     <h2 class="mb-4 text-base font-semibold text-gray-900 dark:text-white">{{
                       t('payment.billing.title')
@@ -638,7 +638,7 @@ import {
   isBuiltInAlipayMethod,
   isBuiltInWxpayMethod,
 } from '@/utils/payment/paymentMethods'
-import { getVisibleMethods, normalizeVisibleMethod } from '@/utils/payment/paymentFlow'
+import { getVisibleMethods } from '@/utils/payment/paymentFlow'
 import SubscriptionPlanCard from '@/components/payment/SubscriptionPlanCard.vue'
 import PaymentHelpNote from '@/components/payment/PaymentHelpNote.vue'
 import SubscriptionUsageList from '@/components/common/SubscriptionUsageList.vue'
@@ -651,6 +651,7 @@ import { useBalanceDisplay } from '@/composables/useBalanceDisplay'
 import { useCountUp } from '@/composables/useCountUp'
 import {
   DEFAULT_PAYMENT_CURRENCY,
+  paymentFeeBreakdown,
   canConvertPaymentCurrency,
   convertPaymentCurrency,
   formatExchangeRateRelation,
@@ -765,6 +766,11 @@ const {
   restorePayment,
   resumeWechatPaymentFromQuery,
 } = usePaymentCheckout({
+  confirmedCharge: () => ({
+    expected_pay_amount: checkoutTotalAmount.value,
+    expected_currency: selectedCurrency.value,
+  }),
+  refreshQuote,
   checkout,
   selectedMethod,
   selectedPlan,
@@ -774,14 +780,12 @@ const {
 
 const {
   duplicatePlanDialogPlan,
-  duplicatePlanAcknowledgedId,
   duplicatePlanDialogMessage,
   showRenewalModal,
   renewGroupId,
   renewalPlans,
   isPlanAvailableForGroup,
-  hasActivePlan,
-  openDuplicatePlanDialog,
+  confirmSubscriptionPurchase,
   closeDuplicatePlanDialog,
   confirmDuplicatePlanPurchase,
   selectPlan,
@@ -1028,10 +1032,20 @@ const globalMaxAmount = computed(() => {
 const selectedLimit = computed(() => visibleMethods.value[selectedMethod.value])
 // Cryptocurrency checkout uses a hosted cashier and its own explanatory purchase state.
 const isEPUSDTSelected = computed(() => selectedMethod.value === 'epusdt')
-const isStripeSelected = computed(
-  () => (normalizeVisibleMethod(selectedMethod.value) || selectedMethod.value) === 'stripe',
+// Legacy checkout responses omit the flag and require Stripe billing details.
+const stripeBillingRequired = computed(
+  () => selectedMethod.value === 'stripe' && selectedLimit.value?.billing_info_required !== false,
 )
-const registeredEmail = computed(() => (user.value?.email || '').trim())
+const billingReady = computed(
+  () =>
+    !stripeBillingRequired.value ||
+    (billingInfo.name.trim() !== '' && billingInfo.email.trim() !== ''),
+)
+// OAuth placeholder addresses cannot receive invoices or serve as a billing name.
+const registeredEmail = computed(() => {
+  const email = (user.value?.email || '').trim()
+  return email.toLowerCase().endsWith('.invalid') ? '' : email
+})
 const defaultBillingName = computed(
   () => (user.value?.username || '').trim() || registeredEmail.value,
 )
@@ -1062,10 +1076,10 @@ function fillBillingEmailFromUser() {
 /**
  * buildStripeBillingInfo normalizes billing fields for a Stripe checkout request. It fills
  * untouched account defaults, trims values, uppercases the country, and omits the address
- * when all address fields are empty. Other payment methods return undefined.
+ * when all address fields are empty. Hidden fields never enter the request.
  */
 function buildStripeBillingInfo(): BillingInfo | undefined {
-  if (!isStripeSelected.value) return undefined
+  if (!stripeBillingRequired.value) return undefined
   fillBillingNameFromUser()
   fillBillingEmailFromUser()
   const address = {
@@ -1084,21 +1098,17 @@ function buildStripeBillingInfo(): BillingInfo | undefined {
 }
 
 /**
- * validateStripeBillingInfo checks required name and email fields for Stripe only. Missing
- * values or an invalid email update the page error and toast before order creation; other
- * selected methods bypass these checks.
+ * validateStripeBillingInfo checks the name and email only when invoicing requires them.
  */
 function validateStripeBillingInfo(): boolean {
-  if (!isStripeSelected.value) return true
-  const name = billingInfo.name.trim()
-  const email = billingInfo.email.trim()
-  if (!name || !email) {
+  if (!stripeBillingRequired.value) return true
+  if (!billingReady.value) {
     errorMessage.value = t('payment.errors.billingRequired')
     errorHintMessage.value = ''
     appStore.showError(errorMessage.value)
     return false
   }
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(billingInfo.email.trim())) {
     errorMessage.value = t('payment.errors.billingEmailInvalid')
     errorHintMessage.value = ''
     appStore.showError(errorMessage.value)
@@ -1198,27 +1208,7 @@ function roundMoneyForCurrency(value: number, currency: string): number {
   return Math.round((value + Number.EPSILON) * scale) / scale
 }
 
-/**
- * ceilMoneyForCurrency rounds a fee upward to the smallest currency unit. Its small
- * tolerance removes floating-point residue at an existing unit boundary before applying
- * the upward rounding rule.
- */
-function ceilMoneyForCurrency(value: number, currency: string): number {
-  const scale = currencyScale(currency)
-  // Round proportional fees upward to the smallest currency unit so the preview uses the
-  // precision of the charged amount.
-  return Math.ceil(value * scale - 1e-9) / scale
-}
-
-/**
- * calculateFeeBreakdown combines a settlement base amount with the selected method's fixed
- * and percentage fees. It normalizes the currency, converts fee values to numbers, and
- * clamps negative or NaN results to zero; positive Infinity remains unchanged. The base and
- * fixed fee are rounded before computing the percentage charge. Positive percentage fees
- * round upward to the smallest currency unit. The total fee and final payable amount are
- * rounded again so checkout labels and method eligibility use the same displayed charge
- * precision.
- */
+/** calculateFeeBreakdown uses the exact settlement total for display and confirmation. */
 function calculateFeeBreakdown(baseAmount: number, methodType: string): FeeBreakdown {
   const methodLimit = visibleMethods.value[methodType]
   const currency = methodLimit
@@ -1226,20 +1216,7 @@ function calculateFeeBreakdown(baseAmount: number, methodType: string): FeeBreak
     : selectedCurrency.value
   const fixedFee = Math.max(0, Number(methodLimit?.fee_fixed) || 0)
   const feeRate = Math.max(0, Number(methodLimit?.fee_rate) || 0)
-  const normalizedAmount = roundMoneyForCurrency(baseAmount, currency)
-  const normalizedFixedFee = roundMoneyForCurrency(fixedFee, currency)
-  const rateFee =
-    normalizedAmount > 0 && feeRate > 0
-      ? ceilMoneyForCurrency((normalizedAmount * feeRate) / 100, currency)
-      : 0
-  const totalFee = roundMoneyForCurrency(normalizedFixedFee + rateFee, currency)
-  return {
-    fixedFee: normalizedFixedFee,
-    feeRate,
-    rateFee,
-    totalFee,
-    payAmount: roundMoneyForCurrency(normalizedAmount + totalFee, currency),
-  }
+  return paymentFeeBreakdown(baseAmount, fixedFee, feeRate, currency)
 }
 
 /**
@@ -1357,8 +1334,7 @@ const canSubmit = computed(
     methodOptions.value.some(
       (option) => option.type === selectedMethod.value && option.available,
     ) &&
-    (!isStripeSelected.value ||
-      (billingInfo.name.trim() !== '' && billingInfo.email.trim() !== '')),
+    billingReady.value,
 )
 
 // Subscription method availability uses the converted gateway charge including fees, since
@@ -1393,8 +1369,7 @@ const canSubmitSubscription = computed(
     subMethodOptions.value.some(
       (option) => option.type === selectedMethod.value && option.available,
     ) &&
-    (!isStripeSelected.value ||
-      (billingInfo.name.trim() !== '' && billingInfo.email.trim() !== '')),
+    billingReady.value,
 )
 
 const checkoutMethodOptions = computed(() =>
@@ -1600,27 +1575,16 @@ async function handleSubmitRecharge() {
 }
 
 /**
- * confirmSubscribe validates billing and rechecks duplicate-plan acknowledgement before
- * creating an order. A plan can become active after selection, so an unacknowledged
- * duplicate opens the confirmation dialog again. Its callback records the acknowledged
- * plan ID before requesting the subscription order. If no duplicate prompt is needed,
- * creation proceeds with the selected plan's price and ID; an absent selection or active
- * submission leaves checkout unchanged.
+ * confirmSubscribe starts checkout before the duplicate check so both submit buttons
+ * share one pending purchase and the charge shown at click time.
  */
 async function confirmSubscribe() {
-  if (!selectedPlan.value || submitting.value) return
-  if (!validateStripeBillingInfo()) return
   const plan = selectedPlan.value
-  // A plan can become active after selection, so check again before creating the order unless
-  // this plan was already acknowledged.
-  if (duplicatePlanAcknowledgedId.value !== plan.id && (await hasActivePlan(plan.id))) {
-    openDuplicatePlanDialog(plan, () => {
-      duplicatePlanAcknowledgedId.value = plan.id
-      void createOrder(plan.price, 'subscription', plan.id)
-    })
-    return
-  }
-  await createOrder(plan.price, 'subscription', plan.id)
+  if (!plan || submitting.value || !canSubmitSubscription.value) return
+  if (!validateStripeBillingInfo()) return
+  await createOrder(plan.price, 'subscription', plan.id, {
+    confirm: () => confirmSubscriptionPurchase(plan),
+  })
 }
 
 // loadCheckout reads checkout configuration, then restores any existing payment
@@ -1639,11 +1603,11 @@ async function loadCheckout() {
       selectedMethod.value = sortedOptions.find((option) => option.available)?.type || ''
     }
     restorePayment()
-    await resumeWechatPaymentFromQuery()
-    if (checkout.value.balance_disabled) {
+    const resumed = await resumeWechatPaymentFromQuery()
+    if (checkout.value.balance_disabled || (resumed && selectedPlan.value)) {
       activeTab.value = 'subscription'
     }
-    if (route.query.tab === 'subscription') {
+    if (!resumed && route.query.tab === 'subscription') {
       activeTab.value = 'subscription'
       const planId = Number(route.query.plan)
       if (planId > 0) {
@@ -1683,11 +1647,16 @@ useLocaleRefresh(async () => {
     await loadCheckout()
     return
   }
+  await refreshQuote()
+})
+
+/** refreshQuote rebinds the plan and keeps the selected method when it remains eligible. */
+async function refreshQuote() {
   const { data } = await paymentAPI.getCheckoutInfo()
   checkout.value = data
   if (selectedPlan.value)
     selectedPlan.value = data.plans.find((plan) => plan.id === selectedPlan.value?.id) || null
-})
+}
 </script>
 
 <style scoped>

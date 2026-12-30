@@ -16,7 +16,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/TokenFlux/TokenRouter/internal/egress"
-	gatewayhttp "github.com/TokenFlux/TokenRouter/internal/gateway/httpapi"
+	gatewayexchange "github.com/TokenFlux/TokenRouter/internal/gateway/httpapi/exchange"
 	gatewayprovider "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/provider/generatecontent"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/session"
@@ -99,7 +99,7 @@ type geminiDependencies struct {
 	// optional startup option pointer
 	cfg *generatecontent.Options
 	// fixture provider persistence adapter
-	providerRepo gatewayprovider.ExecutionProviderStore
+	providerRepo gatewaytestkit.ProviderStore
 	// fixture Gemini credential source
 	tokenProvider *providercore.GeminiTokenSource
 	// fixture HTTP exchange transport
@@ -123,7 +123,7 @@ type antigravityDependencies struct {
 	// fixture gateway runtime readers
 	settingService *gatewayprovider.RuntimeReaders
 	// fixture provider persistence adapter
-	providerRepo gatewayprovider.ExecutionProviderStore
+	providerRepo gatewaytestkit.ProviderStore
 	// fixture Antigravity credential source
 	tokenProvider *providercore.AntigravityTokenSource
 	// fixture HTTP exchange transport
@@ -534,7 +534,7 @@ func newGeminiImageTestContext(t *testing.T) *generatecontent.AttemptForTest {
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
 	c.Request = httptest.NewRequest(http.MethodPost,
 		"/v1beta/models/nana-banana-2:generateContent", strings.NewReader("{}"))
-	return &generatecontent.AttemptForTest{Output: gatewayhttp.NewGoogleBoundary(c, generatecontent.Options{ResponseReadLimit: 128 << 20}, false)}
+	return &generatecontent.AttemptForTest{Output: gatewayexchange.NewGoogleBoundary(c, generatecontent.Options{ResponseReadLimit: 128 << 20}, false)}
 }
 
 // geminiImageResponse wraps supplied parts JSON in a successful model-candidate
@@ -589,6 +589,6 @@ func newAntigravityTokenSourceForTest(cache providercore.AccessTokenCache) *prov
 // newUpstreamHealthForTest binds borrowed store, cache, options, and runtime
 // readers into a health observer. The supplied Google options parameter is
 // unused, leaving health behavior controlled by the explicit fixture inputs.
-func newUpstreamHealthForTest(store gatewayprovider.ExecutionProviderStore, _ *generatecontent.Options, _ any, options providercore.HealthOptions, readers *gatewayprovider.RuntimeReaders) *provideradapter.UpstreamHealth {
+func newUpstreamHealthForTest(store gatewaytestkit.ProviderStore, _ *generatecontent.Options, _ any, options providercore.HealthOptions, readers *gatewayprovider.RuntimeReaders) *provideradapter.UpstreamHealth {
 	return gatewaytestkit.NewHealthObserver(gatewaytestkit.HealthInput{Store: store, Options: options, Readers: readers})
 }

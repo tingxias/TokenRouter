@@ -11,6 +11,7 @@ import (
 
 	"github.com/TokenFlux/TokenRouter/internal/billing"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/admission"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/errorpolicy"
 	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry"
 	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry/logging"
 	"github.com/TokenFlux/TokenRouter/internal/pkg/apperror"
@@ -33,7 +34,7 @@ import (
 // intended error status once before output.
 func WriteAnthropicStreamError(c *gin.Context, status int, errType, code, message string, streamStarted bool, observe func(*gin.Context, string, string, int)) {
 	if (streamStarted || CommittedSSE(c)) && InboundIsResponses(c) {
-		status, message = modelAttributeError(c, status, message)
+		status, message = ModelAttributeError(c, status, message)
 		if observe != nil {
 			observe(c, errType, message, status)
 		}
@@ -51,7 +52,7 @@ func WriteAnthropicStreamError(c *gin.Context, status int, errType, code, messag
 // A nonempty code adds its machine-readable field; callers choose the status
 // and retain responsibility for any separate Ops or stream observation.
 func WriteAnthropicError(c *gin.Context, status int, errType, code, message string) {
-	errorObject := gin.H{"type": errType, "message": message}
+	errorObject := gin.H{"type": errorpolicy.MessagesType(status, errType), "message": message}
 	if code != "" {
 		errorObject["code"] = code
 	}
@@ -69,7 +70,7 @@ func WriteAnthropicError(c *gin.Context, status int, errType, code, message stri
 // text.
 func BillingErrorDetails(err error) (status int, code, message string, retryAfter int) {
 	status, code, message, retryAfter = billingErrorDetails(err)
-	if rejection, ok := errors.AsType[*admission.ChatCostRejection](err); ok {
+	if rejection, ok := errors.AsType[*admission.APICostRejection](err); ok {
 		return status, rejection.Code, rejection.Message, retryAfter
 	}
 	return status, code, message, retryAfter
@@ -84,6 +85,10 @@ func billingErrorDetails(err error) (status int, code, message string, retryAfte
 			msg = "Billing service temporarily unavailable. Please retry later."
 		}
 		return http.StatusServiceUnavailable, "billing_service_error", msg, 0
+	}
+	switch apperror.Reason(err) {
+	case "invalid_image_parameters", "invalid_image_estimate", "model_pricing_unavailable":
+		return http.StatusBadRequest, apperror.Reason(err), apperror.Message(err), 0
 	}
 	if errors.Is(err, billing.ErrRequestCostLimitExceeded) {
 		msg := apperror.Message(err)

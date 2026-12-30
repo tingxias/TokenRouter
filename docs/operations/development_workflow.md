@@ -21,7 +21,7 @@
 | --- | --- | --- |
 | Go | `backend/go.mod`、CI | `1.27.5` |
 | Node.js | `.node-version` | `26.12.1` |
-| pnpm | `frontend/package.json` 的 `packageManager` | `12.9.1`；本地 pnpm 按该字段自动切换 |
+| pnpm | 前端与 Web SDK 的 `package.json` 中的 `packageManager` | 同步固定为 `12.30.1`，本地 pnpm 按该字段自动切换 |
 | golangci-lint | `.golangci-version` | 本地和 CI 使用同一完整版本，配置在 `backend/.golangci.yml` |
 | gofumpt | golangci-lint 内置 | 使用默认规则，不开启 extra，不单独维护版本 |
 | dst | `tools/declorder/go.mod` | `tools/declorder` 用它重排声明并保留注释 |
@@ -105,11 +105,12 @@ docker compose -f deploy/docker-compose.dev.yml up --build
 | `usage`、`audit`、`ops` | 用户、Key、团队用量 SQL 参与函数复用调用方连接（禁逐条查或分页后排序）；核心不依赖旧实体、Gin 或具体存储；`querycache` 与 `logevent` 按纯包约束；跨模块存储参与限定到文件与目标包 |
 | `upstream` | 具体平台互不导入，不接收旧 Provider、Gin 或完整 config；共享 Google 认证在 `upstream/internal/googleauth`，纯报文转换在 `protocol`，授权会话与凭据持久化在 `provider`，重试时机由 `gateway` 决策 |
 | `notification`、`site`、`moderation`、`search` | 邮件凭据归 `identity`，阈值归 `billing`，审核跨身份事务复用 SQL 连接，文件读取归 `site/filesystem`，搜索 HTTP 与 Redis 分离；适配层不复制核心状态或算法 |
-| `gateway` | `gateway/execution` 叶子包定义请求值与 `Execute`，禁反导根执行器、`text` 或适配层；提供商循环、同提供商恢复与协议转换各保唯一实现；执行适配层仅负责单步调用与数据整理 |
+| `gateway` | `gateway/execution` 值契约定义尝试结果与收据，禁反导根执行器、`text` 或适配层；提供商循环、同提供商恢复与协议转换各保唯一实现；执行适配层仅负责单步调用与数据整理 |
 | `scheduler` | 评分、排序、会话与等待不依赖旧实体、Gin 或存储客户端；`scheduler/rediscache/codec` 维护缓存编解码格式，详见[提供商调度与缓存一致性](../architecture/provider_scheduling_and_cache.md) |
 | `payment`、`promotion` | `payment` 根包不直接依赖 Ent、config 或 Wire；计费核心依赖与套餐、身份 HTTP 适配权限按来源角色分开声明 |
 | 纯规则包 | `pricing`、`capability`、`clientmeta` 等仅用白名单标准库（含 `crypto/sha256`、`encoding/binary`、`iter`），禁止文件或网络读取 |
-| `gateway/provider/transport` | 传输测试随本包运行，不继承旧 repository 测试许可 |
+| 网关业务 HTTP 适配 | `gateway/<业务>/httpapi` 按业务单独授予依赖。业务核心和其他处理器都不能反向导入，具体入口由 `app` 绑定到统一路由。公共读写、模型目录及管理入口禁止导入 `gateway/httpapi/exchange`。交换层可以调用共享交付能力 |
+| 网关执行包 | `gateway/provider` 各子包、公共 HTTP 与 `gateway/httpapi/exchange` 分别声明依赖。公共读写层不能导入协议执行器，公共读写与交换层都不能直接选号。传输测试许可只属于 `gateway/provider/transport` |
 
 ## 编码约定
 
@@ -241,8 +242,8 @@ make -C backend generate
 - 标签隔离：同包无标签与 `integration` 文件会同时编译，符号不可重名；仅单测文件加 `//go:build !integration`（如 `tests/integration/identity/suite_test.go`）。无 Docker 时须注明未跑集成测试；迁移变更须跑 runner 与回归测试。
 - E2E 与线上探针：`e2e` 标签测试（`backend/tests/integration`，`make test-e2e`）从环境变量读地址和凭据，未配置时仅验证编译。
 - 真实上游开关：调用线上供应商的测试默认跳过，分别由 `OPENAI_API_KEY`、`QODER_RUN_REAL_API_TESTS`、`QODER_RUN_LOCAL_AUTH_TESTS` 和 `TLSFINGERPRINT_NETWORK_TESTS` 开启。
-- 跨模块测试布局：`tests/integration/pricing_contract` 属无库单元测试；身份注册和批量任务在 SQLite/miniredis 验规则，事务和并发走 PG/Redis 集成测试；`team/postgres` 同包验有序更新，sqlmock 须登记关闭预期。
-- 网关与用量夹具：网关协议测试复用 `gateway/httpapi`、`protocol/openai`、`gateway/testkit`、`protocol/testkit` 和 `protocol/testkit/mockupstream`；用量测试显式指定 Calendar 验证时区回退、夏令时和清理错误链。
+- 跨模块测试布局：`tests/integration/pricing_contract` 属无库单元测试；身份注册和创作台任务在 SQLite/miniredis 验规则，事务和并发走 PG/Redis 集成测试；`team/postgres` 同包验有序更新，sqlmock 须登记关闭预期。
+- 网关与用量夹具：网关协议测试复用 `gateway/httpapi/testkit`、`protocol/openai`、`gateway/testkit`、`protocol/testkit` 和 `protocol/testkit/mockupstream`；用量测试显式指定 Calendar 验证时区回退、夏令时和清理错误链。
 - 容器夹具生命周期：
   - `postgrescontainer.Suite`（identity、promotion）在测试进程内复用 PG 容器：模板库执行全量迁移后关闭连接，单测克隆独立库并用 `DROP DATABASE ... WITH (FORCE)` 清理（失败即单测失败），`TestMain` 回收容器；迁移、恢复与实例级测试使用独立容器。
   - `rediscontainer.Run` 启动独立容器并等待监听及启动日志，上限 1 分钟（覆盖库默认 10 秒以容纳 Docker 并发启动），支持调用方提前取消。
@@ -255,6 +256,8 @@ make -C backend generate
 全协议[执行矩阵](../../backend/internal/app/testdata/golden/execution_matrix.tsv)以单个启用目标枚举原生与可转换组合，区分 Gemini 对话、生图、编辑和 OpenAI 的不同 OAuth 身份。未列出的组合须拒绝。该矩阵表示协议资格，提供商与最终模型还需满足实际执行条件。
 
 `TestGatewayExecutionMatrix` 对每个可达组合建立独立子测试，使用应用路由、合成凭据和本地 HTTP 或 WebSocket 上游检查请求、响应及完成记录。新增操作需在 `executionRoute.execute` 或相应场景中提供测试输入、交付标记和完成判据。辅助操作由 `TestExecutionEvidence` 检查测试归属。
+
+`TestGatewayFailureOwnership` 检查 Ops 与恢复组件的决策边界。错误回归覆盖 HTTP 与事件状态冲突、管理员改写、探针缺少完成证据以及超过诊断正文保留上限的失败尝试检索。Google SDK 本地流式与长等待用例按 `tools/gemini_sdk/README.md` 单独启用，默认跳过。
 
 运行 `python3 tools/check_gateway_mutations.py` 验证关键回归用例。脚本先在原代码运行指定测试，再用临时 Go overlay 单独引入错误。只有目标用例确实失败才通过，编译错误、找不到测试或替换位置失效均会导致检查失败。脚本无需真实凭据，不更改源码与黄金文件。
 
@@ -315,6 +318,7 @@ Q3、M1 与脚本化上游共用[严格请求规则](../../backend/internal/prot
 | 任意文件 | `git diff --check` |
 | `docs/**` 或应用源码/脚本 | `python3 tools/check_docs.py`（Project Doc 索引、相对链接与 `@project-doc` 代码锚点） |
 | `backend/**/*.go` | Go 格式、全量架构检查，改动包的 golangci-lint（`--new-from-rev`，带 integration 标签）和 `go test` |
+| 插件 SDK 的 `manifest`、插件或 MCP 的 `httpapi` Go 文件 | 追加 `go test ./tests/integration/mcp`，验证管理响应的字段脱敏契约 |
 | `backend/go.mod`、`backend/go.sum` | 同上，lint 和测试范围扩大到整个模块 |
 | `tools/architecture/` | 重新扫描后端源码，执行依赖、文件布局与协议场景归属检查，禁用 Go 测试结果缓存 |
 | `frontend/src`、`frontend/public` | 全量前端格式、ESLint、注释、依赖、UI token、类型和检查脚本测试；应用测试用 `vitest related`，删除源文件时运行完整 Vitest |
@@ -341,7 +345,7 @@ Q3、M1 与脚本化上游共用[严格请求规则](../../backend/internal/prot
 | `installer` | `make test-installer`，Linux 安装器依赖 Bash 4+ 和 `sha256sum` |
 
 - CI 缓存：`setup-go` 分 `lint`、`test`、`build` 三组（键含组名、`go.sum`、`.golangci-version` 与 SHA），`main` push 保存，`go-integration` 与 `protocol-lab` 复用 `test` 组；Node 缓存归 `setup-node`。
-- 协议实验室 CI：`protocol-lab.yml` 在 `protocol`、`gateway`、`upstream`、`app/*lab*` 或 `tools/clientlab` 改动的 PR、每晚定时和手动触发时运行：`pinned` 跑锁文件版本，`latest` 仅在定时与手动时跑最新或指定版本且不阻塞合并。
+- 协议实验室 CI：`protocol-lab.yml` 在 `protocol`、`gateway`、`upstream`、网关装配、`app/*lab*` 或 `tools/clientlab` 改动的 PR、每晚定时和手动触发时运行：`pinned` 跑锁文件版本，`latest` 仅在定时与手动时跑最新或指定版本且不阻塞合并。
 - 本地全量：`make verify` 串行跑 lint、plugin-proto-check、test-tools、test、test-integration、build、test-embed、test-scripts、test-installer（遇错即停；需 Docker、PG 18、`golangci-lint`、Python 3.10+，macOS 走容器）。
 
 常用局部验证命令：
@@ -399,7 +403,12 @@ make security
 | Vue | `3.5.42` | 修复 `@vue/server-renderer` 属性名 XSS |
 | `source-map-js` | `1.2.2`（`frontend/pnpm-workspace.yaml` 提升） | 修复 Vue 编译器与 i18n 引入的索引偏移 DoS |
 | Vue I18n / `@intlify/message-compiler` | 同固定 `11.4.25` | 修复 [GHSA-83rm-6c8r-g728](https://github.com/advisories/GHSA-83rm-6c8r-g728) `srcdoc` 转义、[GHSA-9qc3-h48f-7h96](https://github.com/advisories/GHSA-9qc3-h48f-7h96) 未闭合属性绕过与 [GHSA-786j-gfwp-vhm5](https://github.com/advisories/GHSA-786j-gfwp-vhm5) 未闭合标签转义；Composition API + Vite runtime + 默认 JIT，不设 `__INTLIFY_JIT_COMPILATION__`；升级后验证词条、占位符、HTML 转义、语言切换与锁文件清理 |
-| `follow-redirects` | `1.16.1`（workspace override） | 修复 [GHSA-q3jh-wrc6-jgq8](https://github.com/advisories/GHSA-q3jh-wrc6-jgq8) 与 [GHSA-8r9p-f939-6h3c](https://github.com/advisories/GHSA-8r9p-f939-6h3c) 跨域重定向敏感头剥离 |
+| pnpm | `12.10.0`（前端与 Web SDK 同步升级） | 修复 [GHSA-jg5c-8mvg-5wph](https://github.com/advisories/GHSA-jg5c-8mvg-5wph) 全局虚拟存储路径穿越，两个锁文件都须更新并验证冻结安装 |
+| Axios | `1.22.0`（前端直接依赖） | 覆盖 [GHSA-6746-99mh-37fc](https://github.com/advisories/GHSA-6746-99mh-37fc) 的请求取消清理异常修复 |
+| `parse5` | `8.1.1`（workspace override） | 修复 [GHSA-wp8c-jm64-5g84](https://github.com/advisories/GHSA-wp8c-jm64-5g84) 异常代理项导致的解析崩溃，升级后验证 Fabric 可选依赖与测试环境两套 jsdom 的解析和序列化 |
+| `semver` | 7.x 分支最低 `7.8.6`（前端锁文件） | 修复 [GHSA-rfgr-cjwv-66j6](https://github.com/advisories/GHSA-rfgr-cjwv-66j6) 版本范围解析耗时过长问题 |
+| `postcss-selector-parser` | `7.1.8`（Web SDK 直接依赖） | 修复 [GHSA-67xj-gfww-g738](https://github.com/advisories/GHSA-67xj-gfww-g738) 选择器解析耗时过长问题 |
+| `follow-redirects` | `1.16.2`（workspace override） | 修复 [GHSA-q3jh-wrc6-jgq8](https://github.com/advisories/GHSA-q3jh-wrc6-jgq8) 与 [GHSA-8r9p-f939-6h3c](https://github.com/advisories/GHSA-8r9p-f939-6h3c) 跨域重定向敏感头剥离 |
 | DOMPurify | `3.5.1`（直接依赖与 workspace override） | 修复 [GHSA-cg2g-xh64-v4q7](https://github.com/advisories/GHSA-cg2g-xh64-v4q7)、[GHSA-mrv2-3pqr-j5jr](https://github.com/advisories/GHSA-mrv2-3pqr-j5jr)、[GHSA-qm7q-q8h9-jg8q](https://github.com/advisories/GHSA-qm7q-q8h9-jg8q) 与 [GHSA-hrxw-jjj6-2g2j](https://github.com/advisories/GHSA-hrxw-jjj6-2g2j)；用于 Markdown、公告、支付说明和 SVG 清理，升级后验证清理与 SVG 滤镜保留 |
 | `ws` | `8.23.0`（workspace override） | 修复 [GHSA-37g9-w4hg-h9qr](https://github.com/advisories/GHSA-37g9-w4hg-h9qr) 自动 pong 响应队列无界增长导致的内存耗尽 DoS（由 `fabric` 可选依赖 `jsdom` 引入） |
 
@@ -476,5 +485,7 @@ make security
 - Discord 公告：`release` 与 `sync-version-file` 成功后（含 simple），`notify-discord` 经 `DISCORD_RELEASE_WEBHOOK_URL` 与 `tools/notify_discord_release.py` 发公告与链接（拒草稿、截断、禁提及）。
 - 公告异常处理：缺少 Secret 警告跳过，发送失败仅警告不令发布失败；超时须人工核查，重跑会再发一条。仓库提交动态另由 push Webhook 推送。
 - 发布核对：发布前确认提交已推送、CI 全绿、迁移符合单实例整体升级流程且备份已验证；发布后核对 Release、镜像、二进制、`VERSION` 回写及部署冒烟测试。
+- 标准发布的在线更新冒烟：在临时目录放置替身程序，通过当前发布代码的 `NewReleaseClient` 与 `BinaryInstaller` 从 GitHub 获取本版归档和校验文件，验证替换和本地回退。不得指向运行中的程序。`gh release download` 不能代替[更新器的重定向校验](deployment_and_migrations.md#maintenance_execution)。
+- 镜像验收：`sh deploy/tests/docker-runtime-resources-test.sh <本地镜像>` 验证非 root 权限、双入口与文件替换。修改镜像布局或更新链路时，另用隔离的 Docker、PostgreSQL 和 Redis 走管理 API，从真实 Release 更新及指定版本回退，重启后核对容器 ID、运行版本和程序摘要，并验证本地备份回退。
 
 相关文档：[总览](../project_overview.md)、[架构](../architecture/system_architecture.md)、[配置](../interfaces/configuration.md)、[迁移](deployment_and_migrations.md)与[升级](upgrade_notes.md)、[目录](index.md)。

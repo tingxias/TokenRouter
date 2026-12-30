@@ -1,11 +1,17 @@
 package execution
 
 import (
+	"context"
+	"errors"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry"
 	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry/timing"
 	"github.com/TokenFlux/TokenRouter/internal/protocol"
+	"github.com/TokenFlux/TokenRouter/internal/provider"
+	"github.com/TokenFlux/TokenRouter/internal/routing"
 	"github.com/TokenFlux/TokenRouter/internal/upstream"
 )
 
@@ -15,6 +21,18 @@ import (
 // response. Results retain those observations separately with usage and timing
 // so later protocol conversion can restore client metadata while completion
 // resolves the configured billing model.
+
+// ExecutionResult carries the final observed attempt and its selected provider
+// evidence.
+type ExecutionResult struct {
+	// PlanProvided reports whether Plan carries adapter-obtained candidate evidence.
+	PlanProvided bool
+
+	Attempt  TextAttempt               // final executed attempt observations
+	Provider provider.ProviderSnapshot // final selected provider snapshot
+	Plan     routing.CandidatePlan     // final selected candidate route plan
+	Attempts int                       // number of executed upstream attempts
+}
 
 // NativeResult holds forwarding observations passed between protocol adapters and completion.
 type NativeResult struct {
@@ -68,6 +86,20 @@ type NativeResult struct {
 	AudioUsage *protocol.AudioUsage
 }
 
+// TextAttempt freezes the caller-visible evidence of a conversation. It
+// never reconstitutes an upstream result from a client-compatible projection.
+// The operation keeps its own full observation for scheduling and completion.
+type TextAttempt struct {
+	Model            string
+	Usage            protocol.UsageEvidence
+	ObservedImages   int
+	ImageOutputSizes []string
+	Timings          *timing.Performance
+	UpstreamHeaders  map[string][]string
+	Cancelled        bool
+	Served           bool
+}
+
 // FromAttempt creates a NativeResult from a platform attempt's model,
 // token usage, timing, and disconnect observations. Callers add media,
 // and policy metadata separately; Timings retains the attempt's pointer
@@ -86,4 +118,29 @@ func FromAttempt(result upstream.AttemptResult) *NativeResult {
 		Timings:            result.Timings,
 		ProtocolConversion: result.ProtocolConversion,
 	}
+}
+
+// HasReceipt includes an explicit zero even when no delivery closed replay.
+func (a TextAttempt) HasReceipt() bool {
+	return a.Served || a.Usage.State == protocol.UsageValid
+}
+
+// Snapshot copies the small subset retained after releasing the provider.
+// Estimated images alone never confirm that a failed exchange was served.
+func (r *Observation) Snapshot(err error) TextAttempt {
+	a := TextAttempt{Cancelled: errors.Is(err, context.Canceled)}
+	if r == nil {
+		return a
+	}
+	a.Model = r.Model
+	a.Usage = r.TokenEvidence()
+	a.ObservedImages = r.ImageCount
+	a.ImageOutputSizes = slices.Clone(r.ImageOutputSizes)
+	a.Timings = r.Timings.Clone()
+	a.UpstreamHeaders = maps.Clone(r.UpstreamHeaders)
+	for key, values := range a.UpstreamHeaders {
+		a.UpstreamHeaders[key] = slices.Clone(values)
+	}
+	a.Served = err == nil || a.Usage.Tokens.HasObservedTokens() || r.ImageReceipt || r.SearchCount > 0 || r.WebSearchCalls > 0 || r.AudioUsage != nil
+	return a
 }

@@ -67,6 +67,7 @@ export type TimingKey =
   | (typeof admissionTimingKeys)[number]
   | (typeof preprocessTimingKeys)[number]
   | 'provider_prepare_ms'
+  | 'upstream_request_compression_ms'
   | 'retry_provider_slot_wait_ms'
   | (typeof eventTimingKeys)[number]
 
@@ -110,6 +111,7 @@ export interface TimingBreakdown {
    * only represents initialization, so it does not create a queue step.
    */
   providerPrepare: TimingRow | null // post-slot attempt preparation duration
+  upstreamCompression: TimingRow | null // encoder work within the preparation duration
   retryWait: TimingRow | null // positive retry provider queue duration
 
   events: EventTimingRow[] // ingress-relative event offsets with step deltas
@@ -121,6 +123,7 @@ export interface TimingBreakdown {
    */
   requestBytes: number | null // wire or declared ingress bytes
   decodedBytes: number | null // normalized JSON request bytes
+  upstreamOriginalBytes: number | null // final JSON before outbound compression
   upstreamBytes: number | null // serialized upstream request bytes
   compressed: boolean | null // transport compression state, or null when unrecorded
 
@@ -210,6 +213,10 @@ export function timingBreakdown(timing: UsageLogTiming, stream?: boolean): Timin
     admissionTotal: complete ? durations.reduce((sum, item) => sum + (item.value ?? 0), 0) : null,
     preprocessSubstages,
     providerPrepare,
+    upstreamCompression:
+      timing.upstream_request_compression_ms != null
+        ? row('upstream_request_compression_ms')
+        : null,
 
     /**
      * Retry queue time is reported separately from the initial admission
@@ -222,6 +229,7 @@ export function timingBreakdown(timing: UsageLogTiming, stream?: boolean): Timin
     events,
     requestBytes: timing.request_raw_bytes ?? timing.request_content_length ?? null,
     decodedBytes: timing.request_decoded_bytes ?? null,
+    upstreamOriginalBytes: timing.upstream_request_original_bytes ?? null,
     upstreamBytes: timing.upstream_request_bytes ?? null,
     compressed: timing.request_compressed == null ? null : timing.request_compressed === 1,
     retried,
@@ -288,6 +296,10 @@ function payloadSizes(data: TimingBreakdown) {
   for (const [label, bytes] of [
     ['requestSize', data.requestBytes],
     ['decodedSize', data.decodedBytes],
+    [
+      'upstreamOriginalSize',
+      data.upstreamOriginalBytes === data.upstreamBytes ? null : data.upstreamOriginalBytes,
+    ],
     ['upstreamRequestSize', data.upstreamBytes],
   ] as const) {
     if (bytes == null) continue
@@ -314,6 +326,7 @@ function gatewaySteps(data: TimingBreakdown): TimingStep[] {
   if (!data.durations.length) data.preprocessSubstages.forEach((step) => append(step))
   append(data.retryWait)
   append(data.providerPrepare)
+  append(data.upstreamCompression, data.providerPrepare != null)
   return steps
 }
 
@@ -416,6 +429,28 @@ function partitionTimeline(
   return segments
 }
 
+// Status codes are shared by HTTP usage and failed WebSocket bridge attempts.
+// Earlier observations only have a boolean flag.
+const compressionLabels: Readonly<Record<number, string>> = {
+  1: 'requests.timing.zstdDisabled',
+  2: 'requests.timing.zstdBelowThreshold',
+  3: 'requests.timing.zstdBusy',
+  4: 'requests.timing.zstdMemoryLimit',
+  5: 'requests.timing.zstdNoGain',
+  6: 'requests.timing.zstdEncodeError',
+  7: 'requests.timing.upstreamCompressed',
+  8: 'requests.timing.zstdCanceled',
+}
+
+function upstreamCompressionLabel(timing: RequestTiming) {
+  const code = timing.upstream_request_compression_status
+  if (code != null && compressionLabels[code]) return compressionLabels[code]
+  if (timing.upstream_request_compressed == null) return null
+  return timing.upstream_request_compressed === 1
+    ? 'requests.timing.upstreamCompressed'
+    : 'requests.timing.upstreamIdentity'
+}
+
 // @project-doc docs/interfaces/http_api.md#response_errors
 // requestTimeline uses the request duration when supplied by lookup. Usage duration
 // starts at dispatch, so the compact panel must instead use the upstream end offset.
@@ -454,6 +489,8 @@ export function requestTimeline(timing: RequestTiming, duration?: number | null,
     admitted: data.admitted,
     sizes: payloadSizes(data),
     compressed: data.compressed,
+    upstreamCompressionLabel: upstreamCompressionLabel(timing),
+    zstdLevel: timing.upstream_request_zstd_level,
     attempts: timing.upstream_attempt_count,
     reused: timing.upstream_connection_reused,
     writeError: timing.upstream_wrote_request_error,

@@ -5,9 +5,8 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	gatewayhttp "github.com/TokenFlux/TokenRouter/internal/gateway/httpapi"
-	"github.com/TokenFlux/TokenRouter/internal/gateway/httpapi/attemptsupport"
-	"github.com/TokenFlux/TokenRouter/internal/gateway/httpapi/textattempt"
+	conversationhttp "github.com/TokenFlux/TokenRouter/internal/gateway/conversation/httpapi"
+	gatewayexchange "github.com/TokenFlux/TokenRouter/internal/gateway/httpapi/exchange"
 	gatewaycapture "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/provider/selection"
 	openaiwire "github.com/TokenFlux/TokenRouter/internal/protocol/openai"
@@ -19,24 +18,27 @@ import (
 // provideTextAttemptBindings adds continuation, session and group recovery
 // to the same service instances used by media and WebSocket connections.
 func provideTextAttemptBindings(
-	common attemptsupport.Bindings,
+	common transportBindings,
 	choices *selection.Compatible,
 	generic *selection.Generic,
-	unified *gatewayhttp.UnifiedTextExecutor,
+	unified *gatewayexchange.UnifiedTextExecutor,
 	availability *gatewayModelAvailability,
-) textattempt.Bindings {
-	b := textattempt.Bindings{
+	cooldown *provider.RetryCooldown,
+	auxiliary *gatewayexchange.TokenCounter,
+) conversationhttp.AttemptBindings {
+	b := conversationhttp.AttemptBindings{
 		Support: common.Support, Recorder: common.Recorder, Diagnoser: common.Diagnoser,
-		Forward: textattempt.ForwardPorts{
-			MatchOpenAITLSFingerprintRouterForRequest: common.Forward.MatchOpenAITLSFingerprintRouterForRequest,
-			EnforceOpenAIClientPolicyForRequest:       common.Forward.EnforceOpenAIClientPolicyForRequest,
-			ReplaceModelInBody:                        openaiwire.ReplaceModelInBody,
+		Forward: conversationhttp.ForwardPorts{
+			Policy:             common.Policy,
+			ReplaceModelInBody: openaiwire.ReplaceModelInBody,
 		},
-		Selection: textattempt.SelectionPorts{
-			ReportSelection:                        common.Selection.ReportSelection,
-			RecordOpenAIProviderSwitchForSelection: common.Selection.RecordOpenAIProviderSwitchForSelection,
-			UpdateCodexUsageSnapshotFromHeaders:    common.Selection.UpdateCodexUsageSnapshotFromHeaders,
+		Selection: conversationhttp.SelectionPorts{
+			UpdateCodexUsageSnapshotFromHeaders: common.UpdateCodexUsage,
 		},
+	}
+	if common.Choices != nil {
+		b.Selection.ReportSelection = common.Choices.ReportOpenAIProviderScheduleResultForSelection
+		b.Selection.RecordOpenAIProviderSwitchForSelection = common.Choices.RecordOpenAIProviderSwitchForSelection
 	}
 	if availability != nil {
 		b.ResolvedDiagnoser = availability.Resolved
@@ -44,7 +46,7 @@ func provideTextAttemptBindings(
 	if choices != nil {
 		b.Selection.SelectText = choices.SelectText
 		b.Sessions.StickyProviderID = choices.StickyProviderID
-		b.Selection.ObserveOpenAIProviderHealthFailure = common.Selection.ObserveOpenAIProviderHealthFailure
+		b.Selection.ObserveOpenAIProviderHealthFailure = choices.ObserveOpenAIProviderHealthFailure
 	}
 	if generic != nil {
 		b.Sessions.New = generic.NewSessionAttempts
@@ -64,20 +66,14 @@ func provideTextAttemptBindings(
 
 		b.Forward.Exchange = unified.Exchange
 	}
-	return b
-}
-
-// provideTextAttemptRuntime creates text attempt state from the assembled
-// bindings.
-func provideTextAttemptRuntime(b textattempt.Bindings, cooldown *provider.RetryCooldown, unified *gatewayhttp.UnifiedTextExecutor, auxiliary *gatewayhttp.OpenAIAuxiliary) *textattempt.Runtime {
 	if cooldown != nil {
 		b.Selection.TempUnschedule = messageRetryCooldown(cooldown)
 	}
 	if unified != nil {
 		b.Forward.ForwardGeminiCountTokens = func(ctx context.Context, c *gin.Context, target *gatewaycapture.ExecutionProvider, body []byte, requested, mapped string) error {
-			return gatewayhttp.ForwardConvertedGeminiCountTokens(ctx, c, target, body, requested, mapped, unified.Anthropic, auxiliary)
+			return gatewayexchange.ForwardConvertedGeminiCountTokens(ctx, c, target, body, requested, mapped, unified.Anthropic, auxiliary)
 		}
 	}
 
-	return textattempt.New(b)
+	return b
 }

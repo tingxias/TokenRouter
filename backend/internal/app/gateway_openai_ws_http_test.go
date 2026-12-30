@@ -96,9 +96,9 @@ type openAIResponsesWSUsageLogResult struct {
 // openAIWSUsageHandlerProviderRepoStub exposes one execution provider to
 // WebSocket selection.
 type openAIWSUsageHandlerProviderRepoStub struct {
-	// ExecutionProviderStore supplies unimplemented methods through embedding;
+	// ProviderStore supplies unimplemented methods through embedding;
 	// tests must stay within the selection and lookup methods overridden below.
-	gatewayprovider.ExecutionProviderStore
+	gatewaytestkit.ProviderStore
 
 	// provider supplies copied outer values to selection and lookup; nested
 	// credentials and extra maps remain shared with the stored fixture record.
@@ -307,7 +307,7 @@ func TestOpsWebSocketCredentialFailoverExhaustedIsRecorded(t *testing.T) {
 			Stage: string(failover.GatewayFailureStageProviderAuth), Scope: string(failover.GatewayFailureScopeProvider),
 			Reason: string(failover.GrokCredentialReasonRevoked), Message: "Grok OAuth credentials require provider action",
 		}})
-		closeOpenAIWSFailoverExhausted(c, nil, &failover.UpstreamFailoverError{
+		wshttp.CloseResponsesWSFailure(c, nil, &failover.UpstreamFailoverError{
 			Stage:              failover.GatewayFailureStageProviderAuth,
 			Scope:              failover.GatewayFailureScopeProvider,
 			Reason:             failover.GrokCredentialReasonRevoked,
@@ -1753,7 +1753,6 @@ func newOpenAIWSPassthroughHandlerHarness(t *testing.T, upstreamURL string) *ope
 	moderationRepo := &contentModerationHandlerTestRepo{}
 	moderationSvc := newHTTPModeration(t, settingRepo, moderationRepo)
 	moderationSvc.Start()
-	settingSvc := gatewaytestkit.RuntimeReaders(settingRepo)
 
 	groupID := int64(4301)
 	provider := gatewayprovider.ExecutionProvider{
@@ -1790,7 +1789,7 @@ func newOpenAIWSPassthroughHandlerHarness(t *testing.T, upstreamURL string) *ope
 	completionInput16 := billingtestkit.Calculator(nil, nil)
 	completionInput17 := &providercore.DeferredService{}
 	gatewaySvc, gatewaySvcChoices, gatewaySvcCredentialPort := newOpenAIExecutionAndSelectionFixture(
-		providerRepo, gatewayCache, cfg, nil, nil, nil, nil, nil, completionInput17, newOpenAIExecutionCredentialsForTest(nil), nil, nil, nil, settingSvc, nil, responseHeaderFilterForTest(cfg), nil, nil, nil,
+		providerRepo, gatewayCache, cfg, nil, nil, nil, nil, nil, completionInput17, newOpenAIExecutionCredentialsForTest(nil), nil, nil, nil, settingRepo, nil, responseHeaderFilterForTest(cfg), nil, nil, nil,
 	)
 	gatewaySvc.Recorder = newHTTPCompletionFixture(cfg, usageRepo, completionInput16, billingCacheSvc, completionInput17, nil, nil)
 
@@ -2667,11 +2666,4 @@ func TestOpenAIResponsesWebSocket_LocalWarmupBindsOwnerWithoutProviderAffinity(t
 		}
 	}
 	require.Equal(t, "", <-httpPrevCh)
-}
-
-// closeOpenAIWSFailoverExhausted presents a provider failure through the shared
-// WebSocket close helper. It delegates error classification to
-// FailoverPresentation and records stream failure in Ops even when conn is nil.
-func closeOpenAIWSFailoverExhausted(c *gin.Context, conn *coderws.Conn, err *failover.UpstreamFailoverError) {
-	gatewayhttp.CloseResponsesWSFailure(c, conn, wshttp.FailoverPresentation(err), gatewayhttp.MarkOpsStreamFailure)
 }

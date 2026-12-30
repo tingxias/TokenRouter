@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/TokenFlux/TokenRouter/internal/pkg/timezone"
 )
 
 // Dashboard cache freshness determines whether reads query storage
@@ -23,11 +25,9 @@ import (
 type usageRepoStub struct {
 	UsageLogRepository                 // unused usage repository method slots
 	stats              *DashboardStats // configured shared base statistics
-	rangeStats         *DashboardStats // configured shared range statistics
 	err                error           // injected base query failure
-	rangeErr           error           // injected range query failure
 	calls              int32           // atomic base query invocation count
-	rangeCalls         int32           // atomic range query invocation count
+	useAggregates      bool            // aggregate eligibility at the requested cutoff
 	rangeStart         time.Time       // captured inclusive range start
 	rangeEnd           time.Time       // captured exclusive range end
 	onCall             chan struct{}   // optional query invocation signal channel
@@ -60,10 +60,17 @@ type dashboardAggregationRepoStub struct {
 	err       error     // injected watermark read failure
 }
 
+// publicStatsRepo records actual loads across concurrent requests and eviction.
+type publicStatsRepo struct {
+	UsageLogRepository
+	calls atomic.Int32
+}
+
 // GetDashboardStats counts and optionally announces a dashboard read before
 // returning its configured result. The returned statistics pointer is shared;
 // configure the fixture before dispatch and observe counters atomically.
-func (s *usageRepoStub) GetDashboardStats(ctx context.Context) (*DashboardStats, error) {
+func (s *usageRepoStub) GetDashboardStats(ctx context.Context, rawStart, now time.Time, useAggregates bool) (*DashboardStats, error) {
+	s.rangeStart, s.rangeEnd, s.useAggregates = rawStart, now, useAggregates
 	atomic.AddInt32(&s.calls, 1)
 	if s.onCall != nil {
 		select {
@@ -73,22 +80,6 @@ func (s *usageRepoStub) GetDashboardStats(ctx context.Context) (*DashboardStats,
 	}
 	if s.err != nil {
 		return nil, s.err
-	}
-	return s.stats, nil
-}
-
-// GetDashboardStatsWithRange captures supplied bounds and returns the
-// configured range result or base statistics. Captured time fields are read
-// after synchronous query completion, while the invocation counter is atomic.
-func (s *usageRepoStub) GetDashboardStatsWithRange(ctx context.Context, start, end time.Time) (*DashboardStats, error) {
-	atomic.AddInt32(&s.rangeCalls, 1)
-	s.rangeStart = start
-	s.rangeEnd = end
-	if s.rangeErr != nil {
-		return nil, s.rangeErr
-	}
-	if s.rangeStats != nil {
-		return s.rangeStats, nil
 	}
 	return s.stats, nil
 }
@@ -132,56 +123,12 @@ func (c *dashboardCacheStub) DeleteDashboardStats(ctx context.Context) error {
 	return nil
 }
 
-// AggregateRange acknowledges unused rollup writes in the dashboard freshness
-// fixture.
-func (s *dashboardAggregationRepoStub) AggregateRange(ctx context.Context, start, end time.Time) error {
-	return nil
-}
-
-// RecomputeRange acknowledges unused repair writes in the dashboard freshness
-// fixture.
-func (s *dashboardAggregationRepoStub) RecomputeRange(ctx context.Context, start, end time.Time) error {
-	return nil
-}
-
-// GetAggregationWatermark returns the configured progress or injected error
-// for freshness checks. The fixture does not advance that value during
-// writes, so each case controls its observed watermark.
-func (s *dashboardAggregationRepoStub) GetAggregationWatermark(ctx context.Context) (time.Time, error) {
+// GetUsageAnalyticsAggregationState supplies dashboard freshness fixtures.
+func (s *dashboardAggregationRepoStub) GetUsageAnalyticsAggregationState(context.Context) (*UsageAnalyticsAggregationState, error) {
 	if s.err != nil {
-		return time.Time{}, s.err
+		return nil, s.err
 	}
-	return s.watermark, nil
-}
-
-// UpdateAggregationWatermark acknowledges unused progress writes in the
-// dashboard freshness fixture.
-func (s *dashboardAggregationRepoStub) UpdateAggregationWatermark(ctx context.Context, aggregatedAt time.Time) error {
-	return nil
-}
-
-// CleanupAggregates acknowledges unused rollup cleanup in the dashboard
-// freshness fixture.
-func (s *dashboardAggregationRepoStub) CleanupAggregates(ctx context.Context, hourlyCutoff, dailyCutoff time.Time) error {
-	return nil
-}
-
-// CleanupUsageLogs acknowledges unused original-row cleanup in the dashboard
-// freshness fixture.
-func (s *dashboardAggregationRepoStub) CleanupUsageLogs(ctx context.Context, cutoff time.Time) error {
-	return nil
-}
-
-// CleanupUsageBillingDedup acknowledges unused billing archival in the
-// dashboard freshness fixture.
-func (s *dashboardAggregationRepoStub) CleanupUsageBillingDedup(ctx context.Context, cutoff time.Time) error {
-	return nil
-}
-
-// EnsureUsageLogsPartitions acknowledges unused partition preparation in the
-// dashboard freshness fixture.
-func (s *dashboardAggregationRepoStub) EnsureUsageLogsPartitions(ctx context.Context, now time.Time) error {
-	return nil
+	return &UsageAnalyticsAggregationState{LiveWatermark: s.watermark}, nil
 }
 
 // readLastEntry snapshots the latest captured JSON under its mutex and
@@ -451,14 +398,9 @@ func TestDashboardService_StatsStaleFalseWhenFresh(t *testing.T) {
 }
 
 // TestDashboardService_AggDisabled_UsesUsageLogsFallback disables aggregation
-// with seven-day retention. It requires the range reader, no base dashboard
-// call and a UTC-midnight start derived from that captured end.
+// with seven-day retention and checks the shared UTC fallback interval.
 func TestDashboardService_AggDisabled_UsesUsageLogsFallback(t *testing.T) {
-	expected := &DashboardStats{TotalUsers: 42}
-	repo := &usageRepoStub{
-		rangeStats: expected,
-		err:        errors.New("should not call aggregated stats"),
-	}
+	repo := &usageRepoStub{stats: &DashboardStats{TotalUsers: 42}}
 	cfg := &Options{
 		Dashboard: DashboardConfig{Enabled: false},
 		DashboardAgg: DashboardAggregationConfig{
@@ -473,8 +415,45 @@ func TestDashboardService_AggDisabled_UsesUsageLogsFallback(t *testing.T) {
 	got, err := svc.GetDashboardStats(context.Background())
 	require.NoError(t, err)
 	require.Equal(t, int64(42), got.TotalUsers)
-	require.Equal(t, int32(0), atomic.LoadInt32(&repo.calls))
-	require.Equal(t, int32(1), atomic.LoadInt32(&repo.rangeCalls))
+	require.Equal(t, int32(1), atomic.LoadInt32(&repo.calls))
+	require.False(t, repo.useAggregates)
 	require.False(t, repo.rangeEnd.IsZero())
 	require.Equal(t, truncateToDayUTC(repo.rangeEnd.AddDate(0, 0, -7)), repo.rangeStart)
+}
+
+func (r *publicStatsRepo) GetDashboardPublicStats(context.Context, time.Time, time.Time, bool) (*DashboardPublicStats, error) {
+	n := r.calls.Add(1)
+	return &DashboardPublicStats{TotalTokens: int64(n)}, nil
+}
+
+// TestHomepageStatsCoalescing ensures the loader is shared across a burst,
+// but invalidation, date rollover and changes in mode select fresh counters.
+func TestHomepageStatsCoalescing(t *testing.T) {
+	now := time.Date(2026, 2, 15, 23, 59, 58, 0, time.FixedZone("UTC+8", 8*3600))
+	repo := &publicStatsRepo{}
+	svc := NewDashboardService(repo, &dashboardAggregationRepoStub{}, nil, &Options{
+		Calendar:  timezone.NewCalendarWithClock(now.Location(), func() time.Time { return now }),
+		Dashboard: DashboardConfig{Enabled: true}, DashboardAgg: DashboardAggregationConfig{Enabled: true},
+	})
+	burst := func(want int64) {
+		t.Helper()
+		var wg sync.WaitGroup
+		for range 20 {
+			wg.Go(func() {
+				got, err := svc.GetPublicDashboardStats(t.Context())
+				if err != nil || got.TotalTokens != want {
+					t.Errorf("expected load %d, got %+v, %v", want, got, err)
+				}
+			})
+		}
+		wg.Wait()
+		require.EqualValues(t, want, repo.calls.Load())
+	}
+	burst(1)
+	svc.InvalidateDashboardStats()
+	burst(2)
+	now = now.Add(3 * time.Second)
+	burst(3)
+	svc.aggEnabled = false
+	burst(4)
 }

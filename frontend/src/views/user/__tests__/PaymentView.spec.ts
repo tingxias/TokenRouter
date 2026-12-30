@@ -1,7 +1,7 @@
 import { createPinia } from 'pinia'
 import { createI18n } from 'vue-i18n'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { flushPromises, shallowMount } from '@vue/test-utils'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { enableAutoUnmount, flushPromises, shallowMount } from '@vue/test-utils'
 import PaymentView from '../PaymentView.vue'
 import { PAYMENT_RECOVERY_STORAGE_KEY } from '@/utils/payment/paymentFlow'
 import { formatPaymentAmount } from '@/utils/payment/currency'
@@ -16,6 +16,9 @@ import type { CheckoutInfoResponse, MethodLimit, SubscriptionPlan } from '@/api/
  * launch through the mounted checkout page. API, store, bridge, and router doubles keep
  * billing and browser navigation isolated while exercising the page-private controllers.
  */
+
+// Each checkout owns a locale refresh listener that must not consume later tests' API replies.
+enableAutoUnmount(afterEach)
 
 // The transition stub retains payment content for component assertions; browser transition
 // behavior is verified separately against the rendered application.
@@ -239,7 +242,7 @@ function checkoutInfoWithPlansFixture(
 /**
  * stripeCheckoutInfoFixture builds checkout data with an enabled top-level Stripe method.
  */
-function stripeCheckoutInfoFixture() {
+function stripeCheckoutInfoFixture(method: Partial<MethodLimit> = {}) {
   return {
     data: {
       ...checkoutInfoFixture().data,
@@ -253,6 +256,7 @@ function stripeCheckoutInfoFixture() {
           fee_fixed: 0,
           fee_rate: 0,
           available: true,
+          ...method,
         },
       },
       stripe_publishable_key: 'pk_test_123',
@@ -629,6 +633,120 @@ describe('PaymentView recharge rate preview', () => {
 })
 
 describe('PaymentView subscription confirmation amounts', () => {
+  // Two clicks at the old price must not leave a second preflight that can submit the new price.
+  it('locks subscription preflight and requires a new click after a quote change', async () => {
+    const options = {
+      checkout: { base_currency: 'CNY', exchange_rates: { USD: 7 } },
+      method: { currency: 'CNY', fee_fixed: 1, fee_rate: 2 },
+      plan: { currency: 'USD', price: 10 },
+    }
+    const wrapper = await mountSubscriptionConfirm(options)
+    const check = Promise.withResolvers<never[]>()
+    fetchActiveSubscriptions.mockClear().mockReturnValueOnce(check.promise)
+    createOrder.mockRejectedValueOnce({ reason: 'PAYMENT_QUOTE_CHANGED' })
+    getCheckoutInfo.mockResolvedValueOnce(
+      checkoutInfoWithPlansFixture({
+        ...options,
+        checkout: { ...options.checkout, exchange_rates: { USD: 7.5 } },
+      }),
+    )
+    const submit = wrapper.get('[data-testid="checkout-summary"] button')
+    await Promise.all([submit.trigger('click'), submit.trigger('click')])
+    expect(fetchActiveSubscriptions).toHaveBeenCalledTimes(1)
+    expect(submit.attributes('disabled')).toBeDefined()
+    expect(createOrder).not.toHaveBeenCalled()
+    check.resolve([])
+    await flushPromises()
+    expect(createOrder).toHaveBeenCalledTimes(1)
+    expect(createOrder).toHaveBeenCalledWith(
+      expect.objectContaining({ plan_id: 7, expected_pay_amount: 72.4, expected_currency: 'CNY' }),
+    )
+    expect(showWarning).toHaveBeenCalledWith('payment.errors.PAYMENT_QUOTE_CHANGED')
+    expect(submit.text()).toContain(formatPaymentAmount(77.5, 'CNY'))
+    expect(submit.attributes('disabled')).toBeUndefined()
+    createOrder.mockRejectedValueOnce({ reason: 'TOO_MANY_PENDING' })
+    await submit.trigger('click')
+    await flushPromises()
+    expect(createOrder).toHaveBeenCalledTimes(2)
+    expect(createOrder).toHaveBeenLastCalledWith(
+      expect.objectContaining({ plan_id: 7, expected_pay_amount: 77.5, expected_currency: 'CNY' }),
+    )
+  })
+
+  // Refreshing localized checkout data while the prompt is open cannot change the accepted total.
+  it('keeps the original charge through duplicate confirmation and unlocks on cancel or failure', async () => {
+    const options = {
+      checkout: { base_currency: 'CNY', exchange_rates: { USD: 7 } },
+      method: { currency: 'CNY' },
+      plan: { currency: 'USD', price: 10 },
+    }
+    const wrapper = await mountSubscriptionConfirm(options)
+    const submit = wrapper.get('[data-testid="checkout-summary"] button')
+    const dialog = wrapper.getComponent({ name: 'ConfirmDialog' })
+    fetchActiveSubscriptions.mockResolvedValue([{ plan_id: 7, status: 'active' }])
+    await submit.trigger('click')
+    await flushPromises()
+    expect(dialog.props('show')).toBe(true)
+    expect(submit.attributes('disabled')).toBeDefined()
+    dialog.vm.$emit('cancel')
+    await flushPromises()
+    expect(createOrder).not.toHaveBeenCalled()
+    expect(submit.attributes('disabled')).toBeUndefined()
+
+    await submit.trigger('click')
+    await flushPromises()
+    expect(dialog.props('show')).toBe(true)
+    getCheckoutInfo.mockResolvedValueOnce(
+      checkoutInfoWithPlansFixture({ ...options, plan: { ...options.plan, price: 11 } }),
+    )
+    window.dispatchEvent(new CustomEvent('locale-changed'))
+    await flushPromises()
+    expect(getCheckoutInfo).toHaveBeenCalledTimes(2)
+    createOrder.mockRejectedValueOnce({ reason: 'TOO_MANY_PENDING' })
+    dialog.vm.$emit('confirm')
+    dialog.vm.$emit('confirm')
+    await flushPromises()
+    expect(createOrder).toHaveBeenCalledTimes(1)
+    expect(createOrder).toHaveBeenCalledWith(
+      expect.objectContaining({
+        plan_id: 7,
+        amount: 10,
+        payment_type: 'wxpay',
+        expected_pay_amount: 70,
+        expected_currency: 'CNY',
+      }),
+    )
+    expect(submit.attributes('disabled')).toBeUndefined()
+  })
+
+  // Leaving the plan or checkout while the subscription lookup is pending cancels the intent.
+  it.each(['cancel', 'reselect', 'change method', 'unmount'])(
+    'abandons pending subscription checkout on %s',
+    async (action) => {
+      const wrapper = await mountSubscriptionConfirm()
+      const check = Promise.withResolvers<never[]>()
+      fetchActiveSubscriptions.mockReturnValueOnce(check.promise)
+      const summary = wrapper.get('[data-testid="checkout-summary"]')
+      await summary.get('button').trigger('click')
+      if (action === 'unmount') {
+        wrapper.unmount()
+      } else if (action === 'change method') {
+        wrapper.getComponent({ name: 'PaymentMethodSelector' }).vm.$emit('select', '')
+      } else {
+        await summary.get('button.btn-secondary').trigger('click')
+        if (action === 'reselect') {
+          const card = wrapper.getComponent(SubscriptionPlanCard)
+          card.vm.$emit('select', card.props('plan'))
+          await flushPromises()
+          expect(wrapper.find('[data-testid="checkout-summary"]').exists()).toBe(true)
+        }
+      }
+      check.resolve([])
+      await flushPromises()
+      expect(createOrder).not.toHaveBeenCalled()
+    },
+  )
+
   // Subscription checkout has distinct balance and subscription conversion multipliers. The
   // payment preview must use the configured subscription USD-to-CNY rate for the plan charge.
   it('shows converted CNY pay amount using the subscription rate, not the balance multiplier', async () => {
@@ -1063,6 +1181,9 @@ describe('PaymentView WeChat JSAPI flow', () => {
     routeState.query = {
       wechat_resume: '1',
       wechat_resume_token: 'resume-token-h5',
+      amount: '88',
+      expected_pay_amount: '88',
+      expected_currency: 'CNY',
       payment_type: 'wxpay_direct',
     }
     createOrder
@@ -1103,6 +1224,9 @@ describe('PaymentView WeChat JSAPI flow', () => {
       expect.objectContaining({
         payment_type: 'wxpay',
         is_mobile: false,
+        amount: 88,
+        expected_pay_amount: 88,
+        expected_currency: 'CNY',
         payment_source: 'hosted_redirect',
       }),
     )
@@ -1138,9 +1262,8 @@ describe('PaymentView Stripe billing form', () => {
     window.localStorage.clear()
   })
 
-  // Stripe checkout shows the default name and email with the address fields collapsed.
-  // Opening the optional section must reveal the editable address fields.
-  it('shows Stripe billing defaults and keeps the optional address collapsed', async () => {
+  // Mount the real billing disclosure for both recharge and direct plan purchases.
+  async function mountStripeCheckout() {
     const wrapper = shallowMount(PaymentView, {
       global: {
         stubs: {
@@ -1155,6 +1278,88 @@ describe('PaymentView Stripe billing form', () => {
       },
     })
     await flushPromises()
+    return wrapper
+  }
+
+  it.each(['balance', 'subscription'])(
+    'submits a Stripe %s order without displaying or sending billing details when invoices are off',
+    async (orderType) => {
+      const { data } = stripeCheckoutInfoFixture({ billing_info_required: false })
+      authUserState.value = { username: '', email: '', balance: 0 }
+      if (orderType === 'subscription') {
+        routeState.query = { tab: 'subscription', plan: '7' }
+        getCheckoutInfo.mockResolvedValue({
+          data: { ...data, plans: checkoutInfoWithPlansFixture().data.plans },
+        })
+      } else {
+        getCheckoutInfo.mockResolvedValue({ data })
+      }
+      createOrder.mockResolvedValue({ order_id: 41, payment_type: 'stripe', qr_code: 'test' })
+      const wrapper = await mountStripeCheckout()
+      if (orderType === 'balance') {
+        wrapper.getComponent(AmountInput).vm.$emit('update:modelValue', 100)
+        await flushPromises()
+      }
+      expect(wrapper.text()).not.toContain('payment.billing.title')
+      expect(wrapper.find('input[autocomplete="name"]').exists()).toBe(false)
+      expect(wrapper.find('input[autocomplete="email"]').exists()).toBe(false)
+      const submit = wrapper.get('[data-testid="checkout-summary"] button')
+      expect(submit.attributes('disabled')).toBeUndefined()
+      await submit.trigger('click')
+      await flushPromises()
+      expect(createOrder).toHaveBeenCalledTimes(1)
+      expect(createOrder.mock.calls[0][0]).toMatchObject({
+        payment_type: 'stripe',
+        order_type: orderType,
+      })
+      expect(createOrder.mock.calls[0][0]).not.toHaveProperty('billing_info')
+      wrapper.unmount()
+    },
+  )
+
+  it('reveals billing fields if invoicing becomes required after the preview', async () => {
+    getCheckoutInfo.mockResolvedValue(stripeCheckoutInfoFixture({ billing_info_required: false }))
+    createOrder.mockRejectedValueOnce({ reason: 'BILLING_INFO_REQUIRED' })
+    const wrapper = await mountStripeCheckout()
+    wrapper.getComponent(AmountInput).vm.$emit('update:modelValue', 100)
+    await flushPromises()
+    await wrapper.get('[data-testid="checkout-summary"] button').trigger('click')
+    await flushPromises()
+    expect(createOrder.mock.calls[0][0]).not.toHaveProperty('billing_info')
+    expect(wrapper.get('input[autocomplete="email"]').element).toHaveProperty(
+      'value',
+      'buyer@example.com',
+    )
+    wrapper.unmount()
+  })
+
+  it('leaves OAuth placeholders out of the invoice form and accepts a buyer email', async () => {
+    authUserState.value = { username: '', email: 'wechat-1@wechat-connect.invalid', balance: 0 }
+    const wrapper = await mountStripeCheckout()
+    wrapper.getComponent(AmountInput).vm.$emit('update:modelValue', 100)
+    await flushPromises()
+    const name = wrapper.get('input[autocomplete="name"]')
+    const email = wrapper.get('input[autocomplete="email"]')
+    expect(name.element).toHaveProperty('value', '')
+    expect(email.element).toHaveProperty('value', '')
+    const submit = wrapper.get('[data-testid="checkout-summary"] button')
+    await name.setValue('Buyer')
+    expect(submit.attributes('disabled')).toBeDefined()
+    await email.setValue('billing@example.com')
+    createOrder.mockResolvedValue({ order_id: 42, payment_type: 'stripe', qr_code: 'test' })
+    await submit.trigger('click')
+    await flushPromises()
+    expect(createOrder.mock.calls[0][0].billing_info).toMatchObject({
+      name: 'Buyer',
+      email: 'billing@example.com',
+    })
+    wrapper.unmount()
+  })
+
+  // Stripe checkout shows the default name and email with the address fields collapsed.
+  // Opening the optional section must reveal the editable address fields.
+  it('shows Stripe billing defaults and keeps the optional address collapsed', async () => {
+    const wrapper = await mountStripeCheckout()
 
     const nameInput = wrapper.get('input[autocomplete="name"]')
     const emailInput = wrapper.get('input[autocomplete="email"]')

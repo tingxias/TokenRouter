@@ -8,6 +8,7 @@
 
 - [提供商与凭据](#提供商与凭据)：OAuth/API Key 区别、凭据边界、Codex 指纹与会话头。
 - [协议与传输](#openai_protocol_dispatch)：支持的协议族、原生协议配置与报文转换规则。
+- [Responses 请求体压缩](#responses_request_compression)：API Key 提供商的 zstd 启用条件、参数与重试边界。
 - [Responses 持续推理与音视频](#responses_native_features)：请求格式、分组控制与原生路线限制。
 - [图片与 GIF](#images_url_backfill)：Images 流式/非流式转换、URL 回填、创作台适配与 GIF 计费。
 - [Fast 与推理档位](#openai_fast_policy)：Fast/Ultra Fast 策略优先级与推理强度上限。
@@ -98,6 +99,21 @@ Messages 转 OpenAI 的提示缓存摘要按提供商与 API Key 隔离命名空
   - 不支持续接时直接返回 `400 CONTINUATION_UNSUPPORTED`，不触发换号。
 - Chat 函数工具限制：对已确认原厂 GPT-5.4 起的原生 Chat 路线，普通函数工具仅允许有效推理档位为 `none` 且型号支持该档。更严格的协议限制及显式管理员能力按[模型属性](model_catalog_and_marketplace.md#model_attributes)解析。缺省无法确认时跳过候选，耗尽返回 400 提示使用 Responses。保留自定义中继能力与 `custom` 工具，不隐式转换协议。
 
+<a id="responses_request_compression"></a>
+### Responses 请求体压缩
+
+仅 OpenAI 平台 API Key 提供商的 HTTP Responses 生成请求可以压缩。以最终出站操作为准，涵盖普通、透传、协议转换和桥接到 HTTP 的生成请求。流式与非流式共用规则。OAuth、原生 WebSocket、Compact、原生压缩任务和其他上游操作不受影响。
+
+提供商 `extra` 的三个字段独立保存，未指定时读取默认值。创建、编辑和批量操作校验平台、凭据类型及字段值。局部更新遗漏的设置保留原值，关闭开关保留阈值和等级。配置更新触发调度快照同步。
+
+| 字段 | 取值与默认值 |
+| --- | --- |
+| `openai_responses_zstd_enabled` | 布尔值，默认关闭。仅对已验证支持请求体 zstd 的上游开启 |
+| `openai_responses_zstd_min_bytes` | 正整数，默认 2,000,000。按最终序列化 JSON 的字节数判断，达到阈值即尝试 |
+| `openai_responses_zstd_level` | 1（默认，最快）、3（标准）、6（较高压缩率）、10（最高压缩率），分别映射至 Go zstd 编码器的四档预设 |
+
+[请求编码](../operations/upstream_transport_security.md#request_body_encoding)不改变模型、缓存、用量与结算语义。上游拒收仍按[现有错误策略](../domains/gateway_policy_controls.md#重试与降级)处置，无专属重试、自动停用或额外换号。发生常规重试时按该次提供商重新构建和编码。
+
 ### 报文、流生命周期与 usage 兼容
 
 原生报文、跨协议转换、平台单次执行与全局故障转移分层解耦；转换合并稀疏用量时优先采用嵌套终态字段，区分显式零与缺失字段（见[客户端用量与缓存](protocol_capabilities.md#client_usage_cache)）。
@@ -129,7 +145,7 @@ HTTP Responses（标准流与透传流）额外兼容以下第三方事件形态
 4. 同一 WS 连接内，增量续接通过 `previous_response_id` 继承已完成响应的推理更新；当轮明确更新优先于继承值，请求根部初始档位不覆盖先前更新，重鉴权、选路与用量共用同一选择。
    - HTTP 桥与连接池对缺调用上下文的工具结果按续接规则提前确认父响应；独立请求不继承其他分支设置，桥接历史与所选分支推理更新冲突时要求客户端重放完整输入。
 5. 音视频 `file_id`、外部音频 URL、服务端视频读取和上述新能力的 `background:true` 在本地拒绝。图片及普通文档沿用各自规则。
-6. 重放保留时间条目、时钟与视频调用的原始关联 ID、帧和压缩信息。到期的 `response.incomplete` 保留 `reasoning_deadline_exceeded` 与已报告用量，费用口径见[对话费用保护](../domains/routing_and_billing.md#chat_cost_guard)。
+6. 重放保留时间条目、时钟与视频调用的原始关联 ID、帧和压缩信息。到期的 `response.incomplete` 保留 `reasoning_deadline_exceeded` 与已报告用量，费用口径见[API 请求费用保护](../domains/routing_and_billing.md#api_cost_guard)。
 
 <a id="images_url_backfill"></a>
 ## 图片与 GIF
@@ -172,7 +188,7 @@ API Key 提供商设置 `extra.images_url_to_b64_json=true`（默认关闭）后
 - 创作台请求路由：`generate` 走 `/v1/images/generations`（JSON），`edit` / `inpaint` 走 `/v1/images/edits`（multipart，mask 限同尺寸 ≤4 MiB PNG）。
 - 创作台默认参数：非 `auto` 且非像素宽高时优先按 `media.image_size_mode` 换算出站 `size`，默认 PNG、`n=1`，仅 DALL-E 附 `response_format=b64_json`。
 - 创作台图片下载：缺少 `b64_json` 时强制走安全下载器获取字节（不依赖 `images_url_to_b64_json`），最多重试 3 次、间隔 1 秒。失败返回 `IMAGE_DOWNLOAD_FAILED`，响应结构、文件损坏和超限按[创作台错误分类](../domains/creative_studio.md#提供商说明)区分，均结束任务并释放预占，不重排生图，错误消息不泄露签名 URL。
-- [分组默认图片型号](../domains/gateway_policy_controls.md#group_routing_policy)适用于 Images 生成和编辑，以及显式或桥接注入的 Responses 图片工具。主控模型仅承载文本；图片型号在选路和计费时独立解析，转发显式写入所选型号。
+- [分组默认图片型号](../domains/gateway_policy_controls.md#group_routing_policy)适用于 Images 生成和编辑，以及显式或桥接注入的 Responses 图片工具。转发显式写入所选图片型号。Responses 明确生图时按图片型号估算用量，预占和实扣按相同的型号来源策略选价卡。`requested` 使用请求型号，`group_mapped` 发生分组映射时使用映射型号，其余情况下保留独立图片型号。
 - OAuth 生图主控模型：OAuth 生图、编辑、后台图片测试及 Responses 顶层图片模型转换使用 `extra.codex_image_responses_model` 承载文本（缺省用 `gpt-6-luna`；API Key 转换默认 `gpt-5.4-mini`）。
 - 主控模型拒绝处理：上游 HTTP 400 明确拒绝主控模型时返回 `image_main_model_unsupported` 并直接结束请求，不写图片冷却，也不自动切换主控模型。
 

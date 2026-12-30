@@ -13,6 +13,7 @@ export type PluginFieldType =
 /** PluginField preserves one validated manifest configuration declaration. */
 export interface PluginField {
   key: string // Unique configuration field key.
+  group?: string // Optional presentation group key.
   type: PluginFieldType // Declared configuration value type.
   label: LocalizedPluginText // Localized configuration field label.
   description?: LocalizedPluginText // Optional localized field explanation.
@@ -40,6 +41,7 @@ export interface PluginManifest {
   icon?: string // Declared public SVG or PNG.
   homepage?: string // Optional publisher product homepage.
   permissions?: string[] // Requested host capability permissions.
+  unlimitedCreditByDefault?: boolean // Initial credit selection during new installation review.
   network?: string[] // Declared outbound hosts without enforcement.
   resources?: PluginResources // Advisory native memory allowance.
   config?: PluginConfiguration // Ordered editable configuration schema.
@@ -48,7 +50,7 @@ export interface PluginManifest {
 }
 
 /** PluginAudience distinguishes user and administrator contribution route families. */
-export type PluginAudience = 'user' | 'admin'
+export type PluginAudience = 'public' | 'user' | 'admin'
 
 /** PluginAsset describes a public versioned bundle with its required browser integrity. */
 export interface PluginAsset {
@@ -58,6 +60,9 @@ export interface PluginAsset {
 
 /** PluginPage identifies one server-authorized page with a localized title. */
 export interface PluginPage {
+  route?: string // Effective address from the host.
+  aliases?: string[] // Retained addresses.
+  standalone?: boolean // Standalone document entry.
   id: string // Registered page component identifier.
   path: string // Plugin-relative static page path.
   audience: PluginAudience // Authorized contribution audience category.
@@ -109,7 +114,24 @@ export interface PluginResources {
 
 /** PluginConfiguration retains the ordered fields accepted by an installed release. */
 export interface PluginConfiguration {
+  totals?: PluginConfigTotal[] // Integer sums checked before saving.
+  groups?: PluginConfigGroup[] // Ordered presentation groups, independent of stored values.
   fields?: PluginField[] // Ordered editable configuration declarations.
+}
+
+/** PluginConfigTotal constrains a sum or a pairwise weighted sum of integer fields. */
+export interface PluginConfigTotal {
+  fields: string[] // Ordered integer keys with defaults.
+  weights?: string[] // Optional matching factors.
+  target: number // Exact integer target.
+  atMost?: boolean // Permit totals below the target.
+  message: LocalizedPluginText // Correction shown next to the first field.
+}
+
+/** PluginConfigGroup supplies a stable group identity and its translated title. */
+export interface PluginConfigGroup {
+  key: string // Manifest-local group identifier.
+  label: LocalizedPluginText // Localized configuration card title.
 }
 
 /** PluginBackend lists native HTTP and scheduled contributions from the manifest. */
@@ -137,7 +159,7 @@ export interface PluginTaskDeclaration {
 
 /** PluginFrontend describes public bundles and authenticated contribution navigation. */
 export interface PluginFrontend {
-  entry: string // Required package-relative IIFE entry.
+  entry?: string // Omitted for standalone-only releases.
   styles?: string[] // Ordered package-relative stylesheet paths.
   pages: PluginPageDeclaration[] // Declared authenticated contribution pages.
   menus?: PluginMenuDeclaration[] // Declared sidebar page links.
@@ -145,6 +167,8 @@ export interface PluginFrontend {
 
 /** PluginPageDeclaration binds a registered component to an audience and path. */
 export interface PluginPageDeclaration {
+  document?: string // Package-relative HTML entry.
+  mount?: string // Site path before administrator customization.
   id: string // Registered page component identifier.
   path: string // Plugin-relative static page path.
   audience: PluginAudience // Authorized page audience category.

@@ -13,7 +13,9 @@ const (
 
 	retired = `internal/service/... internal/repository/... internal/handler/... internal/domain/... internal/model/...
 internal/platform/... internal/routes/... internal/app/legacybridge/... internal/gateway/forward/... internal/gateway/text/...
-internal/gateway/media/... internal/gateway/provider/openaiforward/... internal/gateway/provider/messageforward/...
+internal/gateway/media/... internal/gateway/embedding/... internal/gateway/search/...
+internal/gateway/httpapi/attemptsupport/... internal/gateway/httpapi/dto/... internal/gateway/httpapi/mediaentry/...
+internal/gateway/httpapi/textattempt/... internal/gateway/provider/openaiforward/... internal/gateway/provider/messageforward/...
 internal/gateway/provider/googleforward/... internal/gateway/provider/grokforward/... internal/gateway/provider/imageforward/...`
 )
 
@@ -77,13 +79,27 @@ func fixturePackage(dir string) bool {
 		within(dir, "internal/gateway/httpapi/testkit") || within(dir, "internal/gateway/session/testkit") || within(dir, "internal/upstream/grok/testkit")
 }
 
+// gatewayHTTPBusiness identifies a vertical HTTP adapter. Its core sibling
+// never inherits the adapter's imports. Nested packages keep that ownership.
+func gatewayHTTPBusiness(dir string) string {
+	rest, ok := strings.CutPrefix(dir, "internal/gateway/")
+	if !ok {
+		return ""
+	}
+	operation, child, found := strings.Cut(rest, "/")
+	if found && within(child, "httpapi") && operation != "httpapi" && operation != "provider" {
+		return operation
+	}
+	return ""
+}
+
 // Classify sources and targets by the same adapter roots. A nested
 // implementation such as gateway/ws/httpapi must be isolated in both directions.
 func adapterRole(dir string) string {
 	switch {
 	case within(dir, "internal/upstream/anthropic/rediscache"):
 		return "redis"
-	case within(dir, "internal/gateway/ws/httpapi"), within(dir, "internal/server"), within(dir, "internal/web"):
+	case gatewayHTTPBusiness(dir) != "", within(dir, "internal/server"), within(dir, "internal/web"):
 		return "http"
 	case within(dir, "internal/config"), within(dir, "internal/notification/smtp"), within(dir, "internal/site/filesystem"):
 		return "provider"
@@ -113,6 +129,11 @@ func locate(filename string) location {
 		l.module = strings.Join(parts[:2], "/")
 	}
 	l.leaf = nearest(dir, leafDependencies)
+	// A separately registered HTTP child consumes the pure display values.
+	// Its parent remains closed to all HTTP and provider dependencies.
+	if l.leaf == "internal/gateway/modeldisplay" && gatewayHTTPBusiness(dir) == "modeldisplay" {
+		l.leaf = ""
+	}
 	l.platform = nearest(dir, platformDependencies)
 	_, registered := technicalDependencies[l.module]
 	if !registered && !isBusiness(l.module) && l.module != "internal/app" && l.module != "cmd" && l.module != "tests" {
@@ -248,6 +269,24 @@ func (l location) projectImport(target string) string {
 		return "业务代码不能反向依赖应用装配层"
 	}
 	if !l.test && l.role != "fixture" {
+		// Only an operation or the assembly layer may acquire a provider.
+		if within(l.dir, "internal/gateway/httpapi") && within(target, "internal/gateway/provider/selection") {
+			return "公共 HTTP 与单次交换不能选择提供商"
+		}
+		business := gatewayHTTPBusiness(l.dir)
+		// Registration, shared writers, discovery and management have no
+		// dependencies on outbound protocol executors.
+		if l.dir == "internal/gateway/httpapi" || business == "admin" || business == "modeldisplay" {
+			if within(target, "internal/gateway/httpapi/exchange") || protocolAdapter(target) != "" {
+				return "路由、公共读写、目录与管理入口不能依赖上游执行器"
+			}
+		}
+		if business == "modeldisplay" && within(target, "internal/gateway/provider") {
+			return "模型列表和详情只能查询本地目录"
+		}
+		if to := gatewayHTTPBusiness(target); to != "" && within(l.dir, "internal/gateway") && business != to {
+			return "业务 HTTP 处理器只能由本业务或应用装配层调用"
+		}
 		if from, to := protocolAdapter(l.dir), protocolAdapter(target); from != "" && to != "" && from != to {
 			return "目标协议适配器之间不能相互调用"
 		}

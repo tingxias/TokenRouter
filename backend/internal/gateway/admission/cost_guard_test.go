@@ -6,6 +6,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/require"
@@ -21,7 +22,7 @@ import (
 
 // cost_guard_test.go exercises admission, hold handoff and rejection details.
 
-// stubCostHoldStore records in-memory bucket holds for ChatCostGuard unit tests.
+// stubCostHoldStore records in-memory bucket holds for APICostGuard unit tests.
 type stubCostHoldStore struct {
 	mu       sync.Mutex
 	holds    map[string]map[string]float64
@@ -37,6 +38,16 @@ type stubBalanceCache struct {
 type guardSubscriptions struct {
 	billing.UserSubscriptionRepository                            // unused repository operations
 	grants                             []billing.UserSubscription // active fixture grants
+}
+
+type grantReservationStore struct {
+	billing.FundsStore
+	repo *guardSubscriptions
+}
+
+type guardWalletRate struct {
+	user, group int64
+	value       float64
 }
 
 // ListActiveByUserID returns a separate slice for the single fixture owner.
@@ -66,7 +77,7 @@ func (guardSubscriptions) FilterByGroup(_ context.Context, grants []billing.User
 	return allowed, nil
 }
 
-// Reserve enforces a single-bucket limit in memory for ChatCostGuard tests.
+// Reserve enforces a single-bucket limit in memory for APICostGuard tests.
 func (s *stubCostHoldStore) Reserve(_ context.Context, bucket, requestID string, amount, limit float64, _ time.Duration, allowPartial bool) (billing.CostHoldReserveResult, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -130,7 +141,12 @@ func (c *stubBalanceCache) GetUserBalance(context.Context, int64) (float64, erro
 	return c.balance, nil
 }
 func (c *stubBalanceCache) SetUserBalance(context.Context, int64, float64) error { return nil }
-func (c *stubBalanceCache) DeductUserBalance(context.Context, int64, float64) error {
+
+func (c *stubBalanceCache) BeginBalanceFill(_ context.Context, id int64) (billing.BalanceFill, error) {
+	return func(ctx context.Context, balance float64) error { return c.SetUserBalance(ctx, id, balance) }, nil
+}
+
+func (c *stubBalanceCache) ReconcileUserBalance(context.Context, int64, float64, float64) error {
 	return nil
 }
 func (c *stubBalanceCache) InvalidateUserBalance(context.Context, int64) error { return nil }
@@ -196,22 +212,22 @@ func TestEstimateChatRequestCostBlendsCacheReadAndAppliesMultiplier(t *testing.T
 	require.Less(t, costWithoutCache, 0.05)
 }
 
-// TestChatCostGuardEnforcesMaxCapHoldsAndHandoff verifies global max-request
+// TestAPICostGuardEnforcesMaxCapHoldsAndHandoff verifies global max-request
 // rejection, concurrent soft-hold rejection, and request-handle release/handoff.
-func TestChatCostGuardEnforcesMaxCapHoldsAndHandoff(t *testing.T) {
+func TestAPICostGuardEnforcesMaxCapHoldsAndHandoff(t *testing.T) {
 	elig := billing.NewEligibility(&stubBalanceCache{balance: 1.0}, nil, nil, func() billing.EligibilityOptions {
 		return billing.EligibilityOptions{}
 	}, nil)
 	store := &stubCostHoldStore{}
 	holds := billing.NewCostHoldManager(store, elig, 5*time.Minute, nil)
 	settingsRT := billing.NewCostGuardSettingsRuntime(nil, nil)
-	settingsRT.Publish(billing.ChatCostGuardSettings{
+	settingsRT.Publish(billing.APICostGuardSettings{
 		Enabled:            true,
 		MaxRequestCost:     5.0,
 		OverdraftTolerance: 0.0,
 		EstimateMultiplier: 1.0,
 	})
-	guard := NewChatCostGuard(holds, settingsRT)
+	guard := NewAPICostGuard(holds, settingsRT)
 
 	gid := int64(1)
 	key := &apikey.APIKey{
@@ -229,7 +245,7 @@ func TestChatCostGuardEnforcesMaxCapHoldsAndHandoff(t *testing.T) {
 
 	// Request 1 succeeds (0.8 <= 1.0) and registers its release callback on CostHoldHandle.
 	ctx1, handle1 := requeststate.WithCostHoldHandle(context.Background())
-	err := guard.CheckAndHold(ctx1, ChatCostGuardInput{
+	err := guard.CheckAndHold(ctx1, APICostGuardInput{
 		RequestID:       "req-1",
 		Key:             key,
 		ResolvedPricing: resolved,
@@ -240,14 +256,14 @@ func TestChatCostGuardEnforcesMaxCapHoldsAndHandoff(t *testing.T) {
 
 	// Request 2 fails concurrently (0.8 + 0.8 > 1.0) with ErrConcurrentCostLimitExceeded.
 	ctx2, handle2 := requeststate.WithCostHoldHandle(context.Background())
-	err = guard.CheckAndHold(ctx2, ChatCostGuardInput{
+	err = guard.CheckAndHold(ctx2, APICostGuardInput{
 		RequestID:       "req-2",
 		Key:             key,
 		ResolvedPricing: resolved,
 		BillingModel:    "flat-model",
 		Body:            []byte(`{"input":"hi"}`),
 	})
-	require.True(t, IsChatCostRejected(err))
+	require.True(t, IsAPICostRejected(err))
 	require.ErrorIs(t, err, billing.ErrConcurrentCostLimitExceeded)
 	handle2.Release(ctx2)
 
@@ -266,24 +282,24 @@ func TestChatCostGuardEnforcesMaxCapHoldsAndHandoff(t *testing.T) {
 		DefaultPerRequestPrice:        6.0,
 		DefaultPerRequestPricePresent: true,
 	}
-	err = guard.CheckAndHold(context.Background(), ChatCostGuardInput{
+	err = guard.CheckAndHold(context.Background(), APICostGuardInput{
 		RequestID:       "req-cap",
 		Key:             key,
 		ResolvedPricing: expensive,
 		BillingModel:    "expensive-model",
 		Body:            []byte(`{"input":"hi"}`),
 	})
-	require.True(t, IsChatCostRejected(err))
+	require.True(t, IsAPICostRejected(err))
 	require.ErrorIs(t, err, billing.ErrRequestCostLimitExceeded)
 
-	// Disabling chat_cost_guard_enabled skips both single-request cap and holds.
-	settingsRT.Publish(billing.ChatCostGuardSettings{
+	// Disabling api_cost_guard_enabled skips both single-request cap and holds.
+	settingsRT.Publish(billing.APICostGuardSettings{
 		Enabled:            false,
 		MaxRequestCost:     5.0,
 		OverdraftTolerance: 0.0,
 		EstimateMultiplier: 1.0,
 	})
-	err = guard.CheckAndHold(context.Background(), ChatCostGuardInput{
+	err = guard.CheckAndHold(context.Background(), APICostGuardInput{
 		RequestID:       "req-disabled",
 		Key:             key,
 		ResolvedPricing: expensive,
@@ -293,10 +309,10 @@ func TestChatCostGuardEnforcesMaxCapHoldsAndHandoff(t *testing.T) {
 	require.NoError(t, err)
 }
 
-// TestChatCostGuardAutoUsesLaterSubscriptions reproduces an empty wallet with
+// TestAPICostGuardAutoUsesLaterSubscriptions reproduces an empty wallet with
 // two applicable plans and a nearly exhausted first grant. Admission must hold
 // the same split as settlement and drop the second hold on a cheaper retry.
-func TestChatCostGuardAutoUsesLaterSubscriptions(t *testing.T) {
+func TestAPICostGuardAutoUsesLaterSubscriptions(t *testing.T) {
 	ctx, handle := requeststate.WithCostHoldHandle(t.Context())
 	now := time.Now()
 	groupID := int64(5)
@@ -345,8 +361,8 @@ func TestChatCostGuardAutoUsesLaterSubscriptions(t *testing.T) {
 		return billing.EligibilityOptions{}
 	}, nil)
 	store := &stubCostHoldStore{}
-	guard := NewChatCostGuard(billing.NewCostHoldManager(store, eligibility, 0, nil), nil)
-	input := ChatCostGuardInput{
+	guard := NewAPICostGuard(billing.NewCostHoldManager(store, eligibility, 0, nil), nil)
+	input := APICostGuardInput{
 		Key:          key,
 		Subscription: sub,
 		RequestID:    "auto",
@@ -378,24 +394,24 @@ func TestChatCostGuardAutoUsesLaterSubscriptions(t *testing.T) {
 	require.Empty(t, store.holds["s:11"])
 }
 
-// TestChatCostGuardFailoverShrinkReleasesDroppedBuckets checks that an auto-mode
+// TestAPICostGuardFailoverShrinkReleasesDroppedBuckets checks that an auto-mode
 // request spilling across subscription and balance releases the dropped balance
 // bucket immediately when failover re-estimates to a cheaper provider covered
 // solely by subscription headroom.
-func TestChatCostGuardFailoverShrinkReleasesDroppedBuckets(t *testing.T) {
+func TestAPICostGuardFailoverShrinkReleasesDroppedBuckets(t *testing.T) {
 	elig := billing.NewEligibility(&stubBalanceCache{balance: 10.0}, nil, nil, func() billing.EligibilityOptions {
 		return billing.EligibilityOptions{}
 	}, nil)
 	store := &stubCostHoldStore{}
 	holds := billing.NewCostHoldManager(store, elig, 5*time.Minute, nil)
 	settingsRT := billing.NewCostGuardSettingsRuntime(nil, nil)
-	settingsRT.Publish(billing.ChatCostGuardSettings{
+	settingsRT.Publish(billing.APICostGuardSettings{
 		Enabled:            true,
 		MaxRequestCost:     0,
 		OverdraftTolerance: 0,
 		EstimateMultiplier: 1.0,
 	})
-	guard := NewChatCostGuard(holds, settingsRT)
+	guard := NewAPICostGuard(holds, settingsRT)
 
 	gid := int64(5)
 	dailyLimit := 5.0
@@ -425,7 +441,7 @@ func TestChatCostGuardFailoverShrinkReleasesDroppedBuckets(t *testing.T) {
 		DefaultPerRequestPrice:        8.0,
 		DefaultPerRequestPricePresent: true,
 	}
-	err := guard.CheckAndHold(ctx, ChatCostGuardInput{
+	err := guard.CheckAndHold(ctx, APICostGuardInput{
 		RequestID:       "req-failover",
 		Key:             key,
 		Subscription:    sub,
@@ -444,7 +460,7 @@ func TestChatCostGuardFailoverShrinkReleasesDroppedBuckets(t *testing.T) {
 		DefaultPerRequestPrice:        4.0,
 		DefaultPerRequestPricePresent: true,
 	}
-	err = guard.CheckAndHold(ctx, ChatCostGuardInput{
+	err = guard.CheckAndHold(ctx, APICostGuardInput{
 		RequestID:       "req-failover",
 		Key:             key,
 		Subscription:    sub,
@@ -478,10 +494,10 @@ func TestAudioAdmissionDuration(t *testing.T) {
 	require.InDelta(t, 1000, n, 50)
 }
 
-// TestChatCostGuardClientDenials exercises the real admission path with
+// TestAPICostGuardClientDenials exercises the real admission path with
 // non-unit estimate, group and plan rates. Only the grant owner may receive
 // the dashboard suggestion, and the longest quota determines eligibility.
-func TestChatCostGuardClientDenials(t *testing.T) {
+func TestAPICostGuardClientDenials(t *testing.T) {
 	const (
 		subscription = "Insufficient remaining quota on the selected subscription. Estimated cost: 10.00 Credits. Remaining subscription quota: 0.035 Credits. Please shorten your conversation or switch to another subscription."
 		advice       = " You can also revoke this subscription from the dashboard."
@@ -513,15 +529,15 @@ func TestChatCostGuardClientDenials(t *testing.T) {
 			}, nil)
 			store := &stubCostHoldStore{holds: map[string]map[string]float64{"u:7": {"other": tc.held}}}
 			settings := billing.NewCostGuardSettingsRuntime(nil, nil)
-			settings.Publish(billing.ChatCostGuardSettings{Enabled: true, EstimateMultiplier: 2, MaxRequestCost: tc.cap, BalanceUnitName: "Credits"})
-			guard := NewChatCostGuard(billing.NewCostHoldManager(store, elig, 0, nil), settings)
+			settings.Publish(billing.APICostGuardSettings{Enabled: true, EstimateMultiplier: 2, MaxRequestCost: tc.cap, BalanceUnitName: "Credits"})
+			guard := NewAPICostGuard(billing.NewCostHoldManager(store, elig, 0, nil), settings)
 			key := &apikey.APIKey{UserID: 7, User: &identity.User{ID: 7}, GroupID: new(int64(5)), Group: &routing.Group{ID: 5, RateMultiplier: 2.5}, BillingMode: tc.mode}
 			if tc.teamMember {
 				key.TeamID = new(int64(42))
 				key.UserID = 8
 				key.ActorUser = &identity.User{ID: 8}
 			}
-			input := ChatCostGuardInput{RequestID: "test", Key: key, BillingModel: "fixed-price", ResolvedPricing: &pricing.ResolvedPricing{
+			input := APICostGuardInput{RequestID: "test", Key: key, BillingModel: "fixed-price", ResolvedPricing: &pricing.ResolvedPricing{
 				Mode: pricing.BillingModePerRequest, DefaultPerRequestPrice: tc.price, DefaultPerRequestPricePresent: true,
 			}}
 			if tc.mode == "subscription" {
@@ -538,8 +554,8 @@ func TestChatCostGuardClientDenials(t *testing.T) {
 				}
 			}
 			err := guard.CheckAndHold(t.Context(), input)
-			require.True(t, IsChatCostRejected(err))
-			var denial *ChatCostRejection
+			require.True(t, IsAPICostRejected(err))
+			var denial *APICostRejection
 			require.ErrorAs(t, err, &denial)
 			require.Equal(t, tc.code, denial.Code)
 			require.Equal(t, tc.message+" No charges were incurred.", denial.Message)
@@ -586,5 +602,92 @@ func TestEstimateChatRequestCostUsesCardIANATimezone(t *testing.T) {
 			},
 		}, baseModel, pricing.PricingSourceCatalog, true)
 		require.InDelta(t, baseCost, EstimateChatRequestCost(badCard, "token-model", body, 1, "", "", utc), 1e-12, "zone=%q", badZone)
+	}
+}
+
+func (s grantReservationStore) Reserve(_ context.Context, c *billing.TaskFundsCommand) (*billing.TaskFundsResult, error) {
+	s.repo.grants[0].MonthlyUsageUSD += c.BaseAmountUSD
+	return &billing.TaskFundsResult{Applied: true, SubscriptionAmountUSD: c.BaseAmountUSD}, nil
+}
+
+// TestAPICostGuardLongRequestRefresh rechecks the funding of a later attempt after the initial hold TTL.
+func TestAPICostGuardLongRequestRefresh(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		now := time.Now()
+		repo := &guardSubscriptions{grants: []billing.UserSubscription{{ID: 11, UserID: 7, PlanID: 11, Plan: &billing.SubscriptionPlan{ID: 11}, StartsAt: now.Add(-time.Hour), ExpiresAt: now.Add(28 * 24 * time.Hour), Status: billing.SubscriptionStatusActive, MonthlyWindowStart: &now, MonthlyLimitUSD: new(10.0)}}}
+		subs := billing.NewSubscriptionService(nil, repo, nil)
+		cached, _, err := subs.GetUsableSubscription(ctx, 7, 5)
+		require.NoError(t, err)
+		store := &stubCostHoldStore{holds: make(map[string]map[string]float64)}
+		eligibility := billing.NewEligibility(&stubBalanceCache{balance: 0}, nil, nil, func() billing.EligibilityOptions { return billing.EligibilityOptions{} }, nil)
+		m := billing.NewCostHoldManager(store, eligibility, 0, nil)
+		f := billing.NewCoordinatedFunds(grantReservationStore{repo: repo}, m, subs)
+		req := billing.CostHoldRequest{PayerID: 7, GroupID: 5, RequestID: "api-original", EstimatedCost: 1, BillingMode: billing.APIKeyBillingModeAuto, Subscription: cached}
+		lease, err := m.Acquire(ctx, req)
+		require.NoError(t, err)
+		defer lease.Release(ctx)
+		_, err = f.Reserve(ctx, &billing.TaskFundsCommand{UserID: 7, BaseAmountUSD: 8, Task: billing.TaskReference{Scope: "creative", ID: "one", ReserveRequestID: "hold"}})
+		require.NoError(t, err)
+		require.Equal(t, 0., cached.MonthlyUsageUSD)
+		require.Equal(t, 8., repo.grants[0].MonthlyUsageUSD)
+		req.EstimatedCost = 8
+		earlier := req
+		earlier.RequestID = "control"
+		_, err = m.Acquire(ctx, earlier)
+		require.Error(t, err)
+		t.Logf("control shortly after reservation: %v", err)
+		time.Sleep(301 * time.Second)
+		later, err := m.Acquire(ctx, req)
+		defer later.Release(ctx)
+		held, readErr := store.HeldByOthers(ctx, "s:11", "")
+		require.NoError(t, readErr)
+		t.Logf("after 301s: held=%g used=%g limit=10 error=%v", held, repo.grants[0].MonthlyUsageUSD, err)
+		require.Error(t, err, "stale failover must not spend an 8-unit hold against 2 units of remaining quota")
+	})
+}
+
+func (r *guardWalletRate) Resolve(_ context.Context, user, group int64, _ float64) float64 {
+	r.user, r.group = user, group
+	return r.value
+}
+
+func TestGuardUsesWalletAndTokenPeakRates(t *testing.T) {
+	for _, tc := range []struct {
+		name                  string
+		rate, peak, cap, want float64
+		mode                  pricing.BillingMode
+	}{
+		{"premium", 2, 1, 10, 16, pricing.BillingModeToken},
+		{"peak", 1, 2, 10, 16, pricing.BillingModeToken},
+		{"discount", .5, 1, 5, 4, pricing.BillingModeToken},
+		{"combined", .5, 2, 10, 8, pricing.BillingModeToken},
+		{"fixed ignores peak", .5, 2, 5, 4, pricing.BillingModePerRequest},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, handle := requeststate.WithCostHoldHandle(t.Context())
+			defer handle.Release(ctx)
+			store := &stubCostHoldStore{}
+			elig := billing.NewEligibility(&stubBalanceCache{balance: 10}, nil, nil, func() billing.EligibilityOptions { return billing.EligibilityOptions{} }, nil)
+			cfg := billing.NewCostGuardSettingsRuntime(nil, nil)
+			cfg.Publish(billing.APICostGuardSettings{Enabled: true, MaxRequestCost: tc.cap, EstimateMultiplier: 1})
+			guard := NewAPICostGuard(billing.NewCostHoldManager(store, elig, 0, nil), cfg)
+			rates := &guardWalletRate{value: tc.rate}
+			guard.WalletRates = rates
+			guard.now = func() time.Time { return time.Date(2026, 1, 1, 12, 15, 0, 0, time.Local) }
+			settings := pricing.BillingSettings{PeakRateEnabled: true, PeakStart: "12:00", PeakEnd: "13:00", PeakRateMultiplier: tc.peak}
+			key := &apikey.APIKey{UserID: 8, User: &identity.User{ID: 7}, GroupID: new(int64(5)), Group: &routing.Group{ID: 5, RateMultiplier: 1}, BillingMode: billing.APIKeyBillingModeAuto}
+			card := &pricing.ResolvedPricing{Mode: tc.mode, Peak: settings.PeakWindow(), BasePricing: &pricing.ModelPricing{OutputPricePerToken: .01}, DefaultPerRequestPrice: 8, DefaultPerRequestPricePresent: true}
+			err := guard.CheckAndHold(ctx, APICostGuardInput{RequestID: "rate", Key: key, BillingModel: "rate-test", ResolvedPricing: card, Body: []byte(`{"max_tokens":800}`)})
+			require.Equal(t, int64(7), rates.user)
+			require.Equal(t, int64(5), rates.group)
+			if tc.want > tc.cap {
+				require.ErrorIs(t, err, billing.ErrRequestCostLimitExceeded)
+				require.Empty(t, store.holds)
+			} else {
+				require.NoError(t, err)
+				require.Equal(t, tc.want, store.holds["u:7"]["rate"])
+			}
+		})
 	}
 }

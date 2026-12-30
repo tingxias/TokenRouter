@@ -277,6 +277,8 @@ func assertSettingsResponseFields(t *testing.T, data map[string]json.RawMessage,
 		}
 		var expected any
 		switch field.Name {
+		case "SiteFaviconReady":
+			expected = site.FaviconReady(snapshot.StoredValues)
 		case "TotpEncryptionKeyConfigured":
 			expected = true
 		case "OpsMonitoringEnabled":
@@ -434,7 +436,7 @@ func newCompositeSettingsHTTPFixture(repo settingscore.Repository, cfg *config.C
 }
 
 // TestSettingsFieldOwnership enumerates static participants and the flattened
-// update request type. It checks unique ownership, all 291 request fields are
+// update request type. It checks unique ownership, all request fields are
 // represented, and no participant declares an extra field outside that request.
 func TestSettingsFieldOwnership(t *testing.T) {
 	defaults := scheduler.DefaultAdminSettingsDefaults()
@@ -467,7 +469,7 @@ func TestSettingsFieldOwnership(t *testing.T) {
 		delete(owners, name)
 		count++
 	}
-	require.Equal(t, 289, count, "HTTP 字段变化需要同步字段登记")
+	require.Equal(t, 291, count, "HTTP 字段变化需要同步字段登记")
 	require.Empty(t, owners, "参与者不应声明不存在的输入字段")
 }
 
@@ -497,8 +499,8 @@ func (r *settingAtomicRepo) GetAll(ctx context.Context) (map[string]string, erro
 // write, and both stored values from that accepted update.
 func TestSettingsCombinedUpdateCommitsOnce(t *testing.T) {
 	repo := &settingAtomicRepo{settingHandlerRepoStub: &settingHandlerRepoStub{values: map[string]string{settingscore.SettingKeySiteName: "before"}}}
-	options, _ := newCompositeSettingsHTTPFixture(repo, &config.Config{UserDefaults: config.UserDefaultsConfig{Concurrency: 5}})
-	payment := paymentcore.NewConfigService(nil, repo, nil, nil, paymentcore.ConfigurationRuntime{})
+	options, store := newCompositeSettingsHTTPFixture(repo, &config.Config{UserDefaults: config.UserDefaultsConfig{Concurrency: 5}})
+	payment := paymentcore.NewConfigService(nil, store, nil, nil, paymentcore.ConfigurationRuntime{})
 	options.Payment = payment
 	h := settingshttp.NewHandler(options)
 	rec := doUpdateSettings(t, h, map[string]any{"site_name": "after", "payment_enabled": true}, nil)
@@ -506,6 +508,31 @@ func TestSettingsCombinedUpdateCommitsOnce(t *testing.T) {
 	require.Equal(t, 1, repo.writes)
 	require.Equal(t, "after", repo.values[settingscore.SettingKeySiteName])
 	require.Equal(t, "true", repo.values[settingscore.SettingKeyPaymentEnabled])
+}
+
+// TestSettingsExchangeRateOwnership exercises flat HTTP field projection, the
+// committed readback and the protection against a stale automatic quote.
+func TestSettingsExchangeRateOwnership(t *testing.T) {
+	repo := &settingHandlerRepoStub{values: map[string]string{paymentcore.SettingPaymentExchangeRates: `{"USD":6.66}`}}
+	options, store := newCompositeSettingsHTTPFixture(repo, &config.Config{UserDefaults: config.UserDefaultsConfig{Concurrency: 5}})
+	options.Payment = paymentcore.NewConfigService(nil, store, nil, nil, paymentcore.ConfigurationRuntime{})
+	h := settingshttp.NewHandler(options)
+	request := map[string]any{"payment_enabled": true, "payment_exchange_rate_auto_currencies": []string{"USD", "JPY"}, "payment_exchange_rates": map[string]float64{"USD": 1, "EUR": 8}}
+	rec := doUpdateSettings(t, h, request, nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var result struct {
+		Data settingsdto.SystemSettings `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &result))
+	require.Equal(t, []string{"JPY", "USD"}, result.Data.PaymentExchangeRateAutoCurrencies)
+	require.Equal(t, "manual", result.Data.PaymentExchangeRateSyncState["USD"].Source)
+	require.Equal(t, "pending", result.Data.PaymentExchangeRateSyncState["JPY"].Source)
+	require.Equal(t, paymentcore.ExchangeRateSettings{"USD": 6.66, "EUR": 8}, result.Data.PaymentExchangeRates)
+	repo.values[paymentcore.SettingPaymentExchangeRates] = `{"USD":7.25,"JPY":0.04,"EUR":8}`
+	rec = doUpdateSettings(t, h, request, nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.JSONEq(t, `{"USD":7.25,"EUR":8,"JPY":0.04}`, repo.values[paymentcore.SettingPaymentExchangeRates])
+	require.Equal(t, "7.25", repo.values[paymentcore.SettingSubscriptionUSDToCNYRate])
 }
 
 // TestSettingsCombinedWriteAndApplyErrors injects failure before the batch
@@ -770,8 +797,8 @@ func TestSettingHandler_UpdateSettings_PersistsPaymentVisibleMethodsAndAdvancedS
 			settingscore.SettingKeyOpsAdvancedSettings: `{"data_retention":{"cleanup_enabled":true,"cleanup_schedule":"0 4 * * *","error_log_retention_days":12,"minute_metrics_retention_days":8,"hourly_metrics_retention_days":30},"aggregation":{"aggregation_enabled":true},"openai_provider_quota_auto_pause":{"default_threshold_5h":0.6,"default_threshold_7d":0.7},"ignore_count_tokens_errors":true,"ignore_context_canceled":true,"ignore_no_available_providers":false,"ignore_invalid_api_key_errors":false,"ignore_insufficient_balance_errors":true,"display_openai_token_stats":false,"display_alert_events":true,"auto_refresh_enabled":false,"auto_refresh_interval_seconds":30}`,
 		},
 	}
-	options, _ := newCompositeSettingsHTTPFixture(repo, &config.Config{UserDefaults: config.UserDefaultsConfig{Concurrency: 5}})
-	paymentConfigService := paymentcore.NewConfigService(nil, repo, nil, nil, paymentcore.ConfigurationRuntime{})
+	options, store := newCompositeSettingsHTTPFixture(repo, &config.Config{UserDefaults: config.UserDefaultsConfig{Concurrency: 5}})
+	paymentConfigService := paymentcore.NewConfigService(nil, store, nil, nil, paymentcore.ConfigurationRuntime{})
 	options.Payment = paymentConfigService
 	handler := settingshttp.NewHandler(options)
 
@@ -2290,4 +2317,43 @@ func TestUpdateSettingsMarketplaceThresholds(t *testing.T) {
 func TestProvideCompositeReadOptionsHasNoPublishModelSideEffect(t *testing.T) {
 	opts := provideCompositeReadOptions(&config.Config{}, nil, &gateway.AdminSettingsRules{}, &scheduler.AdminDefaults{}, nil)
 	require.Nil(t, opts.PublishModel)
+}
+
+// TestSettingsFaviconAtomicSave exercises the full setting write and readback.
+// Older clients can resend a logo without knowing the derivative field.
+func TestSettingsFaviconAtomicSave(t *testing.T) {
+	var buf bytes.Buffer
+	require.NoError(t, png.Encode(&buf, image.NewRGBA(image.Rect(0, 0, 192, 192))))
+	upload := "data:image/png;base64," + base64.StdEncoding.EncodeToString(buf.Bytes())
+	repo := &settingAtomicRepo{settingHandlerRepoStub: &settingHandlerRepoStub{values: map[string]string{"site_logo": "/old.svg"}}}
+	options, _ := newCompositeSettingsHTTPFixture(repo, &config.Config{UserDefaults: config.UserDefaultsConfig{Concurrency: 5}})
+	handler := settingshttp.NewHandler(options)
+	save := func(body map[string]any, status int) string {
+		t.Helper()
+		response := doUpdateSettings(t, handler, body, nil)
+		require.Equal(t, status, response.Code, response.Body.String())
+		require.NotContains(t, response.Body.String(), upload)
+		return response.Body.String()
+	}
+	save(map[string]any{"site_favicon": upload}, http.StatusBadRequest)
+	save(map[string]any{"site_logo": "/new.svg", "site_favicon": "bad"}, http.StatusBadRequest)
+	require.Equal(t, "/old.svg", repo.values["site_logo"])
+	body := save(map[string]any{"site_logo": "/old.svg", "site_favicon": upload}, http.StatusOK)
+	require.Contains(t, body, `"site_favicon_ready":true`)
+	require.True(t, site.FaviconReady(repo.values))
+	save(map[string]any{"site_name": "Edited"}, http.StatusOK)
+	save(map[string]any{"site_logo": "/old.svg"}, http.StatusOK)
+	require.Equal(t, upload, repo.values[site.SettingKeySiteFavicon])
+	repo.failWrite = true
+	save(map[string]any{"site_logo": "/new.svg"}, http.StatusInternalServerError)
+	require.True(t, site.FaviconReady(repo.values))
+	require.Equal(t, upload, repo.values[site.SettingKeySiteFavicon])
+	repo.failWrite = false
+	body = save(map[string]any{"site_logo": "/new.svg"}, http.StatusOK)
+	require.Contains(t, body, `"site_favicon_ready":false`)
+	require.Empty(t, repo.values[site.SettingKeySiteFavicon])
+	save(map[string]any{"site_logo": "/new.svg", "site_favicon": upload}, http.StatusOK)
+	save(map[string]any{"site_logo": ""}, http.StatusOK)
+	require.False(t, site.FaviconReady(repo.values))
+	require.Empty(t, repo.values[site.SettingKeySiteFavicon])
 }

@@ -13,6 +13,10 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/TokenFlux/TokenRouter/internal/billing/pricing"
+	billingtestkit "github.com/TokenFlux/TokenRouter/internal/billing/testkit"
+	gatewaytestkit "github.com/TokenFlux/TokenRouter/internal/gateway/testkit"
+	catalogprovider "github.com/TokenFlux/TokenRouter/internal/modelcatalog/provider"
 	"github.com/TokenFlux/TokenRouter/internal/protocol"
 	"github.com/TokenFlux/TokenRouter/internal/protocol/systemone"
 	"github.com/TokenFlux/TokenRouter/internal/routing/capability"
@@ -49,19 +53,7 @@ func (r executionRoute) executeHTTP(t *testing.T) {
 		_, _ = io.WriteString(w, spec.reply)
 	}))
 	defer server.Close()
-	p := labProvider{ID: 701, Platform: r.platform, Type: r.kind, BaseURL: server.URL, Model: spec.model, EnabledProtocols: []protocol.ProtocolID{r.UpstreamProtocol}, Credentials: map[string]any{"model_whitelist": []string{"*"}}, Extra: map[string]any{}}
-	switch r.platform {
-	case capability.PlatformGrok:
-		p.Extra["grok_media_eligible"] = true
-		p.BaseURL = "https://api.x.ai"
-	case capability.PlatformOpenCode:
-		p.Credentials["opencode_model_protocols"] = map[string]any{"payg": map[string]any{spec.model: string(r.UpstreamProtocol)}}
-	case capability.PlatformGemini:
-		if r.kind == capability.ProviderTypeOAuth {
-			p.Credentials["oauth_type"] = "ai_studio"
-		}
-	}
-	p = withMatrixAuth(t, p, r.mode)
+	p := r.httpProvider(t, spec, server.URL)
 	lab := newProtocolLabRouter(t, labOptions{Providers: []labProvider{p}, LocalTarget: server.URL, AllowedProtocols: []protocol.ProtocolID{r.ClientProtocol, protocol.ProtocolImagesGenerations, protocol.ProtocolImagesEdits}})
 	req := httptest.NewRequestWithContext(t.Context(), spec.method, spec.path, strings.NewReader(spec.body))
 	req.Header.Set("Authorization", "Bearer "+lab.APIKey)
@@ -244,4 +236,91 @@ func matrixCredential(req *http.Request, mode string) bool {
 		return auth == "Bearer matrix-personal-token"
 	}
 	return auth != "Bearer lab-api-key" && (auth != "" || req.Header.Get("x-goog-api-key") != "" || req.Header.Get("x-api-key") != "" || req.URL.Query().Get("key") != "")
+}
+
+// httpProvider uses the same target, authentication mode and model for
+// success, rejection and transport-interruption scenarios.
+func (r executionRoute) httpProvider(t *testing.T, spec matrixHTTP, url string) labProvider {
+	t.Helper()
+	p := labProvider{ID: 701, Platform: r.platform, Type: r.kind, BaseURL: url, Model: spec.model, EnabledProtocols: []protocol.ProtocolID{r.UpstreamProtocol}, Credentials: map[string]any{"model_whitelist": []string{"*"}}, Extra: map[string]any{}}
+	switch r.platform {
+	case capability.PlatformGrok:
+		p.Extra["grok_media_eligible"] = true
+		p.BaseURL = "https://api.x.ai"
+	case capability.PlatformOpenCode:
+		p.Credentials["opencode_model_protocols"] = map[string]any{"payg": map[string]any{spec.model: string(r.UpstreamProtocol)}}
+	case capability.PlatformGemini:
+		if r.kind == capability.ProviderTypeOAuth {
+			p.Credentials["oauth_type"] = "ai_studio"
+		}
+	}
+	return withMatrixAuth(t, p, r.mode)
+}
+
+// TestDeepSeekImageSearchHTTP exercises both gateway aliases through real
+// request admission, scheduling, HTTP exchange and usage completion.
+func TestDeepSeekImageSearchHTTP(t *testing.T) {
+	for _, tc := range []struct {
+		name, path, body, reply string
+		status                  int
+		cost                    float64
+	}{
+		{
+			"text to images", "/v1/tools/search", `{"type":"text_to_image","query":"海报","count":50,"need_content":true}`,
+			`{"type":"text_to_image","results":[{"image":{"url":"https://example.org/a?s=%2F","thumbnail_url":null},"content":[{"type":"text","text":"hello"},{"type":"image","img_url":"https://example.org/b","img_alt":"poster"}]},{"image":{"url":null},"content":[]}]}`, 200, 0.00075,
+		},
+		{
+			"image only", "/tools/search", `{"type":"image_to_image","image":{"url":"https://example.org/a?x=%2B","region":{"x_min":0.2,"y_max":0.8}}}`,
+			`{"type":"image_to_image","results":[]}`, 200, 0,
+		},
+		{
+			"unavailable source", "/tools/search", `{"type":"image_to_image","image":{"url":"https://example.org/missing"}}`,
+			`{"error":{"message":"invalid image","type":"invalid_request_error"}}`, 400, 0,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				body, err := io.ReadAll(r.Body)
+				if err != nil || string(body) != tc.body || r.URL.Path != "/v1/tools/search" || r.Header.Get("Authorization") == "" {
+					t.Error("unexpected search request")
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, tc.reply)
+			}))
+			defer server.Close()
+			protocols := []protocol.ProtocolID{protocol.ProtocolDeepSeekSearch}
+			store := &gatewaytestkit.UsageLogStore{Inserted: true}
+			funds := &gatewaytestkit.SettlementStore{}
+			recording := gatewaytestkit.NewRecording(store, funds, nil, false)
+			searchRate := 0.75
+			catalog := catalogprovider.NewServiceFromSnapshot(catalogprovider.Options{}, nil, catalogprovider.Snapshot{
+				BillingDefaults: pricing.OperationPrices{DeepSeekSearchPricePer1k: &searchRate},
+			})
+			recording.Dependencies.Calculator = billingtestkit.Calculator(catalog, nil)
+			lab := newProtocolLabRouter(t, labOptions{Recording: recording, LocalTarget: server.URL, AllowedProtocols: protocols, Providers: []labProvider{{
+				ID: 701, Platform: capability.PlatformDeepseek, Type: capability.ProviderTypeAPIKey, BaseURL: server.URL, EnabledProtocols: protocols,
+			}}})
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, tc.path, strings.NewReader(tc.body))
+			req.Header.Set("Authorization", "Bearer "+lab.APIKey)
+			req.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
+			lab.ServeHTTP(rec, req)
+			require.Equal(t, tc.status, rec.Code, rec.Body.String())
+			require.Equal(t, tc.reply, rec.Body.String())
+			require.EqualValues(t, 1, calls.Load())
+			if tc.status != http.StatusOK {
+				require.Zero(t, store.Calls)
+				require.Zero(t, funds.Calls)
+				return
+			}
+			require.Equal(t, 1, store.Calls)
+			require.NotNil(t, store.LastLog)
+			require.Equal(t, "deepseek-search", store.LastLog.Model)
+			require.Zero(t, store.LastLog.ImageCount)
+			require.InDelta(t, tc.cost, store.LastLog.TotalCost, 1e-10)
+		})
+	}
 }

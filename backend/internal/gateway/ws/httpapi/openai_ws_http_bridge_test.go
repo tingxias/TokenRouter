@@ -22,8 +22,10 @@ import (
 	gatewayexecution "github.com/TokenFlux/TokenRouter/internal/gateway/execution"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/failover"
 	gatewayhttp "github.com/TokenFlux/TokenRouter/internal/gateway/httpapi"
+	gatewayexchange "github.com/TokenFlux/TokenRouter/internal/gateway/httpapi/exchange"
 	gatewayimage "github.com/TokenFlux/TokenRouter/internal/gateway/image"
 	gatewayprovider "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
+	gatewaycapture "github.com/TokenFlux/TokenRouter/internal/gateway/provider/capture"
 	sessiontestkit "github.com/TokenFlux/TokenRouter/internal/gateway/session/testkit"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/ws"
 	"github.com/TokenFlux/TokenRouter/internal/infra/httpclient"
@@ -191,6 +193,31 @@ func TestPrepareOpenAIWSHTTPBridgeBodyPreservesUnknownModelReasoning(t *testing.
 	require.Equal(t, "none", gjson.GetBytes(officialBody, "reasoning.effort").String())
 }
 
+// TestWSHTTPBridgeResponsesZstd records outbound encoding on the bridge turn
+// while keeping WebSocket frames and the completion usage independent.
+func TestWSHTTPBridgeResponsesZstd(t *testing.T) {
+	sse := `data: {"type":"response.completed","response":{"id":"resp_zstd","model":"gpt-5.5","status":"completed","usage":{"input_tokens":1,"output_tokens":1}}}` + "\n\n"
+	upstream := &auxiliaryHTTPRecorder{resp: &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(sse))}}
+	svc := newWSFixture(wsFixtureInputs{options: &wsFixtureOptions{Output: gatewayexchange.OpenAIResponseOptions{MaxLineSize: gatewayhttp.OpenAIResponseDefaultMaxLineSize}}, transport: upstream})
+	provider := &gatewayprovider.ExecutionProvider{Record: providercore.Record{
+		LoadLocation: time.LoadLocation, ID: 12, Platform: capability.PlatformOpenAI, Type: capability.ProviderTypeAPIKey, Concurrency: 1,
+		Extra: map[string]any{providercore.ResponsesZstdEnabledKey: true, providercore.ResponsesZstdMinBytesKey: 64},
+	}}
+	payload := []byte(fmt.Sprintf(`{"type":"response.create","model":"gpt-5.5","stream":true,"input":%q}`, strings.Repeat("hello ", 500)))
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodGet, "/v1/responses", nil)
+	result, err := svc.proxyOpenAIWSHTTPBridgeTurn(t.Context(), c, wsHTTPBridgeTurnInput{Provider: provider, Token: "test-token", Payload: payload, PayloadBytes: len(payload), OriginalModel: "gpt-5.5", Turn: 1, WriteClient: func(b []byte) error {
+		require.True(t, json.Valid(b))
+		return nil
+	}})
+	require.NoError(t, err)
+	require.NotNil(t, result.Timings)
+	got := result.Timings.Values
+	require.Equal(t, int64(1), got["upstream_request_compressed"])
+	require.Equal(t, int64(len(upstream.lastBody)), got["upstream_request_bytes"])
+	require.Greater(t, got["upstream_request_original_bytes"], got["upstream_request_bytes"])
+}
+
 // TestProxyOpenAIWSHTTPBridgeTurn_KeepsOutboundAndObservedServiceTiersSeparate
 // sends priority while the terminal declares default. The upstream request and
 // result ServiceTier retain priority, while UpstreamResponseServiceTier and
@@ -204,7 +231,7 @@ func TestProxyOpenAIWSHTTPBridgeTurn_KeepsOutboundAndObservedServiceTiersSeparat
 		Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
 		Body:       io.NopCloser(strings.NewReader(sse)),
 	}}
-	svc := newWSFixture(wsFixtureInputs{options: &wsFixtureOptions{Output: gatewayhttp.OpenAIResponseOptions{MaxLineSize: gatewayhttp.OpenAIResponseDefaultMaxLineSize}}, transport: upstream})
+	svc := newWSFixture(wsFixtureInputs{options: &wsFixtureOptions{Output: gatewayexchange.OpenAIResponseOptions{MaxLineSize: gatewayhttp.OpenAIResponseDefaultMaxLineSize}}, transport: upstream})
 	provider := &gatewayprovider.ExecutionProvider{Record: providercore.Record{LoadLocation: time.LoadLocation, ID: 5881, Platform: capability.PlatformOpenAI, Type: capability.ProviderTypeAPIKey, Concurrency: 1}}
 	payload := []byte(`{"type":"response.create","model":"gpt-5.5","stream":true,"service_tier":"priority","input":"hi"}`)
 	recorder := httptest.NewRecorder()
@@ -235,7 +262,7 @@ func TestProxyOpenAIWSHTTPBridgeTurn_NormalizesFastWithoutLosingObservedDefault(
 		Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
 		Body:       io.NopCloser(strings.NewReader(sse)),
 	}}
-	svc := newWSFixture(wsFixtureInputs{options: &wsFixtureOptions{Output: gatewayhttp.OpenAIResponseOptions{MaxLineSize: gatewayhttp.OpenAIResponseDefaultMaxLineSize}}, transport: upstream})
+	svc := newWSFixture(wsFixtureInputs{options: &wsFixtureOptions{Output: gatewayexchange.OpenAIResponseOptions{MaxLineSize: gatewayhttp.OpenAIResponseDefaultMaxLineSize}}, transport: upstream})
 	provider := &gatewayprovider.ExecutionProvider{Record: providercore.Record{LoadLocation: time.LoadLocation, ID: 5882, Platform: capability.PlatformOpenAI, Type: capability.ProviderTypeAPIKey, Concurrency: 1}}
 	payload := []byte(`{"type":"response.create","model":"gpt-5.5","stream":true,"service_tier":"fast","input":"hi"}`)
 	recorder := httptest.NewRecorder()
@@ -273,7 +300,7 @@ func TestProxyOpenAIWSHTTPBridgeTurnAPIKeyAdaptsClientTools(t *testing.T) {
 		Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
 		Body:       io.NopCloser(strings.NewReader(sse)),
 	}}
-	svc := newWSFixture(wsFixtureInputs{options: &wsFixtureOptions{Output: gatewayhttp.OpenAIResponseOptions{MaxLineSize: gatewayhttp.OpenAIResponseDefaultMaxLineSize}}, transport: upstream})
+	svc := newWSFixture(wsFixtureInputs{options: &wsFixtureOptions{Output: gatewayexchange.OpenAIResponseOptions{MaxLineSize: gatewayhttp.OpenAIResponseDefaultMaxLineSize}}, transport: upstream})
 	provider := &gatewayprovider.ExecutionProvider{Record: providercore.Record{LoadLocation: time.LoadLocation, ID: 5659, Platform: capability.PlatformOpenAI, Type: capability.ProviderTypeAPIKey, Concurrency: 1}}
 	payload := []byte(`{
 		"type":"response.create","model":"gpt-5","stream":true,
@@ -376,7 +403,7 @@ func TestProxyOpenAIWSHTTPBridgeTurnAPIKeyRestoresClientToolsInResponseDone(t *t
 		Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
 		Body:       io.NopCloser(strings.NewReader(sse)),
 	}}
-	svc := newWSFixture(wsFixtureInputs{options: &wsFixtureOptions{Output: gatewayhttp.OpenAIResponseOptions{MaxLineSize: gatewayhttp.OpenAIResponseDefaultMaxLineSize}}, transport: upstream})
+	svc := newWSFixture(wsFixtureInputs{options: &wsFixtureOptions{Output: gatewayexchange.OpenAIResponseOptions{MaxLineSize: gatewayhttp.OpenAIResponseDefaultMaxLineSize}}, transport: upstream})
 	provider := &gatewayprovider.ExecutionProvider{Record: providercore.Record{LoadLocation: time.LoadLocation, ID: 5764, Platform: capability.PlatformOpenAI, Type: capability.ProviderTypeAPIKey, Concurrency: 1}}
 	payload := []byte(`{
 		"type":"response.create","model":"gpt-5","stream":true,
@@ -429,7 +456,7 @@ func TestProxyOpenAIWSHTTPBridgeTurnGrokPromotesDiscoveryAndRestoresNamespaceSSE
 		Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
 		Body:       io.NopCloser(strings.NewReader(sse)),
 	}}
-	svc := newWSFixture(wsFixtureInputs{options: &wsFixtureOptions{Output: gatewayhttp.OpenAIResponseOptions{MaxLineSize: gatewayhttp.OpenAIResponseDefaultMaxLineSize}}, transport: upstream})
+	svc := newWSFixture(wsFixtureInputs{options: &wsFixtureOptions{Output: gatewayexchange.OpenAIResponseOptions{MaxLineSize: gatewayhttp.OpenAIResponseDefaultMaxLineSize}}, transport: upstream})
 	provider := &gatewayprovider.ExecutionProvider{
 		Record: providercore.Record{
 			LoadLocation: time.LoadLocation, ID: 5765, Platform: capability.PlatformGrok, Type: capability.ProviderTypeOAuth, Concurrency: 1,
@@ -487,7 +514,7 @@ func TestProxyOpenAIWSHTTPBridgeTurnGrokInheritsToolSearchAndPromotesFollowupDis
 		{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(firstSSE))},
 		{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(secondSSE))},
 	}}
-	svc := newWSFixture(wsFixtureInputs{options: &wsFixtureOptions{Output: gatewayhttp.OpenAIResponseOptions{MaxLineSize: gatewayhttp.OpenAIResponseDefaultMaxLineSize}}, transport: upstream})
+	svc := newWSFixture(wsFixtureInputs{options: &wsFixtureOptions{Output: gatewayexchange.OpenAIResponseOptions{MaxLineSize: gatewayhttp.OpenAIResponseDefaultMaxLineSize}}, transport: upstream})
 	provider := &gatewayprovider.ExecutionProvider{
 		Record: providercore.Record{
 			LoadLocation: time.LoadLocation, ID: 5766, Platform: capability.PlatformGrok, Type: capability.ProviderTypeOAuth, Concurrency: 1,
@@ -543,7 +570,7 @@ func TestOpenAIWSHTTPBridgeAPIKeyReusesClientToolMappingWhenFollowupOmitsTools(t
 		response("resp_custom_first"),
 		response("resp_custom_second"),
 	}}
-	svc := newWSFixture(wsFixtureInputs{options: &wsFixtureOptions{Output: gatewayhttp.OpenAIResponseOptions{MaxLineSize: gatewayhttp.OpenAIResponseDefaultMaxLineSize}}, transport: upstream})
+	svc := newWSFixture(wsFixtureInputs{options: &wsFixtureOptions{Output: gatewayexchange.OpenAIResponseOptions{MaxLineSize: gatewayhttp.OpenAIResponseDefaultMaxLineSize}}, transport: upstream})
 	provider := &gatewayprovider.ExecutionProvider{Record: providercore.Record{LoadLocation: time.LoadLocation, ID: 5822, Platform: capability.PlatformOpenAI, Type: capability.ProviderTypeAPIKey, Concurrency: 1}}
 	recorder := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(recorder)
@@ -969,6 +996,11 @@ func TestProxyOpenAIWSHTTPBridgeTurnRetriesRejectedFieldBeforeClientOutput(t *te
 	require.NoError(t, err)
 	require.NotNil(t, result)
 	require.Equal(t, 2, upstream.callCount)
+	events := gatewayhttp.GetOpsUpstreamErrors(c)
+	require.Len(t, events, 1)
+	require.Equal(t, http.StatusBadRequest, events[0].UpstreamStatusCode)
+	require.Equal(t, "retry", events[0].RecoveryAction)
+	require.Nil(t, events[0].RuleBody)
 	require.Len(t, upstream.bodies, 2)
 	require.True(t, gjson.GetBytes(upstream.bodies[0], "truncation").Exists())
 	require.False(t, gjson.GetBytes(upstream.bodies[1], "truncation").Exists())
@@ -1554,7 +1586,7 @@ func TestOpenAIWSHTTPBridgeRelaysSSEFramesAsWebSocketMessages(t *testing.T) {
 		},
 		Body: io.NopCloser(strings.NewReader(sseBody)),
 	}}
-	svc := newWSFixture(wsFixtureInputs{options: &wsFixtureOptions{WS: ws.Parameters{HTTPBridgeThresholdBytes: 1}, Output: gatewayhttp.OpenAIResponseOptions{MaxLineSize: gatewayhttp.OpenAIResponseDefaultMaxLineSize}}, transport: upstream, corrector: openai.NewCodexToolCorrector()})
+	svc := newWSFixture(wsFixtureInputs{options: &wsFixtureOptions{WS: ws.Parameters{HTTPBridgeThresholdBytes: 1}, Output: gatewayexchange.OpenAIResponseOptions{MaxLineSize: gatewayhttp.OpenAIResponseDefaultMaxLineSize}}, transport: upstream, corrector: openai.NewCodexToolCorrector()})
 	provider := &gatewayprovider.ExecutionProvider{
 		Record: providercore.Record{
 			LoadLocation: time.LoadLocation, ID: 7,
@@ -1662,7 +1694,7 @@ func TestProxyOpenAIWSHTTPBridgeTurnForGrokDefaultsEmptyModelTo45(t *testing.T) 
 			"",
 		}, "\n"))),
 	}}
-	svc := newWSFixture(wsFixtureInputs{options: &wsFixtureOptions{Output: gatewayhttp.OpenAIResponseOptions{MaxLineSize: gatewayhttp.OpenAIResponseDefaultMaxLineSize}}, transport: upstream})
+	svc := newWSFixture(wsFixtureInputs{options: &wsFixtureOptions{Output: gatewayexchange.OpenAIResponseOptions{MaxLineSize: gatewayhttp.OpenAIResponseDefaultMaxLineSize}}, transport: upstream})
 	provider := &gatewayprovider.ExecutionProvider{
 		Record: providercore.Record{
 			LoadLocation: time.LoadLocation, ID: 72,
@@ -1702,7 +1734,7 @@ func TestProxyOpenAIWSHTTPBridgeTurnForGrokDefaultModelErrorUsesCanonicalKey(t *
 		Body:       io.NopCloser(strings.NewReader(`{"error":{"code":"model_not_found","message":"model not found"}}`)),
 	}}
 	repo := &grokModelStateProviderRepo{}
-	svc := newWSFixture(wsFixtureInputs{providers: repo, health: newUpstreamHealthForTest(repo, nil, nil, providercore.HealthOptions{}, nil), options: &wsFixtureOptions{Output: gatewayhttp.OpenAIResponseOptions{MaxLineSize: gatewayhttp.OpenAIResponseDefaultMaxLineSize}}, transport: upstream})
+	svc := newWSFixture(wsFixtureInputs{providers: repo, health: newUpstreamHealthForTest(repo, nil, nil, providercore.HealthOptions{}, nil), options: &wsFixtureOptions{Output: gatewayexchange.OpenAIResponseOptions{MaxLineSize: gatewayhttp.OpenAIResponseDefaultMaxLineSize}}, transport: upstream})
 	provider := &gatewayprovider.ExecutionProvider{
 		Record: providercore.Record{
 			LoadLocation: time.LoadLocation, ID: 73,
@@ -1741,7 +1773,7 @@ func TestProxyOpenAIWSHTTPBridgeTurnForGrokFreeFunctionToolsUsesMixedRoute(t *te
 			"",
 		}, "\n"))),
 	}}
-	svc := newWSFixture(wsFixtureInputs{options: &wsFixtureOptions{Output: gatewayhttp.OpenAIResponseOptions{MaxLineSize: gatewayhttp.OpenAIResponseDefaultMaxLineSize}}, transport: upstream})
+	svc := newWSFixture(wsFixtureInputs{options: &wsFixtureOptions{Output: gatewayexchange.OpenAIResponseOptions{MaxLineSize: gatewayhttp.OpenAIResponseDefaultMaxLineSize}}, transport: upstream})
 	provider := &gatewayprovider.ExecutionProvider{
 		Record: providercore.Record{
 			LoadLocation: time.LoadLocation, ID: 73,
@@ -1795,7 +1827,7 @@ func TestProxyOpenAIWSHTTPBridgeTurnPromotesCodexAdditionalToolsForMixedCache(t 
 			"",
 		}, "\n"))),
 	}}
-	svc := newWSFixture(wsFixtureInputs{options: &wsFixtureOptions{Output: gatewayhttp.OpenAIResponseOptions{MaxLineSize: gatewayhttp.OpenAIResponseDefaultMaxLineSize}}, transport: upstream})
+	svc := newWSFixture(wsFixtureInputs{options: &wsFixtureOptions{Output: gatewayexchange.OpenAIResponseOptions{MaxLineSize: gatewayhttp.OpenAIResponseDefaultMaxLineSize}}, transport: upstream})
 	provider := &gatewayprovider.ExecutionProvider{
 		Record: providercore.Record{
 			LoadLocation: time.LoadLocation, ID: 73,
@@ -1880,7 +1912,7 @@ func TestProxyResponsesWebSocketFromClientForGrokUsesXAIHTTPBridge(t *testing.T)
 		bridgeResponse("resp_grok_ws_2", "xai-ws-req-2", 3),
 		bridgeResponse("resp_grok_ws_3", "xai-ws-req-3", 0),
 	}}
-	svc := newWSFixture(wsFixtureInputs{options: &wsFixtureOptions{Output: gatewayhttp.OpenAIResponseOptions{MaxLineSize: gatewayhttp.OpenAIResponseDefaultMaxLineSize}}, transport: upstream})
+	svc := newWSFixture(wsFixtureInputs{options: &wsFixtureOptions{Output: gatewayexchange.OpenAIResponseOptions{MaxLineSize: gatewayhttp.OpenAIResponseDefaultMaxLineSize}}, transport: upstream})
 	provider := &gatewayprovider.ExecutionProvider{
 		Record: providercore.Record{
 			LoadLocation: time.LoadLocation, ID: 71,
@@ -2061,7 +2093,7 @@ func TestOpenAIWSHTTPBridgeAcceptsFirstFrameAboveLegacy16MiB(t *testing.T) {
 		},
 		Body: io.NopCloser(strings.NewReader(sseBody)),
 	}}
-	options := &wsFixtureOptions{WS: ws.Parameters{ClientReadLimitBytes: 64 * 1024 * 1024, HTTPBridgeThresholdBytes: 17*1024*1024 + 512}, Output: gatewayhttp.OpenAIResponseOptions{MaxLineSize: gatewayhttp.OpenAIResponseDefaultMaxLineSize}}
+	options := &wsFixtureOptions{WS: ws.Parameters{ClientReadLimitBytes: 64 * 1024 * 1024, HTTPBridgeThresholdBytes: 17*1024*1024 + 512}, Output: gatewayexchange.OpenAIResponseOptions{MaxLineSize: gatewayhttp.OpenAIResponseDefaultMaxLineSize}}
 	svc := newWSFixture(wsFixtureInputs{options: options, transport: upstream, corrector: openai.NewCodexToolCorrector()})
 	provider := &gatewayprovider.ExecutionProvider{
 		Record: providercore.Record{
@@ -2131,7 +2163,7 @@ func TestOpenAIWSHTTPBridgeAcceptsFirstFrameAboveLegacy16MiB(t *testing.T) {
 			return
 		}
 		if msgType != coderws.MessageText && msgType != coderws.MessageBinary {
-			errCh <- gatewayhttp.NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "unexpected client websocket message type", nil)
+			errCh <- ws.NewClientCloseError(int(coderws.StatusPolicyViolation), "unexpected client websocket message type", nil)
 			return
 		}
 
@@ -2286,7 +2318,7 @@ func TestOpenAIWSHTTPBridgeKeepsContinuationFramesOnHTTPWithoutPreviousResponseI
 			return
 		}
 		if msgType != coderws.MessageText && msgType != coderws.MessageBinary {
-			errCh <- gatewayhttp.NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "unexpected client websocket message type", nil)
+			errCh <- ws.NewClientCloseError(int(coderws.StatusPolicyViolation), "unexpected client websocket message type", nil)
 			return
 		}
 
@@ -2442,10 +2474,10 @@ func TestOpenAIWSHTTPBridge_IdleTimeoutClosesClientSession(t *testing.T) {
 
 	select {
 	case proxyErr := <-errCh:
-		var closeErr *gatewayhttp.OpenAIWSClientCloseError
+		var closeErr *ws.ClientCloseError
 		require.ErrorAs(t, proxyErr, &closeErr)
-		require.Equal(t, coderws.StatusNormalClosure, closeErr.StatusCode())
-		require.Equal(t, "websocket idle timeout", closeErr.Reason())
+		require.Equal(t, coderws.StatusNormalClosure, coderws.StatusCode(closeErr.Status))
+		require.Equal(t, "websocket idle timeout", closeErr.Reason)
 	case <-time.After(4 * time.Second):
 		t.Fatal("timed out waiting for idle HTTP bridge session to close")
 	}
@@ -2462,7 +2494,7 @@ func TestHTTPBridgeWarmupDoesNotGenerate(t *testing.T) {
 		Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
 		Body:       io.NopCloser(strings.NewReader("data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_remote\",\"status\":\"completed\",\"usage\":{\"input_tokens\":5,\"output_tokens\":3}}}\n\n")),
 	}}
-	svc := newWSFixture(wsFixtureInputs{options: &wsFixtureOptions{Output: gatewayhttp.OpenAIResponseOptions{MaxLineSize: gatewayhttp.OpenAIResponseDefaultMaxLineSize}}, transport: upstream})
+	svc := newWSFixture(wsFixtureInputs{options: &wsFixtureOptions{Output: gatewayexchange.OpenAIResponseOptions{MaxLineSize: gatewayhttp.OpenAIResponseDefaultMaxLineSize}}, transport: upstream})
 	provider := &gatewayprovider.ExecutionProvider{Record: providercore.Record{LoadLocation: time.LoadLocation, ID: 999, Platform: capability.PlatformOpenAI, Type: capability.ProviderTypeAPIKey, Concurrency: 1}}
 	payload := []byte(`{"type":"response.create","model":"gpt-5.5","generate":false,"input":"hello"}`)
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
@@ -2492,7 +2524,7 @@ func TestHTTPBridgeWarmupContinuation(t *testing.T) {
 				Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
 				Body:       io.NopCloser(strings.NewReader(`data: {"type":"response.completed","response":{"id":"resp_generated","model":"test-model","status":"completed","output":[{"type":"function_call","id":"item_exec","call_id":"call_exec","name":"exec","arguments":"{\"input\":\"pwd\"}","status":"completed"}],"usage":{"input_tokens":5,"output_tokens":3}}}` + "\n\n")),
 			}}
-			options := &wsFixtureOptions{Output: gatewayhttp.OpenAIResponseOptions{MaxLineSize: gatewayhttp.OpenAIResponseDefaultMaxLineSize}}
+			options := &wsFixtureOptions{Output: gatewayexchange.OpenAIResponseOptions{MaxLineSize: gatewayhttp.OpenAIResponseDefaultMaxLineSize}}
 			options.Request.URLPolicy.Enabled = false
 			svc := newWSFixture(wsFixtureInputs{options: options, transport: upstream, cache: &sessiontestkit.StickyCache{}})
 			provider := &gatewayprovider.ExecutionProvider{Record: providercore.Record{
@@ -2822,7 +2854,7 @@ func TestHTTPBridgeUsesTransportAttemptForDiagnostics(t *testing.T) {
 			ctx := context.WithValue(t.Context(), telemetry.RequestID, "turn")
 			ctx = telemetry.WithRequestCapture(ctx, telemetry.RequestRecord{RequestID: "turn", StartedAt: time.Now()}, func(r telemetry.RequestRecord) { saved = r })
 			ctx = telemetry.WithRequestProvider(ctx, 7, "X-Custom")
-			target := &gatewayprovider.ExecutionProvider{Record: providercore.Record{LoadLocation: time.LoadLocation, ID: 7, Platform: capability.PlatformOpenAI, Type: capability.ProviderTypeAPIKey, Concurrency: 1, Extra: map[string]any{providercore.ProviderExtraUpstreamRequestIDHeader: "X-Custom"}}}
+			target := &gatewayprovider.ExecutionProvider{Record: providercore.Record{LoadLocation: time.LoadLocation, ID: 7, Platform: capability.PlatformOpenAI, Type: capability.ProviderTypeAPIKey, Concurrency: 1, Extra: map[string]any{providercore.ProviderExtraUpstreamRequestIDHeader: "X-Custom", providercore.ResponsesZstdEnabledKey: true, providercore.ResponsesZstdMinBytesKey: 64}}}
 			responses := []*http.Response{}
 			if mode == "retry" {
 				responses = append(responses, &http.Response{StatusCode: 400, Header: http.Header{"X-Custom": {"rejected"}}, Body: io.NopCloser(strings.NewReader(`{"error":{"type":"invalid_request_error","code":"invalid_parameter","param":"truncation","message":"Unsupported parameter: truncation"}}`))})
@@ -2842,13 +2874,21 @@ func TestHTTPBridgeUsesTransportAttemptForDiagnostics(t *testing.T) {
 			svc := newWSFixture(wsFixtureInputs{options: &wsFixtureOptions{}, transport: transport})
 			c, _ := gin.CreateTestContext(httptest.NewRecorder())
 			c.Request = httptest.NewRequest(http.MethodGet, "/v1/responses", nil).WithContext(ctx)
-			payload := []byte(`{"type":"response.create","model":"gpt-5","input":"hi","truncation":"auto"}`)
+			payload := []byte(`{"type":"response.create","model":"gpt-5","input":"` + strings.Repeat("example ", 500) + `","truncation":"auto"}`)
 			result, err := svc.proxyOpenAIWSHTTPBridgeTurn(ctx, c, wsHTTPBridgeTurnInput{Provider: target, Token: "sk-test", Payload: payload, PayloadBytes: len(payload), OriginalModel: "gpt-5", Turn: 1, WriteClient: func([]byte) error { return nil }})
 			require.Len(t, saved.Attempts, count)
 			require.Equal(t, "selected", saved.Attempts[count-1].RequestID)
+			if mode == "failure" || mode == "retry" {
+				require.Equal(t, "failed", saved.Attempts[0].Outcome)
+				values := saved.Attempts[0].FailureTimings
+				require.Equal(t, int64(telemetry.CompressionApplied), values["upstream_request_compression_status"])
+				require.Equal(t, int64(1), values["upstream_request_compressed"])
+				require.Equal(t, int64(1), values["upstream_request_zstd_level"])
+				require.Greater(t, values["upstream_request_original_bytes"], values["upstream_request_bytes"])
+				require.Contains(t, values, "upstream_request_compression_ms")
+			}
 			if mode == "failure" {
 				require.Error(t, err)
-				require.Equal(t, "failed", saved.Attempts[0].Outcome)
 				return
 			}
 			if mode == "interrupted" {
@@ -2860,11 +2900,13 @@ func TestHTTPBridgeUsesTransportAttemptForDiagnostics(t *testing.T) {
 			require.NotNil(t, result)
 			require.Equal(t, count, result.RequestAttempt.Number)
 			require.Equal(t, int64(count), result.Timings.Values["attempt_number"])
-			input := gatewayprovider.CaptureOpenAI(ctx, &gatewayprovider.OpenAICapture{Result: result, Provider: target.View()})
+			input := gatewaycapture.CaptureOpenAI(ctx, &gatewaycapture.OpenAICapture{Result: result, Provider: target.View()})
 			require.Nil(t, input.Result.UpstreamRequestID)
 			require.Equal(t, "completed", saved.Attempts[count-1].Outcome)
+			require.Nil(t, saved.Attempts[count-1].FailureTimings)
+			require.Equal(t, int64(telemetry.CompressionApplied), result.Timings.Values["upstream_request_compression_status"])
 			if mode == "retry" {
-				require.Equal(t, "failed", saved.Attempts[0].Outcome)
+				require.Greater(t, saved.Attempts[0].FailureTimings["upstream_request_original_bytes"], result.Timings.Values["upstream_request_original_bytes"])
 			}
 			require.Contains(t, saved.Aliases, telemetry.RequestAlias{Kind: "response", Value: "resp_bridge", Source: "response.id", AttemptNumber: count, ProviderID: 7})
 			for _, alias := range saved.Aliases {
@@ -2901,11 +2943,16 @@ func TestHTTPBridgeRetryTimingBelongsToAcceptedDispatch(t *testing.T) {
 	}}
 	svc := newWSFixture(wsFixtureInputs{options: &wsFixtureOptions{}, transport: transport})
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
-	c.Request = httptest.NewRequest(http.MethodGet, "/v1/responses", nil).WithContext(ctx)
+	c.Request = httptest.NewRequest(http.MethodGet, "/v1/responses", nil)
 	payload := []byte(`{"type":"response.create","model":"gpt-5","input":"hi","truncation":"auto"}`)
 	result, err := svc.proxyOpenAIWSHTTPBridgeTurn(ctx, c, wsHTTPBridgeTurnInput{Provider: target, Token: "sk-test", Payload: payload, PayloadBytes: len(payload), OriginalModel: "gpt-5", Turn: 1, WriteClient: func([]byte) error { return nil }})
 	require.NoError(t, err)
 	require.Len(t, saved.Attempts, 2)
+	rejected := gatewayhttp.GetOpsUpstreamErrors(c)
+	require.Len(t, rejected, 1)
+	require.Equal(t, 1, rejected[0].AttemptNumber)
+	require.Equal(t, 400, rejected[0].UpstreamStatusCode)
+	require.Equal(t, "failed", saved.Attempts[0].Outcome)
 	require.Equal(t, int64(2), result.Timings.Values["attempt_number"])
 	secondStart := saved.Attempts[1].StartedAt.Sub(origin).Milliseconds()
 	t.Logf("accepted attempt starts at %d ms; attributed performance=%+v", secondStart, result.Timings.Values)
@@ -3066,7 +3113,7 @@ func TestProxyOpenAIWSHTTPBridgeTurn_IRClientToolsWarmupContinuationResetAndConf
 			{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(simpleDoneSSE))},
 			{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(simpleDoneSSE))},
 		}}
-		svc := newWSFixture(wsFixtureInputs{options: &wsFixtureOptions{Output: gatewayhttp.OpenAIResponseOptions{MaxLineSize: gatewayhttp.OpenAIResponseDefaultMaxLineSize}}, transport: up})
+		svc := newWSFixture(wsFixtureInputs{options: &wsFixtureOptions{Output: gatewayexchange.OpenAIResponseOptions{MaxLineSize: gatewayhttp.OpenAIResponseDefaultMaxLineSize}}, transport: up})
 
 		c, _ := gin.CreateTestContext(httptest.NewRecorder())
 		c.Request = httptest.NewRequest(http.MethodGet, "/v1/responses", nil)
@@ -3165,7 +3212,7 @@ func TestProxyOpenAIWSHTTPBridgeTurn_IRClientToolsWarmupContinuationResetAndConf
 			{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(doneSSE))},
 			{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(doneSSE))},
 		}}
-		svc := newWSFixture(wsFixtureInputs{options: &wsFixtureOptions{Output: gatewayhttp.OpenAIResponseOptions{MaxLineSize: gatewayhttp.OpenAIResponseDefaultMaxLineSize}}, transport: up})
+		svc := newWSFixture(wsFixtureInputs{options: &wsFixtureOptions{Output: gatewayexchange.OpenAIResponseOptions{MaxLineSize: gatewayhttp.OpenAIResponseDefaultMaxLineSize}}, transport: up})
 
 		c, _ := gin.CreateTestContext(httptest.NewRecorder())
 		c.Request = httptest.NewRequest(http.MethodGet, "/v1/responses", nil)
@@ -3237,7 +3284,7 @@ func TestProxyOpenAIWSHTTPBridgeTurn_IRClientToolsWarmupContinuationResetAndConf
 				Body:       io.NopCloser(strings.NewReader(doneSSE)),
 			},
 		}}
-		svc := newWSFixture(wsFixtureInputs{options: &wsFixtureOptions{Output: gatewayhttp.OpenAIResponseOptions{MaxLineSize: gatewayhttp.OpenAIResponseDefaultMaxLineSize}}, transport: up})
+		svc := newWSFixture(wsFixtureInputs{options: &wsFixtureOptions{Output: gatewayexchange.OpenAIResponseOptions{MaxLineSize: gatewayhttp.OpenAIResponseDefaultMaxLineSize}}, transport: up})
 
 		c, _ := gin.CreateTestContext(httptest.NewRecorder())
 		c.Request = httptest.NewRequest(http.MethodGet, "/v1/responses", nil)
@@ -3295,7 +3342,7 @@ func TestProxyOpenAIWSHTTPBridgeTurn_IRClientToolsWarmupContinuationResetAndConf
 				Body:       io.NopCloser(strings.NewReader(doneSSE)),
 			},
 		}}
-		svc := newWSFixture(wsFixtureInputs{options: &wsFixtureOptions{Output: gatewayhttp.OpenAIResponseOptions{MaxLineSize: gatewayhttp.OpenAIResponseDefaultMaxLineSize}}, transport: up})
+		svc := newWSFixture(wsFixtureInputs{options: &wsFixtureOptions{Output: gatewayexchange.OpenAIResponseOptions{MaxLineSize: gatewayhttp.OpenAIResponseDefaultMaxLineSize}}, transport: up})
 
 		c, _ := gin.CreateTestContext(httptest.NewRecorder())
 		c.Request = httptest.NewRequest(http.MethodGet, "/v1/responses", nil)
@@ -3375,7 +3422,7 @@ func TestProxyOpenAIWSHTTPBridgeTurn_IRClientToolsWarmupContinuationResetAndConf
 			Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
 			Body:       io.NopCloser(strings.NewReader(grokStream)),
 		}}
-		svc := newWSFixture(wsFixtureInputs{options: &wsFixtureOptions{Output: gatewayhttp.OpenAIResponseOptions{MaxLineSize: gatewayhttp.OpenAIResponseDefaultMaxLineSize}}, transport: up})
+		svc := newWSFixture(wsFixtureInputs{options: &wsFixtureOptions{Output: gatewayexchange.OpenAIResponseOptions{MaxLineSize: gatewayhttp.OpenAIResponseDefaultMaxLineSize}}, transport: up})
 
 		grokProv := &gatewayprovider.ExecutionProvider{
 			Record: providercore.Record{

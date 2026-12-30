@@ -9,6 +9,7 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/gateway/conversation"
 	gatewayadapter "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/provider/modelidentity"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/provider/modelinput"
 	"github.com/TokenFlux/TokenRouter/internal/infra/httpclient/tlsfingerprint"
 	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry/logging"
 	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry/timing"
@@ -56,10 +57,10 @@ func (r *Runtime) exchangeOptions(reqCtx context.Context, output HTTPBoundary, s
 	}
 	options.BudgetEnabled = func(ctx context.Context) bool { return r.dependencies.Settings.IsBudgetRectifierEnabled(ctx) }
 	options.FilterThinking = func(body []byte) []byte {
-		return gatewayadapter.FilterThinkingBlocksForRetryWithResolution(body, r.resolveMessagesResolution(reqCtx, target, model), model)
+		return modelinput.FilterThinkingBlocksForRetryWithResolution(body, r.resolveMessagesResolution(reqCtx, target, model), model)
 	}
 	options.RectifyThinking = func(body, errBody []byte) ([]byte, bool, func()) {
-		repaired, removed := gatewayadapter.FilterThinkingBlocksForRetryFromErrorWithResolution(body, errBody, r.resolveMessagesResolution(reqCtx, target, model), model)
+		repaired, removed := modelinput.FilterThinkingBlocksForRetryFromErrorWithResolution(body, errBody, r.resolveMessagesResolution(reqCtx, target, model), model)
 		if bytes.Equal(repaired, body) {
 			return body, false, nil
 		}
@@ -76,10 +77,11 @@ func (r *Runtime) exchangeOptions(reqCtx context.Context, output HTTPBoundary, s
 		return repaired, true, commit
 	}
 	options.FilterTools = func(body []byte) []byte {
-		return gatewayadapter.FilterSignatureSensitiveBlocksForRetryWithResolution(body, r.resolveMessagesResolution(reqCtx, target, model), model)
+		return modelinput.FilterSignatureSensitiveBlocksForRetryWithResolution(body, r.resolveMessagesResolution(reqCtx, target, model), model)
 	}
 	options.Observe = func(notice anthropic.ExchangeNotice) {
 		output.Observe(conversation.Notice{
+			RuleBody: notice.RuleBody,
 			Platform: notice.Platform, ProviderID: notice.ProviderID, ProviderName: notice.ProviderName,
 			UpstreamStatusCode: notice.UpstreamStatusCode, UpstreamRequestID: notice.UpstreamRequestID,
 			UpstreamURL: notice.UpstreamURL, Kind: notice.Kind, Message: notice.Message, Detail: notice.Detail,
@@ -102,7 +104,7 @@ func (r *Runtime) exchangeOptions(reqCtx context.Context, output HTTPBoundary, s
 // building and retains shared exchange settings. Parsed inputs synchronize body
 // replacement into Parsed and input.Body, which stay mutable through the
 // exchange.
-func (r *Runtime) passthroughExchange(reqCtx context.Context, output HTTPBoundary, state *AttemptState, target *gatewayadapter.ExecutionProvider, token, proxy string, input *conversation.APIKeyInput) anthropic.ExchangeOptions {
+func (r *Runtime) passthroughExchange(reqCtx context.Context, output HTTPBoundary, state *AttemptState, target *gatewayadapter.ExecutionProvider, token, proxy string, input *passthroughInput) anthropic.ExchangeOptions {
 	options := r.exchangeOptions(reqCtx, output, state, target, token, "apikey", input.RequestModel, input.RequestStream, false, proxy, nil, func(body []byte) error {
 		if input.Parsed != nil {
 			if err := input.Parsed.ReplaceBody(body); err != nil {
@@ -128,6 +130,7 @@ func (r *Runtime) passthroughExchange(reqCtx context.Context, output HTTPBoundar
 	}
 	options.Observe = func(notice anthropic.ExchangeNotice) {
 		output.Observe(conversation.Notice{
+			RuleBody: notice.RuleBody,
 			Platform: notice.Platform, ProviderID: notice.ProviderID, ProviderName: notice.ProviderName,
 			UpstreamStatusCode: notice.UpstreamStatusCode, UpstreamRequestID: notice.UpstreamRequestID,
 			UpstreamURL: notice.UpstreamURL, Kind: notice.Kind, Message: notice.Message, Detail: notice.Detail, Passthrough: notice.Passthrough,

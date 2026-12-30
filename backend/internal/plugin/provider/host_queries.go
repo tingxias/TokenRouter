@@ -177,6 +177,20 @@ func (s *hostService) GetUsageRanking(ctx context.Context, request *pluginpb.Get
 	return response, nil
 }
 
+// GetRechargeSummary never returns data before the host checks the private caller grant.
+func (s *hostService) GetRechargeSummary(ctx context.Context, request *pluginpb.GetRechargeSummaryRequest) (*pluginpb.RechargeSummary, error) {
+	summary, err := s.services.capabilities.Queries.RechargeSummary(ctx, s.binding, request.GetUserId(), request.GetGrant(), request.GetSinceUnix())
+	if err != nil {
+		return nil, capabilityError(err)
+	}
+	return &pluginpb.RechargeSummary{
+		HasRecharged:                  summary.HasRecharged,
+		Credited:                      summary.Credited,
+		HasSubscribed:                 summary.HasSubscribed,
+		SubscriptionMonthlyLimitTotal: summary.SubscriptionMonthlyLimitTotal,
+	}, nil
+}
+
 // ListUserOrders maps a bounded owned purchase page without channel or callback data.
 func (s *hostService) ListUserOrders(ctx context.Context, request *pluginpb.ListUserOrdersRequest) (*pluginpb.ListUserOrdersResponse, error) {
 	page, err := s.services.capabilities.Queries.Orders(ctx, s.binding, plugin.OrderQuery{UserID: request.GetUserId(), Page: int(request.GetPage()), PageSize: int(request.GetPageSize()), Status: request.GetStatus()})

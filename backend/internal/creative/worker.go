@@ -24,11 +24,8 @@ import (
 // Heartbeat checks queue ownership and renews supported job locks; uncertain
 // or replaced ownership sets a shared loss flag and cancels processing. The
 // queue loop joins that heartbeat before deciding acknowledgment or requeue.
-// Recorded provider outcomes and completed legacy output metadata resume
-// settlement on later attempts, while transient input loss before execution
-// follows funds release. Terminal rows are acknowledged directly, so in-flight
-// cancelled-success handling and later terminal-row recovery follow different
-// paths.
+// Confirmed provider work resumes settlement even after cancellation. An
+// unresolved dispatch stays available for review without regenerating.
 
 // These defaults govern reserve waits, processing locks, recovery polling,
 // and delayed retry actions. NormalizeCreativeWorkerOptions replaces each
@@ -397,12 +394,12 @@ func (w *CreativeRunWorker) runOnce(ctx context.Context, stop <-chan struct{}) e
 }
 
 // Process executes one internal task or resumes its recorded funding recovery
-// and returns a queue decision. Missing rows and existing terminal rows
+// and returns a queue decision. Missing rows and fully settled terminal rows
 // request acknowledgment; callers supply usable dependencies and a lease-aware
 // context when invoked through the queue.
 //
 // Release and settlement states resume funds actions before input loading.
-// Completed legacy output metadata can restore provider success. Inputs
+// Completed output metadata can restore provider success. Inputs
 // missing or corrupt before generation select result loss and release, while
 // transient outages return an error for requeue. User then provider capacity
 // is acquired before running and execution identity are written. Generation
@@ -424,7 +421,7 @@ func (w *CreativeRunWorker) Process(ctx context.Context, runID string) (Creative
 	if run == nil {
 		return CreativeProcessResult{}, errors.New("creative run is unavailable")
 	}
-	if IsTerminalCreativeRunStatus(run.Status) {
+	if IsTerminalCreativeRunStatus(run.Status) && !run.NeedsSettlement() {
 		return CreativeProcessResult{Terminal: true}, nil
 	}
 	// Funds recovery determines this branch result. Counter failures propagate,
@@ -444,7 +441,7 @@ func (w *CreativeRunWorker) Process(ctx context.Context, runID string) (Creative
 	// Settlement keeps its durable provider fact while funds or byte reads fail.
 	// Diagnostics are best effort; the returned requeue delay carries recovery
 	// forward even when persisting the latest diagnostic message fails.
-	if IsCreativeRunSettlementPending(run.Status) {
+	if run.NeedsSettlement() {
 		if err := w.service.SettleRun(ctx, runID); err != nil {
 			attempts, incErr := w.repo.IncrementCreativeRunSettlementAttempt(ctx, runID)
 			if incErr != nil {
@@ -472,6 +469,9 @@ func (w *CreativeRunWorker) Process(ctx context.Context, runID string) (Creative
 		return CreativeProcessResult{Terminal: true}, nil
 	}
 
+	if run.DispatchPending {
+		return w.unconfirmed(ctx, runID)
+	}
 	payload, err := w.loadPayload(ctx, runID)
 	if err != nil {
 		if errors.Is(err, ErrCreativeTransientUnavailable) {
@@ -526,10 +526,10 @@ func (w *CreativeRunWorker) Process(ctx context.Context, runID string) (Creative
 		return CreativeProcessResult{RequeueAfter: DefaultCreativeConcurrencyRequeueDelay}, nil
 	}
 	if err != nil {
-		return w.handleExecuteError(ctx, run, err)
+		return w.handleExecuteError(ctx, run, err, false)
 	}
 	if execution == nil || execution.Target == nil {
-		return w.handleExecuteError(ctx, run, errors.New("creative execution provider is unavailable"))
+		return w.handleExecuteError(ctx, run, errors.New("creative execution provider is unavailable"), false)
 	}
 
 	// Register provider capacity after the user slot so the lease releases them
@@ -589,19 +589,33 @@ func (w *CreativeRunWorker) Process(ctx context.Context, runID string) (Creative
 		persistedPlatform = nextPlatform
 		return nil
 	})
+	if err := w.repo.SetDispatchPending(ctx, runID, true); err != nil {
+		return CreativeProcessResult{}, err
+	}
 	result, err := execution.Target.Execute(execCtx, *current, *payload)
 	releaseSlots()
 	if leaseState, _ := ctx.Value(creativeLeaseStateKey{}).(*creativeLeaseState); leaseState != nil && leaseState.lost.Load() {
 		return CreativeProcessResult{}, ErrCreativeLeaseLost
 	}
-	if errors.Is(err, gatewayimage.ErrExecutionPending) {
-		return CreativeProcessResult{RequeueAfter: DefaultCreativeConcurrencyRequeueDelay}, nil
-	}
 	if err != nil {
-		return w.handleExecuteError(ctx, current, err)
+		if errors.Is(err, gatewayimage.ErrOutcomeUnknown) {
+			return w.unconfirmed(ctx, runID)
+		}
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return CreativeProcessResult{}, err
+		}
+		// Only an explicit capacity deferral establishes that no request was
+		// sent. Other failures keep the fence until the retry or release commits.
+		if errors.Is(err, gatewayimage.ErrExecutionPending) {
+			if err := w.repo.SetDispatchPending(ctx, runID, false); err != nil {
+				return CreativeProcessResult{}, err
+			}
+			return CreativeProcessResult{RequeueAfter: DefaultCreativeConcurrencyRequeueDelay}, nil
+		}
+		return w.handleExecuteError(ctx, current, err, true)
 	}
 	if result == nil {
-		return w.handleExecuteError(ctx, current, errors.New("creative executor returned no result"))
+		return CreativeProcessResult{}, errors.New("creative executor returned no result")
 	}
 	// Refresh stored execution identity when Execute did not emit OnBeforeAttempt
 	// (or finished with a different final platform/provider).
@@ -623,6 +637,9 @@ func (w *CreativeRunWorker) Process(ctx context.Context, runID string) (Creative
 			Mime:    output.Mime,
 		})
 	}
+	if result.Lost != nil {
+		results = []ProviderOutput{{Success: true, Mime: current.ResponseMIMEType, Lost: result.Lost}}
+	}
 	settledUsage := result.Usage
 	usageSource := ""
 	tokenPriced := NormalizeCreativePricingMode(current.PricingMode) == string(pricing.BillingModeToken)
@@ -637,9 +654,9 @@ func (w *CreativeRunWorker) Process(ctx context.Context, runID string) (Creative
 		if model == "" && referenceModel == "" && (result.ProviderID == 0 || result.ProviderID == execution.ProviderID) {
 			model, referenceModel = execution.UpstreamModel, execution.ReferenceModel
 		}
-		rule := tokenEstimationFor(referenceModel, model, current.Model)
+		rule := pricing.ImageTokenRules(referenceModel, model, current.Model)
 		if rule != nil {
-			settledUsage = rule.estimateDelivered(payload, results)
+			settledUsage = estimateDelivered(rule, payload, results)
 			usageSource = CreativeUsageSourceEstimated
 			w.warn("creative.token_usage_missing_fallback_applied",
 				"run_id", runID,
@@ -650,7 +667,7 @@ func (w *CreativeRunWorker) Process(ctx context.Context, runID string) (Creative
 				"provider_id", result.ProviderID,
 			)
 		} else {
-			// A Grok job queued before pricing checks has no valid benchmark.
+			// A remapped provider can lack a usable benchmark.
 			// Preserve its original funding snapshot instead of inventing tokens.
 			w.warn("creative.token_estimation_unavailable", "run_id", runID)
 		}
@@ -701,7 +718,7 @@ func (w *CreativeRunWorker) Process(ctx context.Context, runID string) (Creative
 		}
 		valid := len(results) > 0
 		for _, output := range results {
-			if len(output.Bytes) == 0 {
+			if len(output.Bytes) == 0 && output.Lost == nil {
 				valid = false
 			}
 		}
@@ -806,7 +823,7 @@ func (w *CreativeRunWorker) recoverPersistedProviderResult(ctx context.Context, 
 	if successCount == 0 || run.ProviderID == nil || *run.ProviderID <= 0 {
 		return false, nil
 	}
-	// Completed legacy output metadata supplies the provider-work observation.
+	// Completed output metadata supplies the provider-work observation.
 	// Record that fact before scheduling and attempting settlement, so a later
 	// attempt can resume funds recovery through task state instead of
 	// generating again.
@@ -826,62 +843,30 @@ func (w *CreativeRunWorker) recoverPersistedProviderResult(ctx context.Context, 
 // returns a requeue delay below MaxAttempts. Nonretryable or exhausted errors
 // derive public error parts and enter failed release recovery.
 //
-// Retryable errors increment the stored counter before the budget decision;
-// counter failures propagate and nonretryable errors leave that count unchanged.
-// When execution cannot retry, FailRun persists and attempts the funds release
-// sequence before this method returns terminal. A release error returns for
-// later recovery, so queue acknowledgment cannot claim that this failed-work
-// recovery completed merely because generation stopped.
-func (w *CreativeRunWorker) handleExecuteError(ctx context.Context, run *CreativeRun, execErr error) (CreativeProcessResult, error) {
-	runID := ""
-	var userID, groupID, providerID int64
-	var model, platform string
-	if run != nil {
-		runID = run.RunID
-		userID = run.UserID
-		groupID = run.GroupID
-		model = run.Model
-		platform = run.Platform
-		if run.ProviderID != nil {
-			providerID = *run.ProviderID
-		}
-	}
+// Retry and release each clear the dispatch fence in the same write that
+// records the decision. If that write fails the next worker cannot infer
+// that it is safe to call the provider again.
+func (w *CreativeRunWorker) handleExecuteError(ctx context.Context, run *CreativeRun, execErr error, dispatched bool) (CreativeProcessResult, error) {
 	code, message := creativeExecuteErrorParts(execErr)
-	// Save the retryable failure count before comparing the execution budget.
-	// Returning a delay from an unchanged count could let another processing
-	// attempt repeat generation without consuming this failure from the limit.
-	if w.executor.IsRetryable(execErr) {
-		attempts, err := w.repo.IncrementCreativeRunAttempt(ctx, runID)
-		if err != nil {
-			return CreativeProcessResult{}, err
-		}
+	retryable := w.executor.IsRetryable(execErr)
+	attempts := run.AttemptCount
+	if retryable {
+		attempts++
 		if attempts < w.opts.MaxAttempts {
+			due := time.Now().Add(w.opts.ErrorRetryDelay)
+			if err := w.repo.ScheduleCreativeRunRetry(ctx, run.RunID, run.AttemptCount, dispatched, due); err != nil {
+				return CreativeProcessResult{}, err
+			}
 			return CreativeProcessResult{RequeueAfter: w.opts.ErrorRetryDelay}, nil
 		}
-		w.warn("creative.worker_attempts_exhausted",
-			"run_id", runID,
-			"user_id", userID,
-			"group_id", groupID,
-			"model", model,
-			"platform", platform,
-			"provider_id", providerID,
-			"error_code", code,
-			"attempts", attempts,
-			"error", execErr,
-		)
-	} else {
-		w.warn("creative.worker_run_failed",
-			"run_id", runID,
-			"user_id", userID,
-			"group_id", groupID,
-			"model", model,
-			"platform", platform,
-			"provider_id", providerID,
-			"error_code", code,
-			"error", execErr,
-		)
 	}
-	if err := w.service.FailRun(ctx, runID, code, message); err != nil {
+	event := "creative.worker_run_failed"
+	if retryable {
+		event = "creative.worker_attempts_exhausted"
+	}
+	w.warn(event, "run_id", run.RunID, "user_id", run.UserID, "group_id", run.GroupID, "model", run.Model,
+		"platform", run.Platform, "provider_id", CreativeDerefInt64(run.ProviderID), "error_code", code, "attempts", attempts, "error", execErr)
+	if err := w.service.failRun(ctx, run.RunID, code, message, retryable); err != nil {
 		return CreativeProcessResult{}, err
 	}
 	return CreativeProcessResult{Terminal: true}, nil
@@ -1133,7 +1118,7 @@ func applyCreativeImageOutcomePricing(
 	successCount := 0
 	actualFrames := 0
 	for _, out := range outputs {
-		if !out.Success || len(out.Bytes) == 0 {
+		if !out.Success || (len(out.Bytes) == 0 && out.Lost == nil) {
 			continue
 		}
 		successCount++
@@ -1165,7 +1150,7 @@ func applyCreativeImageOutcomePricing(
 			}
 		}
 	}
-	computed := ComputeImageBaseAmountUSD(ImageBaseCostInput{
+	computed := pricing.ComputeImageBaseAmountUSD(pricing.ImageBaseCostInput{
 		ImageUsage:          run.ImageUsage,
 		BaseUnitPrice:       run.BaseUnitPrice,
 		OutputCount:         successCount,
@@ -1184,4 +1169,14 @@ func applyCreativeImageOutcomePricing(
 		actualBase := computed.BaseAmountUSD
 		outcome.ActualBaseAmountUSD = &actualBase
 	}
+}
+
+// unconfirmed keeps the durable dispatch marker intact. Acknowledging this
+// queue delivery must not resubmit the task or release its reservation.
+func (w *CreativeRunWorker) unconfirmed(ctx context.Context, id string) (CreativeProcessResult, error) {
+	w.warn("creative.provider_outcome_unknown", "run_id", id)
+	if err := w.repo.SetCreativeRunReconcileError(ctx, id, "provider_outcome_unknown", time.Time{}); err != nil {
+		return CreativeProcessResult{}, err
+	}
+	return CreativeProcessResult{Terminal: true}, nil
 }

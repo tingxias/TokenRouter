@@ -15,6 +15,7 @@ import Icon from '@/components/icons/Icon.vue'
 import TotpStepUpDialog from '@/components/auth/TotpStepUpDialog.vue'
 import { isStepUpCancelled, useStepUp } from '@/composables/useStepUp'
 import { useAppStore } from '@/stores/app'
+import PluginPagePaths from './detail/PluginPagePaths.vue'
 import PluginReleaseReview from './PluginReleaseReview.vue'
 import { pluginErrorMessage } from './pluginErrors'
 
@@ -49,8 +50,10 @@ const file = shallowRef<File | null>(null)
 const preview = shallowRef<PluginUploadPreview | null>(null)
 const reading = ref(false)
 const installing = ref(false)
+const pagePaths = ref<Record<string, string>>({})
 const accepted = ref(false)
 const enable = ref(true)
+const unlimitedCredit = ref(false)
 // Testing exceptions belong to one review and reset before another package is approved.
 const ignoreHostVersion = ref(false)
 const force = ref(false)
@@ -97,6 +100,7 @@ function chooseFile(selected: File | undefined): void {
   generation++
   controller?.abort()
   file.value = selected
+  pagePaths.value = {}
   preview.value = null
   accepted.value = false
   ignoreHostVersion.value = false
@@ -127,7 +131,10 @@ async function readPackage(): Promise<void> {
   force.value = false
   try {
     const result = await stepUp.run(() => pluginsAPI.upload(selected, signal))
-    if (current === generation) preview.value = result
+    if (current === generation) {
+      preview.value = result
+      unlimitedCredit.value = !!result.manifest.unlimitedCreditByDefault
+    }
   } catch (failure) {
     if (current === generation && !isStepUpCancelled(failure))
       error.value = pluginErrorMessage(failure, t('admin.plugins.review.uploadFailed'))
@@ -155,6 +162,7 @@ async function install(): Promise<void> {
   }
   const current = generation
   const update = existing.value && !sameVersion.value && !force.value
+  const grantUnlimited = !existing.value && unlimitedCredit.value
   const targetID = existing.value?.plugin_id ?? selected.manifest.id
   const options = {
     ...(ignoreHostVersion.value && { ignore_host_version: true }),
@@ -173,8 +181,16 @@ async function install(): Promise<void> {
         : pluginsAPI.install({
             ...options,
             source: 'upload',
+            ...(grantUnlimited && { unlimited_credit: true }),
             upload_token: selected.upload_token,
             accept_permissions: selected.manifest.permissions ?? [],
+            ...(Object.values(pagePaths.value).some(Boolean)
+              ? {
+                  page_paths: Object.fromEntries(
+                    Object.entries(pagePaths.value).filter(([, path]) => path),
+                  ),
+                }
+              : {}),
             enable: enable.value,
           }),
     )
@@ -220,6 +236,7 @@ watch(
     installing.value = false
     if (show) {
       file.value = null
+      pagePaths.value = {}
       preview.value = null
       accepted.value = false
       enable.value = true
@@ -290,6 +307,7 @@ onBeforeUnmount(() => {
       <ContentSkeleton v-if="reading" variant="detail" :rows="4" />
       <template v-else-if="preview">
         <SettingsNotice tone="warning">{{ t('admin.plugins.review.trustWarning') }}</SettingsNotice>
+        <PluginPagePaths v-if="!existing" v-model="pagePaths" :manifest="preview.manifest" />
         <PluginReleaseReview
           :manifest="preview.manifest"
           icon-src=""
@@ -299,6 +317,14 @@ onBeforeUnmount(() => {
           :new-permissions="existing ? newPermissions : undefined"
         />
         <div class="space-y-3 border-t border-gray-100 pt-4 dark:border-dark-700">
+          <SettingToggleRow
+            v-if="!existing && preview.manifest.permissions?.includes('wallet.credit')"
+            id="plugin-upload-unlimitedCredit"
+            v-model="unlimitedCredit"
+            :label="t('admin.plugins.review.unlimitedCredit')"
+            :hint="t('admin.plugins.review.unlimitedCreditHint')"
+            :disabled="installing"
+          />
           <label v-if="preview.manifest.permissions?.length" class="flex items-start gap-2 text-sm"
             ><input
               v-model="accepted"

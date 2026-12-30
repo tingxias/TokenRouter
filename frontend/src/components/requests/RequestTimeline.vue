@@ -88,6 +88,7 @@ const hasMeta = computed(
   () =>
     payload.value.length ||
     view.value.compressed != null ||
+    view.value.upstreamCompressionLabel != null ||
     view.value.attempts != null ||
     view.value.reused ||
     view.value.writeError,
@@ -192,9 +193,8 @@ function share(percent: number, precision = 1) {
           :aria-expanded="selected === index"
           class="flex min-w-0 items-center gap-1.5 rounded-compact px-1.5 py-1.5 text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary-500"
           :class="[
-            active === index && (compact ? 'bg-white/10' : 'bg-surface-hover'),
-            selected === index && 'ring-1 ring-inset',
-            compact ? 'ring-white/20' : 'ring-black/10 dark:ring-white/20',
+            (hovered === index || selected === index) &&
+              (compact ? 'bg-white/10' : 'bg-surface-hover'),
             segment === view.longest && 'font-semibold',
           ]"
           @mouseenter="hovered = index"
@@ -313,6 +313,12 @@ function share(percent: number, precision = 1) {
       <span v-if="view.compressed != null">{{
         t(view.compressed ? 'requests.timing.compressedYes' : 'requests.timing.compressedNo')
       }}</span>
+      <span v-if="view.upstreamCompressionLabel">
+        {{ t(view.upstreamCompressionLabel) }}
+        <template v-if="view.zstdLevel != null">
+          {{ t('requests.timing.zstdLevel', { level: view.zstdLevel }) }}
+        </template>
+      </span>
       <span v-if="view.attempts != null">{{ t('requests.timing.attempts', view.attempts) }}</span>
       <span
         v-if="view.reused"

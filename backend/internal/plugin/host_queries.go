@@ -137,6 +137,24 @@ func (q *Queries) Subscriptions(ctx context.Context, binding Binding, id int64, 
 	return q.readers.Subscriptions.UserSubscriptions(ctx, id, activeOnly)
 }
 
+// RechargeSummary requires both explicit permission and a ticket for this account.
+// @project-doc docs/interfaces/plugin_contracts.md#recharge_summary
+func (q *Queries) RechargeSummary(ctx context.Context, binding Binding, id int64, grant string, since int64) (RechargeView, error) {
+	if err := requireQueryUser(binding, "payment.self", id); err != nil {
+		return RechargeView{}, err
+	}
+	if since < 0 || since > 253402300799 {
+		return RechargeView{}, ErrInvalidArgument
+	}
+	if err := q.grants.Verify(binding.PluginID, id, grant); err != nil {
+		return RechargeView{}, err
+	}
+	if q.readers.Recharges == nil {
+		return RechargeView{}, ErrHostUnavailable
+	}
+	return q.readers.Recharges.RechargeSummary(ctx, id, time.Unix(since, 0).UTC())
+}
+
 // UsageSummary accepts broad usage authority or a matching caller-only grant.
 // A valid target remains required for both paths. A broader usage.read grant
 // does not require the optional caller ticket to match the requested account.

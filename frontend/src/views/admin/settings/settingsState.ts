@@ -34,12 +34,14 @@ import {
  */
 export type SettingsForm = Omit<
   SystemSettings,
+  | 'payment_exchange_rate_sync_state'
   | 'responses_ws'
   | 'responses_ws_effective'
   | 'wechat_connect_open_enabled'
   | 'wechat_connect_mp_enabled'
   | 'wechat_connect_mobile_enabled'
 > & {
+  payment_exchange_rate_auto_currencies: string[] // Automatic rows including those without quotes.
   // Secret inputs are separate from server configured flags. Empty drafts are
   // omitted by serialization, and response hydration clears the relevant inputs
   // after loading or successful persistence.
@@ -182,6 +184,7 @@ export function createSettingsForm() {
     payment_enabled: false,
     payment_base_currency: 'CNY',
     payment_exchange_rates: {},
+    payment_exchange_rate_auto_currencies: [],
     payment_min_amount: 1,
     payment_max_amount: 10000,
     payment_daily_limit: 50000,
@@ -391,10 +394,10 @@ export function createSettingsForm() {
     balance_low_notify_threshold: 0,
     balance_low_notify_recharge_url: '',
     subscription_expiry_notify_enabled: true,
-    chat_cost_guard_enabled: true,
-    chat_cost_guard_max_request_cost: 0,
-    chat_cost_guard_overdraft_tolerance: 10,
-    chat_cost_guard_estimate_multiplier: 1,
+    api_cost_guard_enabled: true,
+    api_cost_guard_max_request_cost: 0,
+    api_cost_guard_overdraft_tolerance: 10,
+    api_cost_guard_estimate_multiplier: 1,
     provider_quota_notify_enabled: false,
     provider_quota_notify_emails: [] as NotifyEmailEntry[],
     allow_user_view_error_requests: false,

@@ -15,6 +15,7 @@ import TotpStepUpDialog from '@/components/auth/TotpStepUpDialog.vue'
 import { isStepUpCancelled, useStepUp } from '@/composables/useStepUp'
 import { useAppStore } from '@/stores/app'
 import PluginIcon from './PluginIcon.vue'
+import PluginPagePaths from './detail/PluginPagePaths.vue'
 import PluginReleaseReview from './PluginReleaseReview.vue'
 import { catalogIconURL, hasBackend } from './pluginPresentation'
 import { pluginErrorMessage, pluginUpdateFailure, type PluginUpdateFailure } from './pluginErrors'
@@ -49,8 +50,10 @@ const emit = defineEmits<{
 const { t } = useI18n()
 const app = useAppStore()
 const stepUp = useStepUp()
+const pagePaths = ref<Record<string, string>>({})
 const accepted = ref(false)
 const enable = ref(true)
+const unlimitedCredit = ref(false)
 // Testing exceptions belong to one review and reset before another package is approved.
 const ignoreHostVersion = ref(false)
 const force = ref(false)
@@ -123,6 +126,7 @@ async function submit(): Promise<void> {
   // Capture the operation before verification can yield to polling, preventing
   // a newly observed installation from silently changing the reviewed request type.
   const update = !!props.installation && !force.value
+  const grantUnlimited = !isUpdate.value && unlimitedCredit.value
   const options = {
     ...(ignoreHostVersion.value && { ignore_host_version: true }),
     ...(force.value && { force: true }),
@@ -140,11 +144,19 @@ async function submit(): Promise<void> {
           })
         : pluginsAPI.install({
             source: 'index',
+            ...(grantUnlimited && { unlimited_credit: true }),
             index_id: entry.index_id,
             plugin_id: entry.id,
             version: target.version,
             ...options,
             accept_permissions: target.manifest.permissions ?? [],
+            ...(Object.values(pagePaths.value).some(Boolean)
+              ? {
+                  page_paths: Object.fromEntries(
+                    Object.entries(pagePaths.value).filter(([, path]) => path),
+                  ),
+                }
+              : {}),
             enable: enable.value,
           }),
     )
@@ -172,14 +184,22 @@ function close(): void {
 }
 
 watch(
-  [() => props.show, () => props.entry?.index_id, () => props.entry?.id, () => props.version],
+  [
+    () => props.show,
+    () => props.entry?.index_id,
+    () => props.entry?.id,
+    () => props.version,
+    () => release.value?.manifestSha256,
+  ],
   () => {
     // A new opening or target retires the previous review and its approval.
     generation++
     stepUp.onCancel()
     saving.value = false
     accepted.value = false
+    pagePaths.value = {}
     enable.value = true
+    unlimitedCredit.value = !!release.value?.manifest.unlimitedCreditByDefault
     ignoreHostVersion.value = false
     force.value = false
     error.value = ''
@@ -214,6 +234,7 @@ onBeforeUnmount(() => {
       <SettingsNotice v-if="release.yanked" tone="warning"
         >{{ t('admin.plugins.market.yanked') }}: {{ release.yankReason }}</SettingsNotice
       >
+      <PluginPagePaths v-if="!installation" v-model="pagePaths" :manifest="release.manifest" />
       <PluginReleaseReview
         :manifest="release.manifest"
         :icon-src="catalogIconURL(entry)"
@@ -225,6 +246,14 @@ onBeforeUnmount(() => {
         :new-permissions="installation ? addedPermissions : undefined"
       />
       <div class="space-y-3 border-t border-gray-100 pt-4 dark:border-dark-700">
+        <SettingToggleRow
+          v-if="!isUpdate && permissions.includes('wallet.credit')"
+          id="plugin-install-unlimitedCredit"
+          v-model="unlimitedCredit"
+          :label="t('admin.plugins.review.unlimitedCredit')"
+          :hint="t('admin.plugins.review.unlimitedCreditHint')"
+          :disabled="saving || disabled"
+        />
         <label v-if="permissions.length" class="flex items-start gap-2 text-sm"
           ><input
             v-model="accepted"

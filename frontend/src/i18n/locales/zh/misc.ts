@@ -223,6 +223,8 @@ export default {
     viewChangelog: '查看更新日志',
     refresh: '刷新',
     sourceMode: '源码构建',
+    checkFailed: '无法查询最新版本，请刷新重试。',
+    cachedCheckFailed: '刷新失败，上次查询到的版本为 {version}。',
     sourceModeHint: '源码构建请使用 git pull 更新',
     updateNow: '立即更新',
     updating: '正在更新...',
@@ -680,7 +682,8 @@ export default {
       orderType: '订单类型',
       actions: '操作',
       requestRefund: '申请退款',
-      invoice: '账单',
+      invoice: '发票',
+      paymentDocument: '付款凭证',
     },
     billing: {
       title: '账单信息',
@@ -751,6 +754,8 @@ export default {
       USER_INACTIVE: '账号已被禁用',
       BALANCE_PAYMENT_DISABLED: '余额充值功能已关闭',
       INVALID_AMOUNT: '金额无效',
+      PAYMENT_QUOTE_CHANGED: '汇率或支付金额已更新，请确认最新金额后重新提交。',
+      quoteRefreshFailed: '支付金额已变更，无法刷新报价。请刷新页面后重试。',
       PAYMENT_CURRENCY_RATE_MISSING:
         '当前支付方式尚未配置目标币种汇率，请更换支付方式或联系管理员配置汇率',
       INVALID_PAYMENT_BASE_CURRENCY:

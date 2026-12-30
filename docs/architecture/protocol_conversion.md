@@ -89,7 +89,8 @@
 - 跨协议参考图支持上传文件、内联 data URL 与 `inlineData`。远程 URL、厂商文件 ID、蒙版、动画、指定多张和预览均须有兼容路线。转换不主动下载用户输入。上游输出 URL 走[隔离下载](../interfaces/openai_upstream.md#images_url_backfill)。
 - 跨协议生图按最终图片交付。过滤预览、思考图和重复完成事件，保留真实 MIME、尺寸、质量及用量。Images 返回 Base64 或 data URL，Gemini 返回内联媒体。文本目标才将图片降级为 Markdown。
 - 单图转换与创作台按文件实际格式检查尺寸和容器边界。Gemini 从首候选末尾选取有效非思考图，OpenAI 和 Grok 优先使用有效内联图片，缺失时可安全回填输出 URL。单图最多计一张，损坏文件不作为有效成图。
-- 取得成图后，传输、解码、容量或交付失败均不得重新生图。保留已观察用量和完成张数。缓存读取仅在归一化时从包含缓存的输入中扣除一次，图片缓存为缓存读取的子集。创作台资金行为见[任务生命周期](../domains/creative_studio.md#creative_task_lifecycle)。
+- 取得成图后，传输、解码、容量或交付失败均不得重新生图。网关保留已观察用量和完成张数。即使上游未报告 token 用量，已确认的成图也只提交一次结算。模型估算张数不能单独证明成图。
+- 缓存读取仅在归一化时从包含缓存的输入中扣除一次，图片缓存为缓存读取的子集。创作台资金行为见[任务生命周期](../domains/creative_studio.md#creative_task_lifecycle)。
 
 <a id="extension_mechanisms"></a>
 ## 扩展机制与防滥用规则
@@ -313,6 +314,8 @@ Chat 嵌套音频可转为 Responses 内联 data URL（保留同源 PCM 格式�
 | GenerateContent（Gemini 与 OpenCode Gemini） | 含带 `input` 的 Cursor Chat 单跳，按 `(APIKeyID, ProviderID, mappedModel)` 注入 `CallMemory`；`/v1/messages/count_tokens` 清空 `ReplayScheme` 与 `PlaceholderToken` 后包装为 `countTokens` 请求体 | 保留 AI Studio 归一化、Code Assist 包装及 Vertex/OpenCode 头适配，经 Gemini 合并读取器输出 |
 | Antigravity（`v1internal` GenerateContent） | 含带 `input` 的 Cursor Chat 单跳，按模型族推导 `SchemaAntigravity` 方言与 `(APIKeyID, ProviderID, mappedModel)` 作用域 `CallMemory` | 编码后依次执行身份补丁、请求体清洗与 `v1internal` 封装，经 Antigravity 合并读取器输出 |
 | Qoder（COSY 网关） | 含带 `input` 的 Cursor Chat 请求与旧式 Responses `messages` 入口归一化 | 衔接 `cch=<cch>;` 指纹归一化、会话规划与工具能力门禁；响应先还原上游工具别名再交 `raiseTools`，无令牌明文推理封为 `trc1:plain` |
+
+原生 Chat 在解析完整 SSE 帧后才交付，累计用量按有效快照更新，失败帧仍可携带用量。开始交付后的错误或断连触发有限的尾帧收集，最多再从上游读取 1 MiB 或等待 2 秒。Responses 直通与常规流共用错误事件判定，先处理配对和恢复，再选择客户端输出。
 
 网关流控与原生重放遵循七条跨模块约束：
 

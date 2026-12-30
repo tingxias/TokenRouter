@@ -61,7 +61,7 @@ Gemini 正式支持三类提供商（其余通用导入类型无正式转发实�
 - 传输与重试边界：API Key、OAuth 与 Vertex Service Account 在认证头、base URL、project/location 与错误结构上的差异在转换后保持保留。每次 failover 重选提供商并重建载荷；真实协议输出关闭重试窗口，排队与空闲心跳不关闭。
 - Antigravity 隔离：`/antigravity/v1beta/*` 强制选择 Antigravity 提供商，见[Antigravity 上游](antigravity_upstream.md)。
 - 协议模块归属：通用报文归 `protocol/gemini`，Google 错误归 `protocol/google`，跨协议转换归 `protocol/convert` 与 `protocol/codec/generatecontent`（按方言区分标准透传、Gemini 与 Antigravity 的 schema、工具配对、签名与预算规则）。
-- 平台模块归属：Code Assist 激活诊断归 `upstream/gemini/codeassist`，HTTP 交换与重试归 `upstream/gemini`，状态映射归 `gateway/httpapi`。
+- 平台模块归属：Code Assist 激活诊断归 `upstream/gemini/codeassist`，HTTP 交换与重试归 `upstream/gemini`，上游错误适配归 `gateway/httpapi/exchange`，共享 JSON 和 SSE 交付归 `gateway/httpapi`。
 
 <a id="gemini_mixed_tools"></a>
 ### Google Search 与函数混用
@@ -104,6 +104,7 @@ Gemini 提供商的「允许 Google Search 与其他工具混用」保存在 `ex
 - 配额与限流：Gemini tier、上游配额与按模型 reset 信息作为资格与容量信号。普通提供商遇 `429` 更新提供商或模型 `rate_limited_until`，恢复前被调度排除；公共池提供商的 `429` 走请求级同提供商重试或换号，不写默认本地限流（管理员自定义错误策略优先）。实时配额查询失败时剩余额度显示为未知。
 - 跨平台同组：Antigravity 可与 Gemini 提供商同组调度，遵循相同的分组、模型、endpoint、额度、并发和凭据约束；普通 Gemini 请求按 Gemini 协议处理且计费归属不变，Antigravity 专用路由只选 Antigravity。
 - 错误分类：OAuth 刷新、Service Account 换令牌、project/tier 发现与上游请求错误分别记录。`401`/`403` 区分凭据、project/region、API 未启用与策略拒绝；`429` 解析 reset 时间并更新限流；网络与 `5xx` 仅在响应输出前换号。
+- 错误状态：跨协议错误使用[终态错误映射](gateway_error_policy.md#terminal_error_mapping)，同时适用于 Messages 计数与生图。
 - 响应格式与脱敏：v1beta 入口（含原生与出站跨协议转换）返回 Google 格式错误，Anthropic/OpenAI 入口返回对应客户端格式，并可应用[网关错误响应策略](gateway_error_policy.md)；project、service account JSON、token、API key 与上游内部响应默认不透传。
 - 排查入口：依次核对 OAuth 变体、project/location/tier、最终模型、thought/session 状态、配额 reset 时间与 attempt 链。
 

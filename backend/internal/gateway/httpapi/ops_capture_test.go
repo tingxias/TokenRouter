@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -21,6 +22,7 @@ import (
 	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry/timing"
 	opscore "github.com/TokenFlux/TokenRouter/internal/ops"
 	"github.com/TokenFlux/TokenRouter/internal/protocol"
+	providercore "github.com/TokenFlux/TokenRouter/internal/provider"
 	settingscore "github.com/TokenFlux/TokenRouter/internal/settings"
 	"github.com/TokenFlux/TokenRouter/internal/upstream/openai"
 )
@@ -272,7 +274,9 @@ func TestOpsErrorLoggerMiddleware_RecordsRecoveredUpstreamTelemetryOutsideFailur
 
 	flushOpsErrorLogBatch([]opsErrorLogJob{job})
 	require.Equal(t, 1, repo.insertCalls)
-	require.Len(t, repo.entries, 1)
+	require.Len(t, repo.entries, 2)
+	require.Equal(t, 1, repo.entries[1].AttemptNumber)
+	require.Zero(t, repo.entries[0].AttemptNumber)
 	persisted := repo.entries[0]
 	require.Equal(t, http.StatusOK, persisted.StatusCode, "recovered telemetry must remain outside failed-request SLA")
 	require.Equal(t, "upstream", persisted.ErrorPhase)
@@ -666,17 +670,6 @@ func TestMarkOpsStreamError_FirstWins(t *testing.T) {
 	require.Equal(t, http.StatusTooManyRequests, se.IntendedStatus)
 }
 
-func beginOpsStreamTurnForTest(c *gin.Context, turn int) {
-	state := getOrCreateOpsRequestState(c)
-	state.streamTurn = turn
-	c.Set(OpsSkipPassthroughKey, false)
-	c.Set(OpsSkipSLAPassthroughKey, false)
-	c.Set(OpsUpstreamErrorsKey, []*opscore.OpsUpstreamErrorEvent{})
-	c.Set(OpsUpstreamStatusCodeKey, 0)
-	c.Set(OpsUpstreamErrorMessageKey, "")
-	c.Set(OpsUpstreamErrorDetailKey, "")
-}
-
 // TestLogOpsStreamError_RecordsOneFailurePerWebSocketTurn records repeated
 // observations across two ordered WebSocket turns. Logging must queue one
 // retained failure per turn with its corresponding message and intended status.
@@ -686,10 +679,10 @@ func TestLogOpsStreamError_RecordsOneFailurePerWebSocketTurn(t *testing.T) {
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
 	c.Request = httptest.NewRequest(http.MethodGet, "/v1/responses", nil)
 	SetOpenAIClientTransport(c, OpenAIClientTransportWS)
-	beginOpsStreamTurnForTest(c, 1)
+	BeginOpsStreamTurn(c, 1)
 	MarkOpsStreamFailure(c, "rate_limit_error", "rate_limit_exceeded", "turn one failed", http.StatusTooManyRequests)
 	MarkOpsStreamError(c, "upstream_error", "generic duplicate for turn one", http.StatusBadGateway)
-	beginOpsStreamTurnForTest(c, 2)
+	BeginOpsStreamTurn(c, 2)
 	MarkOpsStreamFailure(c, "permission_error", "permission_denied", "turn two failed", http.StatusForbidden)
 
 	streamErrors := GetOpsStreamErrors(c)
@@ -2375,7 +2368,9 @@ func TestOpsErrorLoggerMiddleware_HeartbeatCommittedSSEFailureNotRecovered(t *te
 	job := <-opsErrorLogQueue
 	flushOpsErrorLogBatch([]opsErrorLogJob{job})
 	require.Equal(t, 1, repo.insertCalls)
-	require.Len(t, repo.entries, 1)
+	require.Len(t, repo.entries, 2)
+	require.Equal(t, 1, repo.entries[1].AttemptNumber)
+	require.Zero(t, repo.entries[0].AttemptNumber)
 	persisted := repo.entries[0]
 	require.Equal(t, http.StatusBadGateway, persisted.StatusCode)
 	require.NotContains(t, persisted.ErrorMessage, "Recovered upstream error")
@@ -2661,12 +2656,12 @@ func TestLogOpsStreamError_SkipSLAAndWebSocketTurns(t *testing.T) {
 		c.Request = httptest.NewRequest(http.MethodGet, "/v1/responses", nil)
 		SetOpenAIClientTransport(c, OpenAIClientTransportWS)
 
-		beginOpsStreamTurnForTest(c, 1)
+		BeginOpsStreamTurn(c, 1)
 		SetOpsUpstreamError(c, http.StatusBadRequest, "turn 1 skip sla", "")
 		MarkOpsSkipSLA(c)
 		MarkOpsStreamFailure(c, "upstream_error", "upstream_error", "turn 1 skip sla", http.StatusBadRequest)
 
-		beginOpsStreamTurnForTest(c, 2)
+		BeginOpsStreamTurn(c, 2)
 		SetOpsUpstreamError(c, http.StatusServiceUnavailable, "turn 2 real failure", "")
 		MarkOpsStreamFailure(c, "upstream_error", "upstream_error", "turn 2 real failure", http.StatusServiceUnavailable)
 
@@ -2681,4 +2676,211 @@ func TestLogOpsStreamError_SkipSLAAndWebSocketTurns(t *testing.T) {
 		require.Equal(t, "turn 2 real failure", turn2.entry.ErrorMessage)
 		require.False(t, turn2.entry.IsBusinessLimited)
 	})
+}
+
+// TestOpsTerminalSizeStatus preserves the explicit rejection behind a
+// committed 200 and a frame whose generic type alone would imply 400.
+func TestOpsTerminalSizeStatus(t *testing.T) {
+	setupOpsErrorLogTestQueue(t, 2)
+	router := gin.New()
+	router.Use(opsLoggerFixture(newOpsServiceFixture(nil, nil)))
+	router.POST("/v1/chat/completions", func(c *gin.Context) {
+		SetOpsRequestContext(c, "model", true)
+		c.Set(OpsProviderIDKey, int64(7))
+		ctx := telemetry.WithRequestCapture(c.Request.Context(), telemetry.RequestRecord{}, nil)
+		ctx = telemetry.WithRequestProvider(ctx, 7, "")
+		c.Request = c.Request.WithContext(ctx)
+		timing.ObserveResponse(timing.BeginHTTPTrace(ctx), &http.Response{StatusCode: 413})
+		c.Header("Content-Type", "text/event-stream")
+		c.Writer.Flush()
+		DefaultOpenAIErrorOutput().StreamError(c, 413, "invalid_request_error", "Request too large", true)
+	})
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil))
+	require.Equal(t, 200, rec.Code)
+	require.Equal(t, 1, strings.Count(rec.Body.String(), "event: error"))
+	require.Equal(t, int64(1), OpsErrorLogQueueLength())
+	entry := (<-opsErrorLogQueue).entry
+	require.Equal(t, 413, entry.StatusCode)
+	require.Equal(t, new(200), entry.ClientStatusCode)
+	require.Equal(t, new(413), entry.UpstreamStatusCode)
+}
+
+// TestOpsOriginalEventAcrossRule verifies independent numeric sources with
+// detailed upstream logging disabled. Only the original frame matches the rule.
+func TestOpsOriginalEventAcrossRule(t *testing.T) {
+	setupOpsErrorLogTestQueue(t, 2)
+	router := gin.New()
+	router.Use(opsLoggerFixture(newOpsServiceFixture(nil, nil)))
+	var saved telemetry.RequestRecord
+	router.POST("/v1/responses", func(c *gin.Context) {
+		ctx := telemetry.WithRequestCapture(c.Request.Context(), telemetry.RequestRecord{RequestID: "four"}, func(r telemetry.RequestRecord) { saved = r })
+		ctx, _ = timing.WithStages(ctx, time.Now(), nil)
+		c.Request = c.Request.WithContext(ctx)
+		SetOpsRequestContext(c, "model", true)
+		SetOpsSelectedProvider(c, providercore.ProviderSnapshot{ID: 7, Platform: "openai"})
+		timing.ObserveResponse(timing.BeginHTTPTrace(c.Request.Context()), &http.Response{StatusCode: 200})
+		c.Header("Content-Type", "text/event-stream")
+		c.Writer.Flush()
+		rule := &errorpolicy.ErrorPassthroughRule{ID: 1, Enabled: true, MatchMode: errorpolicy.MatchModeAll, Platforms: []string{"openai"}, Keywords: []string{"size-rule"}, ErrorCodes: []int{413}, ResponseCode: new(422), CustomMessage: new("Reduce the input")}
+		BindErrorPassthroughService(c, gatewaytestkit.ErrorRules([]*errorpolicy.ErrorPassthroughRule{rule}))
+		raw := []byte(`{"type":"response.failed","response":{"error":{"status_code":413,"message":"too large","marker":"size-rule"}}}`)
+		AppendOpsUpstreamError(c, opscore.OpsUpstreamErrorEvent{Platform: "openai", ProviderID: 7, UpstreamStatusCode: 413, RuleBody: raw, Kind: "http_error"})
+		out := ResolveUpstreamResponse(c, "openai", 413, []byte(`{"error":{"message":"too large"}}`), errorpolicy.Rejection(413))
+		require.Equal(t, 422, out.Status)
+		DefaultOpenAIErrorOutput().StreamError(c, out.Status, out.Type, out.Message, true)
+	})
+	recorder := httptest.NewRecorder()
+	router.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/v1/responses", nil))
+	require.Equal(t, 200, recorder.Code)
+	require.Contains(t, recorder.Body.String(), "Reduce the input")
+	require.Len(t, saved.Attempts, 1)
+	require.Equal(t, 200, saved.Attempts[0].Status)
+	require.Equal(t, 413, saved.Attempts[0].UpstreamEventStatusCode)
+	require.Equal(t, int64(1), OpsErrorLogQueueLength())
+	entry := (<-opsErrorLogQueue).entry
+	require.Equal(t, 422, entry.StatusCode)
+	require.Equal(t, 413, entry.UpstreamEventStatusCode)
+	require.Equal(t, new(200), entry.ClientStatusCode)
+	require.Equal(t, new(200), entry.UpstreamStatusCode)
+	require.Len(t, entry.Attempts, 1)
+	require.Equal(t, 413, entry.Attempts[0].EventStatus)
+	require.NotContains(t, *entry.UpstreamErrorsJSON, "size-rule")
+}
+
+// A suppressed terminal must not hide earlier attempts or leave its private
+// body in the job. The searchable subset is independent of the body budget.
+func TestOpsAttemptVisibilityBeforeHiddenTerminal(t *testing.T) {
+	setupOpsErrorLogTestQueue(t, 2)
+	r := gin.New()
+	r.Use(opsLoggerFixture(newOpsServiceFixture(nil, nil)))
+	r.POST("/", func(c *gin.Context) {
+		for i := range 18 {
+			AppendOpsUpstreamError(c, opscore.OpsUpstreamErrorEvent{ProviderID: int64(i + 1), UpstreamStatusCode: 429, Kind: "failover"})
+		}
+		AppendOpsUpstreamError(c, opscore.OpsUpstreamErrorEvent{ProviderID: 99, UpstreamStatusCode: 403, SkipMonitoring: true, Message: "hidden"})
+		c.JSON(403, gin.H{"error": "hidden"})
+	})
+	r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/", nil))
+	require.Equal(t, int64(1), OpsErrorLogQueueLength())
+	entry := (<-opsErrorLogQueue).entry
+	require.True(t, entry.AttemptsOnly)
+	require.Len(t, entry.Attempts, 18)
+	require.Equal(t, int64(1), entry.Attempts[0].ProviderID)
+	require.Empty(t, entry.ErrorBody)
+	require.NotContains(t, *entry.UpstreamErrorsJSON, "hidden")
+}
+
+// TestOpsSessionHistoryAndRecovery distinguishes the bounded in-memory
+// pairing window from persistence, including a recovered first turn.
+func TestOpsSessionHistoryAndRecovery(t *testing.T) {
+	const total = MaxOpsStreamErrorsPerRequest + 3
+	setupOpsErrorLogTestQueue(t, total+3)
+	r := gin.New()
+	r.Use(opsLoggerFixture(newOpsServiceFixture(nil, nil)))
+	r.GET("/", func(c *gin.Context) {
+		SetOpenAIClientTransport(c, OpenAIClientTransportWS)
+		BeginOpsTurnRequest(c, 1, "first")
+		AppendOpsUpstreamError(c, opscore.OpsUpstreamErrorEvent{ProviderID: 7, Platform: "openai", Kind: "failover", UpstreamStatusCode: 429})
+		for turn := 2; turn <= total; turn++ {
+			BeginOpsTurnRequest(c, turn, fmt.Sprint(turn))
+			f := OpsStreamError{ErrType: "invalid_request_error", Platform: "openai", ProviderID: 7, EventStatus: 413, IntendedStatus: 422, CountTowardsSLA: true}
+			RecordOpsStreamError(c, f)
+			RecordOpsStreamError(c, f)
+		}
+		require.Len(t, GetOpsStreamErrors(c), MaxOpsStreamErrorsPerRequest)
+	})
+	r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil))
+	require.Equal(t, int64(total), OpsErrorLogQueueLength())
+	first := (<-opsErrorLogQueue).entry
+	require.True(t, first.AttemptsOnly)
+	require.Equal(t, "first", first.RequestID)
+	require.Len(t, first.Attempts, 1)
+	for i := 2; i <= total; i++ {
+		e := (<-opsErrorLogQueue).entry
+		require.Equal(t, fmt.Sprint(i), e.RequestID)
+		require.Equal(t, i, e.StreamTurn)
+		require.Equal(t, 413, e.UpstreamEventStatusCode)
+		require.Nil(t, e.UpstreamStatusCode)
+		require.Nil(t, e.ClientStatusCode)
+		require.Len(t, e.Attempts, 1)
+	}
+}
+
+// Distinct dispatches may share both their error code and provider. Native
+// frames have no HTTP ordinal, so each terminal is scoped to its own turn.
+func TestOpsWebSocketAttemptsByDispatch(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		prior   int64
+		status  int
+		ordinal int
+		want    int
+	}{
+		{"different providers without status", 1, 0, 0, 2},
+		{"same explicit status", 1, 413, 0, 2},
+		{"same provider retry", 2, 413, 2, 2},
+		{"one bridge exchange", 2, 413, 1, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodGet, "/", nil)
+			SetOpenAIClientTransport(c, OpenAIClientTransportWS)
+			BeginOpsTurnRequest(c, 1, "child")
+			BeginOpsTurnAttempt(c, t.Context(), tc.prior)
+			AppendOpsUpstreamError(c, opscore.OpsUpstreamErrorEvent{
+				ProviderID: tc.prior, Platform: "openai", Kind: "failover", EventStatus: tc.status, UpstreamStatusCode: 200,
+			}, telemetry.RequestAttemptRef{Number: 1, ProviderID: tc.prior})
+			if tc.want == 2 {
+				BeginOpsTurnRequest(c, 1, "child")
+				BeginOpsTurnAttempt(c, t.Context(), 2)
+			}
+			failure := OpsStreamError{ProviderID: 2, Platform: "openai", IntendedStatus: 422, EventStatus: tc.status, AttemptNumber: tc.ordinal, CountTowardsSLA: true}
+			if tc.ordinal > 0 {
+				failure.WireUpstreamStatus = new(200)
+			}
+			RecordOpsStreamError(c, failure)
+			f, ok := GetOpsStreamError(c)
+			require.True(t, ok)
+			entry := &opscore.OpsInsertErrorLogInput{}
+			applyOpsStreamErrorSnapshot(entry, f)
+			_, err := opscore.PrepareErrorLogInput(entry)
+			require.NoError(t, err)
+			require.Equal(t, "child", entry.RequestID)
+			require.Len(t, entry.Attempts, tc.want)
+			require.Equal(t, int64(2), entry.Attempts[tc.want-1].ProviderID)
+			if tc.want == 2 {
+				action := "switch"
+				if tc.prior == 2 {
+					action = "retry"
+				}
+				require.Equal(t, action, entry.Attempts[0].RecoveryAction)
+			}
+		})
+	}
+}
+
+// Local routing failures must not inherit the last provider's diagnostics,
+// while a recovered failure remains discoverable by its own provider.
+func TestOpsLocalFailureAfterProviderSwitch(t *testing.T) {
+	setupOpsErrorLogTestQueue(t, 2)
+	r := gin.New()
+	r.Use(opsLoggerFixture(newOpsServiceFixture(nil, nil)))
+	r.POST("/", func(c *gin.Context) {
+		SetOpsSelectedProvider(c, providercore.ProviderSnapshot{ID: 1, Platform: "openai"})
+		AppendOpsUpstreamError(c, opscore.OpsUpstreamErrorEvent{ProviderID: 1, Platform: "openai", Kind: "failover", UpstreamStatusCode: 429, Detail: "provider details"})
+		SetOpsSelectedProvider(c, providercore.ProviderSnapshot{ID: 2, Platform: "openai"})
+		MarkOpsClientBusinessLimited(c, OpsClientBusinessLimitedReasonLocalModelConfiguration)
+		c.JSON(400, gin.H{"error": "model configuration"})
+	})
+	r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/", nil))
+	require.Equal(t, int64(1), OpsErrorLogQueueLength())
+	entry := (<-opsErrorLogQueue).entry
+	require.Nil(t, entry.ProviderID)
+	require.Nil(t, entry.UpstreamErrorsJSON)
+	require.Nil(t, entry.UpstreamStatusCode)
+	require.Len(t, entry.Attempts, 1)
+	require.Equal(t, int64(1), entry.Attempts[0].ProviderID)
+	require.Equal(t, 429, entry.Attempts[0].HTTPStatus)
+	require.Equal(t, "switch", entry.Attempts[0].RecoveryAction)
 }

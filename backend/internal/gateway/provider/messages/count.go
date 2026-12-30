@@ -7,14 +7,15 @@ import (
 	"net/http"
 
 	"github.com/TokenFlux/TokenRouter/internal/gateway/clientmeta"
-	"github.com/TokenFlux/TokenRouter/internal/gateway/conversation"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/errorpolicy"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/failover"
 	gatewayprovider "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
 	gatewayhealth "github.com/TokenFlux/TokenRouter/internal/gateway/provider/health"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/provider/modelinput"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/requeststate"
-	"github.com/TokenFlux/TokenRouter/internal/infra/httpclient"
 	"github.com/TokenFlux/TokenRouter/internal/pkg/logredact"
 	providercore "github.com/TokenFlux/TokenRouter/internal/provider"
+	"github.com/TokenFlux/TokenRouter/internal/upstream"
 	"github.com/TokenFlux/TokenRouter/internal/upstream/anthropic"
 )
 
@@ -52,9 +53,6 @@ func (a *countAttempt) IsCountClaudeCode(ctx context.Context, metadata string) b
 	return requeststate.IsClaudeCodeClient(ctx) || clientmeta.IsClaudeCodeClient(a.c.RequestHeaders().Get("User-Agent"), metadata)
 }
 
-// TokenKind returns the credential kind saved for this counting attempt.
-func (a *countAttempt) TokenKind() string { return a.tokenType }
-
 // BuildCount stores a counting request and returns its prepared wire bytes.
 // Passthrough may return nil wire bytes, and callers check build errors before
 // invoking SendCount.
@@ -67,7 +65,7 @@ func (a *countAttempt) BuildCount(ctx context.Context, body []byte, model string
 // SendCount sends the request built by BuildCount and retains its successful
 // response. Proxy choice is fixed on the first send, TLS is resolved on each
 // send, and request construction supplies cancellation.
-func (a *countAttempt) SendCount(ctx context.Context, passthrough bool) (*conversation.ExchangeResponse, error) {
+func (a *countAttempt) SendCount(ctx context.Context, passthrough bool) (*http.Response, error) {
 	// Resolve the proxy before the first send. Signature retries reuse it
 	// and reload the TLS profile.
 	if !a.proxyReady {
@@ -81,7 +79,7 @@ func (a *countAttempt) SendCount(ctx context.Context, passthrough bool) (*conver
 		return nil, err
 	}
 	a.response = resp
-	return &conversation.ExchangeResponse{StatusCode: resp.StatusCode, Headers: resp.Header, RequestID: resp.Header.Get("x-request-id")}, nil
+	return resp, nil
 }
 
 // ReadCount reads the retained response through the counting body limit and
@@ -91,12 +89,6 @@ func (a *countAttempt) ReadCount() ([]byte, error) {
 	body, err := a.c.ReadResponseBody(a.response.Body, a.s.options.ResponseReadLimit, CountBody)
 	_ = a.response.Body.Close()
 	return body, err
-}
-
-// IsTooLarge reports whether the error chain contains a response-size limit
-// failure.
-func (a *countAttempt) IsTooLarge(err error) bool {
-	return errors.Is(err, httpclient.ErrResponseBodyTooLarge)
 }
 
 // RectifyCount reports whether current policy permits this counting signature
@@ -110,7 +102,7 @@ func (a *countAttempt) RectifyCount(ctx context.Context, body []byte, model stri
 // callback records their digests under this provider, API Key, and model after
 // the retried count request succeeds; unchanged bodies return a nil callback.
 func (a *countAttempt) FilterCountRetry(body, errBody []byte, model string) ([]byte, func()) {
-	repaired, removed := gatewayprovider.FilterThinkingBlocksForRetryFromError(body, errBody, model)
+	repaired, removed := modelinput.FilterThinkingBlocksForRetryFromError(body, errBody, model)
 	if a.s == nil || a.s.rejectedSignatures == nil || a.provider == nil || len(removed) == 0 || bytes.Equal(repaired, body) {
 		return repaired, nil
 	}
@@ -133,22 +125,14 @@ func (a *countAttempt) CountPolicyBlocked(err error) (string, bool) {
 	return "", false
 }
 
-// CountError delegates the supplied counting failure to the current HTTP
-// adapter.
-func (a *countAttempt) CountError(status int, kind, message string) {
-	a.c.CountError(status, kind, message)
-}
-
-// CountSuccess delegates upstream counting bytes and headers using the selected
-// passthrough mode.
-func (a *countAttempt) CountSuccess(status int, headers map[string][]string, body []byte, passthrough bool) {
-	a.c.CountSuccess(status, headers, body, passthrough)
-}
-
-// SetError stores counting failure details in the current HTTP observation
-// state.
-func (a *countAttempt) SetError(status int, message, detail string) {
-	a.c.SetError(status, message, detail)
+// CountRejection retains the source body for matching but only delivers safe text.
+func (a *countAttempt) CountRejection(status int, body []byte, message string) {
+	rule := a.c.MatchRule(a.provider.Record.Platform, status, body)
+	out := rule.Resolve(status, upstream.ExtractErrorMessage(body), errorpolicy.Response{Status: status, Type: errorpolicy.ClientType(status), Message: message})
+	if rule != nil {
+		a.c.ApplyRuleObservation(rule)
+	}
+	a.c.CountError(out.Status, errorpolicy.MessagesType(out.Status, out.Type), out.Message)
 }
 
 // UnsupportedCount recognizes a missing counting route from its status and
@@ -161,14 +145,14 @@ func (a *countAttempt) UnsupportedCount(status int, body []byte) bool {
 // observation. Status defaults remain available when Health is absent, and the
 // result carries generic, failover, and same-provider retry choices.
 func (a *countAttempt) CountHealth(ctx context.Context, status int, headers map[string][]string, body []byte, model string) failover.ErrorDecision {
-	d := providercore.ErrorDecisionWithoutPersistence(gatewayprovider.ExecutionErrorPolicy(a.provider), status)
+	d := providercore.ErrorDecisionWithoutPersistence(gatewayhealth.ExecutionErrorPolicy(a.provider), status)
 	if a.s.dependencies.Health != nil {
-		d = gatewayprovider.ApplyExecutionHealth(ctx, a.s.dependencies.Health, a.provider, gatewayhealth.FromContext(ctx, status, headers, body, []string{model}))
+		d = gatewayhealth.ApplyExecutionHealth(ctx, a.s.dependencies.Health, a.provider, gatewayhealth.FromContext(ctx, status, headers, body, []string{model}))
 	}
 	return failover.ErrorDecision{
 		Generic:           d.ShouldReturnGenericError(),
-		Failover:          d.ShouldFailover(gatewayprovider.ExecutionErrorPolicy(a.provider), status, failover.ShouldFailover(status)),
-		RetrySameProvider: d.RetryableOnSameProvider(gatewayprovider.ExecutionErrorPolicy(a.provider), status),
+		Failover:          d.ShouldFailover(gatewayhealth.ExecutionErrorPolicy(a.provider), status, failover.ShouldFailover(status)),
+		RetrySameProvider: d.RetryableOnSameProvider(gatewayhealth.ExecutionErrorPolicy(a.provider), status),
 	}
 }
 

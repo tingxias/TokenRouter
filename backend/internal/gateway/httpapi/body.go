@@ -65,10 +65,10 @@ func (*restoredRequestBody) Close() error {
 	return nil
 }
 
-// ensureRequestValidationMemo attaches a per-request BodyValidationMemo to
+// EnsureRequestValidationMemo attaches a per-request BodyValidationMemo to
 // c.Request's context when absent so shared readers, handlers, and gateway
 // parsers reuse strict object validation on identical immutable slices.
-func ensureRequestValidationMemo(c *gin.Context) {
+func EnsureRequestValidationMemo(c *gin.Context) {
 	if c == nil || c.Request == nil {
 		return
 	}
@@ -127,7 +127,7 @@ func ReadLenientJSONRequestBodyWithPrealloc(req *http.Request, maxNormalizedByte
 	if err != nil {
 		return nil, err
 	}
-	if err := rejectAmbiguousJSONObject(requestValidationContext(req), normalized); err != nil {
+	if err := RejectAmbiguousJSONObject(requestValidationContext(req), normalized); err != nil {
 		return nil, err
 	}
 	if req != nil {
@@ -166,7 +166,7 @@ func ReadRequestBodyWithPrealloc(req *http.Request) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := rejectAmbiguousJSONObject(requestValidationContext(req), body); err != nil {
+	if err := RejectAmbiguousJSONObject(requestValidationContext(req), body); err != nil {
 		return nil, err
 	}
 	if req != nil {
@@ -195,15 +195,25 @@ func RequestBodyParseErrorMessage(err error) string {
 	return "Failed to parse request body"
 }
 
-// rejectAmbiguousJSONObject returns wirejson.RequestFieldError when body is a
+// RejectAmbiguousJSONObject returns wirejson.RequestFieldError when body is a
 // syntactically valid JSON object with colliding or non-canonical protocol
 // member names, and nil for malformed JSON or non-object payloads while caching
 // the underlying validation result on ctx for the exact trimmed subslice.
-func rejectAmbiguousJSONObject(ctx context.Context, body []byte) error {
+func RejectAmbiguousJSONObject(ctx context.Context, body []byte) error {
 	trimmed := bytes.TrimPrefix(body, utf8ByteOrderMark)
 	err := requeststate.ValidateRequestObject(ctx, trimmed)
 	if fieldErr, ok := errors.AsType[*wirejson.RequestFieldError](err); ok {
 		return fieldErr
 	}
 	return nil
+}
+
+// RequestBodyLimitError extracts a body-limit error through the supplied
+// error chain. Callers use the boolean to select HTTP 413 and retain the
+// reported limit; nonmatching errors continue through ordinary request-read
+// failure handling.
+func RequestBodyLimitError(err error) (*http.MaxBytesError, bool) {
+	var limit *http.MaxBytesError
+	ok := errors.As(err, &limit)
+	return limit, ok
 }

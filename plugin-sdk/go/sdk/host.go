@@ -178,6 +178,13 @@ func (s Usage) Ranking(ctx context.Context, request *pluginpb.GetUsageRankingReq
 	return hostResult(s.rpc.GetUsageRanking(ctx, request))
 }
 
+// RechargeSummary reads the caller's lifetime purchase flags and separate
+// balance and subscription quota totals since an inclusive Unix timestamp.
+// Hosts before 0.10.5 only return HasRecharged and Credited.
+func (s Orders) RechargeSummary(ctx context.Context, caller Caller, sinceUnix int64) (*pluginpb.RechargeSummary, error) {
+	return hostResult(s.rpc.GetRechargeSummary(ctx, &pluginpb.GetRechargeSummaryRequest{UserId: caller.UserID, Grant: caller.grant, SinceUnix: sinceUnix}))
+}
+
 // ListForUser returns sanitized order fields for the requested account page.
 func (s Orders) ListForUser(ctx context.Context, request *pluginpb.ListUserOrdersRequest) (*pluginpb.ListUserOrdersResponse, error) {
 	return hostResult(s.rpc.ListUserOrders(ctx, request))

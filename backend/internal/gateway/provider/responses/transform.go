@@ -10,6 +10,8 @@ import (
 
 	gatewayimage "github.com/TokenFlux/TokenRouter/internal/gateway/image"
 	gatewayprovider "github.com/TokenFlux/TokenRouter/internal/gateway/provider"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/provider/compat"
+	"github.com/TokenFlux/TokenRouter/internal/gateway/provider/modelinput"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/requeststate"
 	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry/logging"
 	"github.com/TokenFlux/TokenRouter/internal/protocol"
@@ -81,19 +83,15 @@ type convertedCodexValidationError struct {
 // convertedCodexTransformInput supplies model identities, flags, and request-
 // scoped callbacks to applyConvertedCodexTransform.
 type convertedCodexTransformInput struct {
+	ConversionPlan
 	ForMessages      bool                                                     // true for Messages-to-Responses, false for Chat-to-Responses
 	IsResponsesShape bool                                                     // true when Chat received a Cursor input-shaped body
 	IsJSONObject     bool                                                     // true when text.format.type equals "json_object"
 	OriginalModel    string                                                   // client-requested model identifier
 	NormalizedModel  string                                                   // pre-mapping client model identifier
-	BillingModel     string                                                   // resolved charge model identifier
-	UpstreamModel    string                                                   // vendor model before Codex normalization
 	PromptCacheKey   string                                                   // current prompt-cache seed before Codex normalization
-	APIKeyID         int64                                                    // authenticated downstream API key identifier
-	ForcedTemplate   string                                                   // optional Messages-to-Codex instruction template
 	ToolNameReverse  func(map[string]string)                                  // publishes reverse Codex tool aliases
 	RenderTemplate   func(map[string]any, string, TemplateData) (bool, error) // renders configured instructions
-	ProviderIdentity func(map[string]any, int64)                              // injects Codex namespace metadata
 }
 
 // TransformRequest prepares an ordinary Responses body and returns its final
@@ -195,7 +193,7 @@ func TransformRequest(ctx context.Context, prepared *Prelude, profile gatewaypro
 	// Explicit declarations decide image admission, while broad intent also
 	// controls bridge handling and billing; retain both observations when provider
 	// policy strips image tools.
-	explicitImageIntent := gatewayprovider.ImageIntent().IsExplicitImageGenerationIntent("/v1/responses", reqModel, canonicalImageIntentBody)
+	explicitImageIntent := modelinput.ImageIntent().IsExplicitImageGenerationIntent("/v1/responses", reqModel, canonicalImageIntentBody)
 	// Strip provider-blocked image declarations on the decoded representation,
 	// then reevaluate both intent kinds against that adopted body before checking
 	// group admission.
@@ -208,8 +206,8 @@ func TransformRequest(ctx context.Context, prepared *Prelude, profile gatewaypro
 			markDecodedModified()
 			logging.LegacyPrintf("service.openai_gateway", "[OpenAI] Stripped /responses image_generation tool for Codex client by provider policy")
 		}
-		imageIntent = gatewayprovider.ImageIntent().IsImageGenerationIntentMap("/v1/responses", reqModel, decoded)
-		explicitImageIntent = gatewayprovider.ImageIntent().IsExplicitImageGenerationIntentMap("/v1/responses", reqModel, decoded)
+		imageIntent = modelinput.ImageIntent().IsImageGenerationIntentMap("/v1/responses", reqModel, decoded)
+		explicitImageIntent = modelinput.ImageIntent().IsExplicitImageGenerationIntentMap("/v1/responses", reqModel, decoded)
 	} else {
 		imageIntent = canonicalImageIntent
 	}
@@ -290,12 +288,12 @@ func TransformRequest(ctx context.Context, prepared *Prelude, profile gatewaypro
 	// Bridge insertion and image-only model migration share the decoded path,
 	// allowing model validation and instruction preparation to inspect the same
 	// normalized image tool declaration.
-	if imageGenerationAllowed && !isCompactRequest && (codexImageGenerationBridgeEnabled || attributes.Attributes.OutputOnly("image") || gatewayprovider.ImageIntent().OpenAIRequestBodyImageGenerationToolNeedsNormalization(body)) {
+	if imageGenerationAllowed && !isCompactRequest && (codexImageGenerationBridgeEnabled || attributes.Attributes.OutputOnly("image") || modelinput.ImageIntent().OpenAIRequestBodyImageGenerationToolNeedsNormalization(body)) {
 		decoded, decodeErr := ensureReqBody()
 		if decodeErr != nil {
 			return nil, decodeErr
 		}
-		if codexImageGenerationBridgeEnabled && gatewayprovider.EnsureOpenAIResponsesImageGenerationTool(decoded) {
+		if codexImageGenerationBridgeEnabled && compat.EnsureOpenAIResponsesImageGenerationTool(decoded) {
 			markDecodedModified()
 			logging.LegacyPrintf("service.openai_gateway", "[OpenAI] Injected /responses image_generation tool for Codex client")
 		}
@@ -323,7 +321,7 @@ func TransformRequest(ctx context.Context, prepared *Prelude, profile gatewaypro
 			imageIntent = true
 			logging.LegacyPrintf("service.openai_gateway", "[OpenAI] /responses image_generation request inbound_model=%s mapped_model=%s provider_type=%s", requestView.Model, upstreamModel, profile.Type)
 		}
-	} else if imageGenerationAllowed && imageIntent && gatewayprovider.ImageIntent().OpenAIRequestBodyHasImageGenerationDeclaration(body) {
+	} else if imageGenerationAllowed && imageIntent && modelinput.ImageIntent().OpenAIRequestBodyHasImageGenerationDeclaration(body) {
 		// A complete image tool declaration can be read from raw JSON; validation, bridging, or legacy migration requires decoding input.
 		logging.LegacyPrintf("service.openai_gateway", "[OpenAI] /responses image_generation request inbound_model=%s mapped_model=%s provider_type=%s", requestView.Model, upstreamModel, profile.Type)
 	}
@@ -541,7 +539,7 @@ func TransformRequest(ctx context.Context, prepared *Prelude, profile gatewaypro
 		if decodeErr != nil {
 			return nil, decodeErr
 		}
-		if input, ok := decoded["input"].([]any); ok && gatewayprovider.SanitizeOpenAIResponsesOrphanToolOutputs(
+		if input, ok := decoded["input"].([]any); ok && compat.SanitizeOpenAIResponsesOrphanToolOutputs(
 			decoded,
 			input,
 			strings.TrimSpace(openai.FirstNonEmptyString(decoded["previous_response_id"])) != "",
@@ -629,7 +627,7 @@ func applyConvertedCodexTransform(body []byte, in convertedCodexTransformInput) 
 	promptCacheKey := in.PromptCacheKey
 
 	if in.ForMessages {
-		codexResult := gatewayprovider.ApplyCodexOAuthTransformWithOptions(reqBody, openai.CodexOAuthTransformOptions{
+		codexResult := compat.ApplyCodexOAuthTransformWithOptions(reqBody, openai.CodexOAuthTransformOptions{
 			SkipDefaultInstructions: true,
 			PreserveToolCallIDs:     true,
 		})
@@ -661,8 +659,8 @@ func applyConvertedCodexTransform(body []byte, in convertedCodexTransformInput) 
 			}
 		}
 		protocolopenai.EnsureCodexInstructionsField(reqBody)
-		if gatewayprovider.ShouldAutoInjectPromptCacheKeyForCompat(upstreamModel) {
-			gatewayprovider.AppendOpenAICompatClaudeCodeTodoGuardToRequestBody(reqBody)
+		if compat.ShouldAutoInjectPromptCacheKeyForCompat(upstreamModel) {
+			compat.AppendOpenAICompatClaudeCodeTodoGuardToRequestBody(reqBody)
 		}
 		if codexResult.NormalizedModel != "" {
 			upstreamModel = codexResult.NormalizedModel
@@ -670,12 +668,8 @@ func applyConvertedCodexTransform(body []byte, in convertedCodexTransformInput) 
 		if codexResult.PromptCacheKey != "" {
 			promptCacheKey = codexResult.PromptCacheKey
 		}
-		if in.ProviderIdentity != nil {
-			in.ProviderIdentity(reqBody, in.APIKeyID)
-		}
-		delete(reqBody, "prompt_cache_key")
 	} else {
-		codexResult := gatewayprovider.ApplyCodexOAuthTransformWithOptions(reqBody, openai.CodexOAuthTransformOptions{
+		codexResult := compat.ApplyCodexOAuthTransformWithOptions(reqBody, openai.CodexOAuthTransformOptions{
 			SkipDefaultInstructions:             !in.IsResponsesShape,
 			OmitPromotedSystemMessagesFromInput: !in.IsResponsesShape && !in.IsJSONObject,
 		})
@@ -696,11 +690,12 @@ func applyConvertedCodexTransform(body []byte, in convertedCodexTransformInput) 
 		} else if promptCacheKey != "" {
 			reqBody["prompt_cache_key"] = promptCacheKey
 		}
-		if in.ProviderIdentity != nil {
-			in.ProviderIdentity(reqBody, in.APIKeyID)
-		}
 	}
 
+	openai.ApplyCodexProviderIdentityClientMetadataMap(reqBody, in.IdentityNamespace, in.APIKeyID)
+	if in.ForMessages {
+		delete(reqBody, "prompt_cache_key")
+	}
 	encoded, err := wirejson.Marshal(reqBody)
 	if err != nil {
 		return nil, "", "", fmt.Errorf("remarshal after codex transform: %w", err)

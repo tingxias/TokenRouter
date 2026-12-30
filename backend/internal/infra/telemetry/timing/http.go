@@ -27,6 +27,18 @@ type timingRoundTripper struct {
 	base http.RoundTripper
 }
 
+// ObserveRequestBody copies the outgoing HTTP exchange's measurements into
+// its owning snapshot. A socket turn bridged to HTTP owns its own Performance
+// while ordinary HTTP requests use the stage collector under its mutex.
+func (p *Performance) ObserveRequestBody(req *http.Request) {
+	if req.ContentLength >= 0 {
+		p.Values["upstream_request_bytes"] = req.ContentLength
+	}
+	if obs := telemetry.RequestCompressionFromContext(req.Context()); obs != nil {
+		obs.Record(p.Values)
+	}
+}
+
 // WrapRoundTripper records active requests around base.RoundTrip and returns
 // the wrapper. Nil base selects http.DefaultTransport; an existing
 // timingRoundTripper is reused, while callers retain ownership of response
@@ -72,7 +84,7 @@ func Do(client *http.Client, req *http.Request) (response *http.Response, err er
 	if req != nil {
 		if s := StagesFromContext(req.Context()); s != nil {
 			if attempt := telemetry.RequestAttemptFromContext(req.Context()); attempt.Number > 0 && req.ContentLength >= 0 {
-				s.SetAttemptRequestBytes(int64(attempt.Number), req.ContentLength)
+				s.SetAttemptRequestBody(int64(attempt.Number), req)
 			}
 			// Header waiting follows every upstream exchange even when dependency
 			// timing is disabled, so metrics settings cannot disable downstream liveness.

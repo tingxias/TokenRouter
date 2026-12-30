@@ -1,8 +1,10 @@
 package httpapi
 
 import (
+	"context"
 	"errors"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -64,13 +66,21 @@ const (
 	OpsClientBusinessLimitedReasonLocalPolicyDenied       = "local_policy_denied"                // request denied by local policy evaluation
 	OpsClientBusinessLimitedReasonLocalModelConfiguration = "local_model_configuration"          // model has invalid local routing configuration
 
-	maxOpsStreamErrorsPerRequest = 64 // bounded WebSocket turn failure history per connection
+	MaxOpsStreamErrorsPerRequest = 64 // bounded WebSocket turn failure history per connection
 )
 
 // opsRequestState consolidates internal per-request Ops flags, WebSocket turn
 // tracking, and retained in-band stream failures under one Gin context entry.
 type opsRequestState struct {
-	streamTurn             int              // active 1-based WebSocket turn or zero for HTTP
+	turnCapture     context.Context // only the request recorder for the active WS child
+	turnRequestID   string          // logical request ID, stable over attempts
+	finishRecovered func(int, string, []*ops.OpsUpstreamErrorEvent)
+
+	policy         attemptPolicy
+	pendingFailure *OpsStreamError
+	onEvict        func(OpsStreamError)
+
+	streamTurn             atomic.Int64     // active 1-based WebSocket turn or zero for HTTP
 	streamError            *OpsStreamError  // first HTTP stream error or latest WebSocket turn error
 	streamErrors           []OpsStreamError // bounded WebSocket per-turn stream failure history
 	routingCapacityLimited bool             // whether local provider capacity exhaustion occurred
@@ -80,6 +90,11 @@ type opsRequestState struct {
 // OpsStreamError describes a client-visible failure after stream commitment.
 // WebSocket turns retain separate snapshots; HTTP/SSE uses turn zero.
 type OpsStreamError struct {
+	AttemptNumber int    // HTTP dispatch of a bridged turn, zero for native frames
+	RequestID     string // logical turn request, separate from the connection
+	EventStatus   int    // explicit event status before public projection
+	Platform      string // actual upstream platform for WS events
+
 	ErrType string // client error category label
 	Code    string // optional client error code
 	Message string // trimmed client failure message
@@ -421,6 +436,80 @@ func OpsClientBusinessLimitedReason(c *gin.Context) string {
 	return strings.TrimSpace(reason)
 }
 
+// BeginOpsStreamTurn starts a new logical WebSocket turn. A provider retry
+// of the same turn retains its attempt evidence. Prior failures have already
+// copied their own diagnostics and rule choices into the bounded history.
+// @project-doc docs/operations/ops_monitoring_and_alerting.md#gateway_wire_status
+func BeginOpsStreamTurn(c *gin.Context, turn int) {
+	BeginOpsTurnRequest(c, turn, "")
+}
+
+// BeginOpsTurnRequest binds session-local numbering to a logical child request.
+// Local turn numbers may restart at one after switching the provider.
+func BeginOpsTurnRequest(c *gin.Context, turn int, requestID string) {
+	if c == nil || turn < 1 {
+		return
+	}
+	state := getOrCreateOpsRequestState(c)
+	previous := int(state.streamTurn.Load())
+	if requestID != "" && state.turnRequestID == requestID {
+		return
+	}
+	if previous == turn && (requestID == "" || state.turnRequestID == "") {
+		state.turnRequestID = requestID
+		return
+	}
+	state.flushRecovered(c)
+	state.streamTurn.Store(int64(turn))
+	state.turnRequestID = requestID
+	state.turnCapture = nil
+	state.policy = attemptPolicy{}
+	state.pendingFailure = nil
+	c.Set(OpsSkipPassthroughKey, false)
+	c.Set(OpsSkipSLAPassthroughKey, false)
+	c.Set(OpsUpstreamErrorsKey, []*ops.OpsUpstreamErrorEvent{})
+	c.Set(OpsUpstreamStatusCodeKey, 0)
+	c.Set(OpsUpstreamErrorMessageKey, "")
+	c.Set(OpsUpstreamErrorDetailKey, "")
+}
+
+// BeginOpsTurnAttempt binds the current child recorder without replacing
+// the Gin request or retaining its cancellation chain across turns.
+func BeginOpsTurnAttempt(c *gin.Context, ctx context.Context, providerID int64) {
+	if c == nil || providerID <= 0 {
+		return
+	}
+	state := getOrCreateOpsRequestState(c)
+	beginOpsProviderAttempt(c, providerID)
+	state.pendingFailure = nil
+	state.turnCapture = telemetry.CopyRequestCapture(context.Background(), ctx)
+}
+
+func opsDispatchContext(c *gin.Context) context.Context {
+	if state := opsRequestStateFromContext(c); state != nil && state.turnCapture != nil {
+		return state.turnCapture
+	}
+	if c != nil && c.Request != nil {
+		return c.Request.Context()
+	}
+	return nil
+}
+
+// flushRecovered keeps failures that preceded a successful turn even when
+// a later turn eventually fails on the same connection.
+func (s *opsRequestState) flushRecovered(c *gin.Context) {
+	turn := int(s.streamTurn.Load())
+	if turn == 0 || s.finishRecovered == nil {
+		return
+	}
+	if s.streamError != nil && s.streamError.Turn == turn && s.streamError.RequestID == s.turnRequestID {
+		return
+	}
+	if events := GetOpsUpstreamErrors(c); len(events) > 0 {
+		s.finishRecovered(turn, s.turnRequestID, events)
+	}
+}
+
 // MarkOpsStreamError records the first ordinary in-band failure for the current
 // HTTP request or WebSocket turn without forcing SLA failure status.
 func MarkOpsStreamError(c *gin.Context, errType, message string, intendedStatus int) {
@@ -466,19 +555,34 @@ func RecordOpsStreamError(c *gin.Context, streamErr OpsStreamError) {
 	streamErr.ErrType = strings.TrimSpace(streamErr.ErrType)
 	streamErr.Code = strings.TrimSpace(streamErr.Code)
 	streamErr.Message = strings.TrimSpace(streamErr.Message)
-	streamErr.SkipMonitoring = shouldSkipFinalOpsFailure(c)
-	streamErr.SkipSLA = shouldSkipFinalOpsSLA(c)
+	if streamErr.Platform == "" {
+		// A projected WS frame already carries its own rule choice. A prior
+		// recovered provider cannot suppress this independent terminal.
+		streamErr.SkipMonitoring = streamErr.SkipMonitoring || shouldSkipFinalOpsFailure(c)
+		streamErr.SkipSLA = streamErr.SkipSLA || shouldSkipFinalOpsSLA(c)
+	} else if streamErr.WireUpstreamStatus != nil && streamErr.AttemptNumber == 0 {
+		ref, _ := telemetry.CurrentDispatch(opsDispatchContext(c), streamErr.ProviderID, 0)
+		streamErr.AttemptNumber = ref.Number
+	}
 	snapshotOpsStreamErrorContext(c, &streamErr)
 	if GetOpenAIClientTransport(c) == OpenAIClientTransportWS {
-		streamErr.Turn = state.streamTurn
-		if len(state.streamErrors) > 0 && state.streamErrors[len(state.streamErrors)-1].Turn == streamErr.Turn {
-			return
+		if streamErr.Turn == 0 {
+			streamErr.Turn = int(state.streamTurn.Load())
+		}
+		streamErr.RequestID = state.turnRequestID
+		for _, prior := range state.streamErrors {
+			if prior.Turn == streamErr.Turn && prior.RequestID == streamErr.RequestID {
+				return
+			}
 		}
 		state.streamErrors = append(state.streamErrors, streamErr)
-		if len(state.streamErrors) > maxOpsStreamErrorsPerRequest {
+		if len(state.streamErrors) > MaxOpsStreamErrorsPerRequest {
+			if state.onEvict != nil {
+				state.onEvict(state.streamErrors[0])
+			}
 			state.streamErrors = append(
 				[]OpsStreamError(nil),
-				state.streamErrors[len(state.streamErrors)-maxOpsStreamErrorsPerRequest:]...,
+				state.streamErrors[len(state.streamErrors)-MaxOpsStreamErrorsPerRequest:]...,
 			)
 		}
 		latest := streamErr
@@ -499,9 +603,12 @@ func snapshotOpsStreamErrorContext(c *gin.Context, streamErr *OpsStreamError) {
 		return
 	}
 	if c.Request != nil {
-		if providerID, ok := c.Request.Context().Value(telemetry.ProviderID).(int64); ok && providerID > 0 {
+		if providerID, ok := c.Request.Context().Value(telemetry.ProviderID).(int64); ok && providerID > 0 && streamErr.ProviderID == 0 {
 			streamErr.ProviderID = providerID
 		}
+	}
+	if streamErr.ProviderID == 0 {
+		streamErr.ProviderID, _ = GetOpsProviderID(c)
 	}
 	streamErr.UpstreamModel = GetOpsUpstreamModel(c)
 	if status, ok := GetOpsUpstreamStatusCode(c); ok {
@@ -625,20 +732,26 @@ func AppendOpsUpstreamError(c *gin.Context, ev ops.OpsUpstreamErrorEvent, dispat
 	}
 
 	existing := GetOpsUpstreamErrors(c)
-	if c.Request != nil {
+	wire := 0
+	if ctx := opsDispatchContext(c); ctx != nil {
 		number := 0
 		beforeDispatch := ev.Stage == string(failover.GatewayFailureStageProviderAuth) && ev.UpstreamStatusCode == 0
 		bound := len(dispatch) > 0 && dispatch[0].Number > 0
 		if !beforeDispatch {
 			if bound {
 				number = dispatch[0].Number
-			} else if stages := timing.StagesFromContext(c.Request.Context()); stages != nil {
+			} else if stages := timing.StagesFromContext(ctx); stages != nil {
 				number = int(stages.Attempt())
-			} else {
-				number = telemetry.FindRequestAttempt(c.Request.Context(), 0, ev.ProviderID).Number
 			}
+			ref, observed := telemetry.CurrentDispatch(ctx, ev.ProviderID, number)
+			if ref.Number > 0 {
+				number = ref.Number
+			}
+			wire = observed
 		}
-		telemetry.UpdateRequest(c.Request.Context(), func(record *telemetry.RequestRecord) {
+		ev.AttemptNumber = number
+		bindFailure(c, &ev, wire)
+		telemetry.UpdateRequest(ctx, func(record *telemetry.RequestRecord) {
 			if bound && dispatch[0].ProviderID != ev.ProviderID {
 				return
 			}
@@ -652,7 +765,12 @@ func AppendOpsUpstreamError(c *gin.Context, ev ops.OpsUpstreamErrorEvent, dispat
 				attempt := &record.Attempts[i]
 				providerObserved = providerObserved || attempt.ProviderID == ev.ProviderID
 				if attempt.Number == number && attempt.ProviderID == ev.ProviderID && (number > 0 || attempt.RequestID == ev.UpstreamRequestID) {
-					attempt.Outcome, attempt.Status = outcome, ev.UpstreamStatusCode
+					attempt.Outcome = outcome
+					if attempt.Status == 0 {
+						attempt.Status = ev.UpstreamStatusCode
+					}
+					ev.UpstreamStatusCode = attempt.Status
+					attempt.UpstreamEventStatusCode = ev.EventStatus
 					attempt.Stage, attempt.Reason = ev.Stage, ev.Reason
 					matched = true
 					break
@@ -664,43 +782,15 @@ func AppendOpsUpstreamError(c *gin.Context, ev ops.OpsUpstreamErrorEvent, dispat
 				record.Attempts = append(record.Attempts, telemetry.RequestAttempt{
 					Number:     0,
 					ProviderID: ev.ProviderID,
-					Status:     ev.UpstreamStatusCode,
-					Outcome:    outcome,
-					Stage:      ev.Stage,
-					Reason:     ev.Reason,
+					Status:     ev.UpstreamStatusCode, UpstreamEventStatusCode: ev.EventStatus,
+					Outcome: outcome,
+					Stage:   ev.Stage,
+					Reason:  ev.Reason,
 				})
 			}
 		})
+	} else {
+		bindFailure(c, &ev, 0)
 	}
-	evCopy := ev
-	existing = append(existing, &evCopy)
-	c.Set(OpsUpstreamErrorsKey, existing)
-	applyErrorRuleObservationToUpstreamEvent(c, &evCopy)
-}
-
-// applyErrorRuleObservationToUpstreamEvent marks ev.SkipMonitoring and
-// ev.SkipSLA when a bound error passthrough rule matches the attempt's
-// platform, status, and body text.
-func applyErrorRuleObservationToUpstreamEvent(c *gin.Context, ev *ops.OpsUpstreamErrorEvent) {
-	if ev.UpstreamStatusCode == 0 {
-		return
-	}
-	svc := BoundErrorPassthroughService(c)
-	if svc == nil {
-		return
-	}
-	body := ev.Detail
-	if body == "" {
-		body = ev.Message
-	}
-	rule := svc.MatchRule(ev.Platform, ev.UpstreamStatusCode, []byte(body))
-	if rule == nil {
-		return
-	}
-	if rule.SkipMonitoring {
-		ev.SkipMonitoring = true
-	}
-	if rule.SkipSLA {
-		ev.SkipSLA = true
-	}
+	c.Set(OpsUpstreamErrorsKey, append(existing, &ev))
 }

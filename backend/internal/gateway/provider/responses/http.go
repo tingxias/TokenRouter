@@ -179,7 +179,7 @@ func readHTTPAttemptResponse(ctx context.Context, resp *http.Response, body []by
 		boundResponseID = trimmed
 		o.BindResponseOwner(ctx, trimmed)
 	}
-	if input.Stream {
+	if input.Stream && !upstream.JSONResponse(resp) {
 		streamOpts := o.StreamOptions()
 		priorOnResponseID := streamOpts.OnResponseID
 		streamOpts.OnResponseID = func(id string) {
@@ -202,6 +202,7 @@ func readHTTPAttemptResponse(ctx context.Context, resp *http.Response, body []by
 		}
 	} else {
 		nonStreamOpts := o.NonStreamOptions()
+		nonStreamOpts.ClientStream = input.Stream
 		priorOnResponseID := nonStreamOpts.OnResponseID
 		nonStreamOpts.OnResponseID = func(id string) {
 			if priorOnResponseID != nil {
@@ -285,6 +286,7 @@ func readHTTPAttemptResponse(ctx context.Context, resp *http.Response, body []by
 	// Observed generated images switch billing to the image identity and carry
 	// size evidence, while text-only results retain the text billing model.
 	if imageCount > 0 {
+		result.ImageReceipt = true
 		result.ImageCount = imageCount
 		result.ImageFrameCount = imageFrameCount
 		result.ImageSize = input.ImageSizeTier

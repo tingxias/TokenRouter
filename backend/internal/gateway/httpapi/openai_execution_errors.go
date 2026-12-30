@@ -10,6 +10,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
 
+	"github.com/TokenFlux/TokenRouter/internal/gateway/errorpolicy"
 	"github.com/TokenFlux/TokenRouter/internal/gateway/tierpolicy"
 	"github.com/TokenFlux/TokenRouter/internal/pkg/logredact"
 	"github.com/TokenFlux/TokenRouter/internal/upstream"
@@ -56,13 +57,7 @@ func WriteForwardAnthropicError(c *gin.Context, statusCode int, errType, message
 		DefaultOpenAIErrorOutput().WriteAnthropicStreamingError(c, statusCode, errType, message, true)
 		return
 	}
-	c.JSON(statusCode, gin.H{
-		"type": "error",
-		"error": gin.H{
-			"type":    errType,
-			"message": message,
-		},
-	})
+	WriteAnthropicError(c, statusCode, errType, "", message)
 }
 
 // WriteForwardAnthropicErrorBody presents captured upstream error bytes as an
@@ -77,8 +72,12 @@ func WriteForwardAnthropicError(c *gin.Context, statusCode int, errType, message
 // responses instead extract a safe error type and sanitized message so raw JSON
 // is never appended onto an active event stream.
 func WriteForwardAnthropicErrorBody(c *gin.Context, statusCode int, body []byte) {
+	if statusCode == http.StatusRequestEntityTooLarge {
+		WriteForwardAnthropicError(c, statusCode, "request_too_large", errorpolicy.Rejection(statusCode).Message)
+		return
+	}
 	if CommittedSSE(c) {
-		errType, _, message := extractSSEErrorFields(statusCode, body, "upstream_error", "Upstream request failed")
+		errType, _, message := ExtractSSEErrorFields(statusCode, body, "upstream_error", "Upstream request failed")
 		DefaultOpenAIErrorOutput().WriteAnthropicStreamingError(c, statusCode, errType, message, true)
 		return
 	}
@@ -122,7 +121,7 @@ func WriteForwardChatError(c *gin.Context, statusCode int, errType, message stri
 func WriteForwardChatErrorBody(c *gin.Context, statusCode int, body []byte) {
 	MarkResponseCommitted(c)
 	if CommittedSSE(c) {
-		errType, code, message := extractSSEErrorFields(statusCode, body, "upstream_error", "Upstream request failed")
+		errType, code, message := ExtractSSEErrorFields(statusCode, body, "upstream_error", "Upstream request failed")
 		DefaultOpenAIErrorOutput().WriteStreamingErrorWithCode(c, statusCode, errType, code, message, true, false)
 		return
 	}
@@ -252,9 +251,10 @@ func WriteForwardPassthroughErrorEnvelope(c *gin.Context, downstreamStatus int, 
 	}
 	// Fixed string fields form the rebuilt client envelope, keeping the upstream
 	// body outside this final presentation while Compact selects its output format.
+	kind := errorpolicy.ClientType(downstreamStatus)
 	body, _ := json.Marshal(gin.H{
 		"error": gin.H{
-			"type":    "upstream_error",
+			"type":    kind,
 			"message": message,
 		},
 	})
@@ -266,7 +266,7 @@ func WriteForwardPassthroughErrorEnvelope(c *gin.Context, downstreamStatus int, 
 	// Downstream keepalives can commit an SSE stream outside Compact; emit a
 	// terminal stream error instead of mutating headers and appending raw JSON.
 	if CommittedSSE(c) {
-		DefaultOpenAIErrorOutput().StreamError(c, downstreamStatus, "upstream_error", message, true)
+		DefaultOpenAIErrorOutput().StreamError(c, downstreamStatus, kind, message, true)
 		return
 	}
 	WriteForwardPassthroughErrorHeaders(c.Writer.Header(), upstreamHeaders)
@@ -286,7 +286,7 @@ func WriteForwardFastPolicyBlocked(c *gin.Context, message string, stop func(*gi
 		return
 	}
 	if CommittedSSE(c) {
-		writeCommittedClientSSEError(c, http.StatusForbidden, "permission_error", "", message)
+		WriteCommittedClientSSEError(c, http.StatusForbidden, "permission_error", "", message)
 		return
 	}
 	c.JSON(http.StatusForbidden, gin.H{"error": gin.H{"type": "permission_error", "message": message}})

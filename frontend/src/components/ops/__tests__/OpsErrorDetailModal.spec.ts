@@ -1,6 +1,7 @@
 import { flushPromises, shallowMount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import OpsErrorDetailModal from '../OpsErrorDetailModal.vue'
+import UpstreamEventStatusFilter from '../UpstreamEventStatusFilter.vue'
 
 // OpsErrorDetailModal.spec.ts exercises evidence disclosure, local recovery, and
 // selection changes through the dialog's public properties and controls.
@@ -259,6 +260,86 @@ describe('OpsErrorDetailModal', () => {
     wrapper.unmount()
   })
 
+  // HTTP response codes alone never make an event code search useful.
+  it('hides event filtering for empty, single and HTTP-only attempt histories', async () => {
+    const records = [errorRecord(10), errorRecord(11)]
+    mocks.listRequestErrorUpstreamErrors
+      .mockResolvedValueOnce({ items: [], total: 0 })
+      .mockResolvedValueOnce({
+        items: [errorRecord(10, { upstream_event_status_code: 429 })],
+        total: 1,
+      })
+      .mockResolvedValueOnce({ items: records, total: 2 })
+    const wrapper = mountDialog()
+    for (const errorId of [1, 2, 3]) {
+      await wrapper.setProps({ errorId })
+      await flushPromises()
+      expect(wrapper.findComponent(UpstreamEventStatusFilter).exists()).toBe(false)
+    }
+    wrapper.unmount()
+  })
+
+  // Keep a way out of an empty result without misreporting an empty history.
+  it('keeps the filter available when no attempts match the event code', async () => {
+    mocks.listRequestErrorUpstreamErrors.mockResolvedValueOnce({
+      items: [errorRecord(10), errorRecord(11, { upstream_event_status_code: 429 })],
+      total: 2,
+    })
+    const wrapper = mountDialog()
+    await flushPromises()
+    wrapper.getComponent(UpstreamEventStatusFilter).vm.$emit('update:modelValue', '413')
+    await flushPromises()
+    expect(wrapper.text()).toContain('noMatchingAttempts')
+    expect(wrapper.getComponent(UpstreamEventStatusFilter).props('modelValue')).toBe('413')
+    wrapper.unmount()
+  })
+
+  // An attempt filter can change while an older page is loading. Keep the
+  // recorded attempt number, discard stale pages and clear on a new request.
+  it('filters attempts independently and keeps their original numbers', async () => {
+    const pending = deferred<unknown>()
+    mocks.listRequestErrorUpstreamErrors
+      .mockResolvedValueOnce({ items: [errorRecord(9)], total: 2, pages: 2 })
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce({
+        items: [
+          errorRecord(10, {
+            attempt_number: 7,
+            upstream_status_code: 200,
+            upstream_event_status_code: 413,
+          }),
+        ],
+        total: 1,
+      })
+    const wrapper = mountDialog()
+    await flushPromises()
+    await wrapper
+      .findAll('button')
+      .find((button) => button.text().includes('loadMoreAttempts'))!
+      .trigger('click')
+    wrapper.getComponent(UpstreamEventStatusFilter).vm.$emit('update:modelValue', '413,422')
+    await flushPromises()
+    expect(mocks.listRequestErrorUpstreamErrors).toHaveBeenLastCalledWith(
+      1,
+      expect.objectContaining({ page: 1, upstream_event_status_codes: '413,422' }),
+      { include_detail: true },
+    )
+    pending.resolve({ items: [errorRecord(11, { provider_name: 'stale provider' })], total: 1 })
+    await flushPromises()
+    const attempts = wrapper.get('[data-testid="upstream-attempts"]')
+    expect(attempts.text()).not.toContain('stale provider')
+    expect(attempts.text()).toContain('#7')
+    expect(attempts.text()).toContain('200')
+    expect(attempts.text()).toContain('413')
+    await wrapper.setProps({ errorId: 2 })
+    await flushPromises()
+    expect(
+      mocks.listRequestErrorUpstreamErrors.mock.lastCall?.[1].upstream_event_status_codes,
+    ).toBeUndefined()
+    expect(wrapper.findComponent(UpstreamEventStatusFilter).exists()).toBe(false)
+    wrapper.unmount()
+  })
+
   // Detail expansion may omit rows that disappeared after the server counted
   // them. Exhausted page metadata must stop pagination and explain the missing
   // records.
@@ -326,8 +407,9 @@ describe('OpsErrorDetailModal', () => {
       errorRecord(1, {
         status_code: 200,
         client_status_code: 200,
-        logical_status_code: 400,
+        logical_status_code: 422,
         upstream_status_code: 200,
+        upstream_event_status_code: 413,
         stream: true,
       }),
     )
@@ -337,7 +419,9 @@ describe('OpsErrorDetailModal', () => {
     expect(liveSummary).toContain('admin.ops.errorDetail.status')
     expect(liveSummary).toContain('200')
     expect(liveSummary).toContain('admin.ops.errorDetail.logicalStatus')
-    expect(liveSummary).toContain('400')
+    expect(liveSummary).toContain('422')
+    expect(liveSummary).toContain('admin.ops.errorLog.upstreamEventStatus')
+    expect(liveSummary).toContain('413')
     expect(liveStreamWrapper.find('[data-testid="historical-client-status-note"]').exists()).toBe(
       false,
     )

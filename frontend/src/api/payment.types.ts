@@ -81,6 +81,7 @@ export interface MethodFeeConfig {
 export interface MethodLimit {
   currency?: string // Payment currency code.
   display_name?: string // Human-readable display name.
+  billing_info_required?: boolean // Older servers always require billing details for Stripe.
   daily_limit: number // Daily payment ceiling.
   daily_used: number // Daily payment consumption.
   daily_remaining: number // Remaining daily allowance.
@@ -229,6 +230,8 @@ export interface ProviderInstance {
 // CreateOrderRequest starts checkout with purchase details and optional provider resume
 // context.
 export interface CreateOrderRequest {
+  expected_pay_amount?: number // Buyer-confirmed total including fees, never used to set prices.
+  expected_currency?: string // Settlement currency of the expected total.
   amount: number // Monetary payment amount.
   payment_type: string // Selected payment method.
   order_type: string // Purchased resource kind.

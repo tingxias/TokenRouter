@@ -1,10 +1,10 @@
 {
   "name": "@tokenflux/tokenrouter-plugin-sdk",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "TokenRouter plugin frontend contracts and build preset",
   "license": "MIT",
   "type": "module",
-  "packageManager": "pnpm@12.9.1",
+  "packageManager": "pnpm@12.30.1",
   "files": [
     "dist",
     "LICENSE",
@@ -22,6 +22,10 @@
     "./dev": {
       "types": "./dist/dev/index.d.ts",
       "import": "./dist/dev/index.js"
+    },
+    "./standalone": {
+      "types": "./dist/standalone.d.ts",
+      "import": "./dist/standalone.js"
     }
   },
   "scripts": {
@@ -38,7 +42,7 @@
   "dependencies": {
     "css-tree": "3.2.1",
     "postcss": "8.5.29",
-    "postcss-selector-parser": "7.1.6"
+    "postcss-selector-parser": "7.1.8"
   },
   "devDependencies": {
     "@types/css-tree": "3.2.0",

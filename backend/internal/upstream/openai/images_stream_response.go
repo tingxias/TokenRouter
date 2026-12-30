@@ -194,7 +194,9 @@ func ReadImagesSSE(ctx context.Context, resp *http.Response, options ImageRespon
 		item := event.Item
 		if len(item.Raw) > 0 {
 			normalized := item.Raw
-			if len(item.Encoded) == 0 {
+			// Buffered consumers own downloads and file validation for both
+			// JSON and SSE. Only public delivery needs inline normalization.
+			if len(item.Encoded) == 0 && (options.Consume == nil || emit != nil) {
 				normalized, err = imageStreamBase64(item, options.FetchImage)
 				if err != nil {
 					return err
@@ -241,9 +243,15 @@ func ReadImagesSSE(ctx context.Context, resp *http.Response, options ImageRespon
 	for !finished {
 		select {
 		case <-ctx.Done():
+			if options.OnInterrupted != nil {
+				options.OnInterrupted()
+			}
 			return result, ctx.Err()
 		case <-idleC:
 			if time.Since(time.Unix(0, lastRead.Load())) >= idle {
+				if options.OnInterrupted != nil {
+					options.OnInterrupted()
+				}
 				return result, imagesProtocolError("Upstream image stream timed out")
 			}
 		case <-heartbeatC:
@@ -253,6 +261,9 @@ func ReadImagesSSE(ctx context.Context, resp *http.Response, options ImageRespon
 				// EOF is accepted only between frames. Retaining a partial JSON event
 				// would otherwise turn a truncated response into a successful image.
 				if len(data) > 0 {
+					if options.OnInterrupted != nil {
+						options.OnInterrupted()
+					}
 					return result, upstream.InvalidImageResponse("Upstream image stream ended within an event")
 				}
 				finished = true
@@ -263,6 +274,9 @@ func ReadImagesSSE(ctx context.Context, resp *http.Response, options ImageRespon
 				return result, failure
 			}
 			if line.err != nil && line.err != io.EOF {
+				if options.OnInterrupted != nil {
+					options.OnInterrupted()
+				}
 				if errors.Is(line.err, context.Canceled) || errors.Is(line.err, context.DeadlineExceeded) {
 					return result, line.err
 				}

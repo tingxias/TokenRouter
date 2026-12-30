@@ -20,14 +20,14 @@
 
 ## 入口族与处理器
 
-`RegisterGatewayRoutes` 在面板 `/api/v1` 之外注册客户端协议入口：
+`app.bindGatewayEndpoints` 绑定处理函数。生产服务和协议实验室共用一份绑定，`RegisterGatewayRoutes` 在面板 `/api/v1` 之外注册协议入口与别名。
 
 | 入口族 | 主要用途 | 处理器分派 |
 | --- | --- | --- |
-| `/v1`，以及裸 `/models`、`/responses` 等兼容别名 | Anthropic Messages、OpenAI Responses/Chat/Embeddings、图片、视频、模型列表和用量 | 进入统一文本、媒体和模型入口，选号后按实际提供商执行 |
-| `/v1beta` | Gemini 原生模型、生成、流式生成和 token 统计 | 按 Google 方式认证后进入 `GeminiNativeHandler` 或 `ModelsHandler` |
+| `/v1`，以及裸 `/models`、`/responses` 等兼容别名 | Anthropic Messages、OpenAI Responses/Chat/Embeddings、图片、视频、模型列表和用量 | 分别绑定对话、计数、推理、生成、模型目录和用量。模型目录与用量走本地查询 |
+| `/v1beta` | Gemini 原生模型、生成、流式生成和 token 统计 | Google 认证后，生成与计数由 `conversation/httpapi` 分派，目录和详情由 `modeldisplay/httpapi` 读取 |
 | `/antigravity/v1`、`/antigravity/v1beta` | 限定 Antigravity 平台的 Claude 和 Gemini 专用入口 | 在上下文写入强制平台，再走通用 handler 和调度 |
-| `/backend-api/codex` | Codex/ChatGPT 风格的 Responses 与 Alpha Search | `TextHandler`、`ResponsesWSHandler` 和 `AuxiliaryHandler`，部分路径有专用认证与路由限制 |
+| `/backend-api/codex` | Codex/ChatGPT 风格的 Responses 与 Alpha Search | POST Responses 进入对话，GET 升级进入 `ws/httpapi`，Alpha 搜索进入 `inference/httpapi` |
 
 - `/v1/messages`、`/v1/responses` 和 `/v1/chat/completions` 共用文本提供商循环；HTTP 路由层不看分组平台，选号后按实际提供商所属平台执行单次调用。媒体与 WS 各自管理资源生命周期。
 - `/antigravity/*` 附加的强制平台过滤在分组回退后仍然生效。
@@ -82,8 +82,8 @@
 5. 模型权限、分组白名单和提供商资格按逐层解析后的对应层模型名判断，客户端别名与最终路由模型区分处理。
 6. 统一文本入口与 Gemini 生成动作在选定提供商后（每次换号重检，Responses WS 每轮同检）依次执行查价与费用保护：
    - 计费模型查价：缺价直接返回本地错误，手动零价放行，见[缺价处理](../domains/routing_and_billing.md#missing_model_pricing)。
-   - 对话费用保护与 Redis 并发软预占：单次超限或额度不足立即中止请求且不切换提供商，见[对话费用保护与并发软预占](../domains/routing_and_billing.md#chat_cost_guard)。
-7. 上游成功后才递增 RPM 软计数并安排用量结算；费用软预占随完成任务交接给后台 worker，并在余额缓存同步扣减后再释放，本地拦截、内容拒绝和上游失败分记各自审计与运维记录。
+   - 对话和明确生图的 API 在转发前按操作选择一次估算。每次换号覆盖同一份 Redis 软预占，长请求与完成队列持续续期。上限或额度拒绝直接终止，详见[API 请求费用保护](../domains/routing_and_billing.md#api_cost_guard)。创作台执行器沿用任务持久化预占。
+7. 上游成功后才递增 RPM 软计数并安排用量结算；费用软预占随完成任务交接给后台 worker，由本地请求或轮次 ID 关联。普通请求与创作台共用付款人资金协调入口，按[资金分配规则](../domains/routing_and_billing.md#usage_settlement)保护其他在途请求，余额缓存同步后即释放普通请求预占，本地拦截、内容拒绝和上游失败分记各自审计与运维记录。
 8. HTTP 200 内的失败事件按实际状态执行提供商策略；HTTP 转换或 WS 桥已执行的健康策略经 `AppliedOpenAIResponseEffects` 传给输出端复用，未传入时由输出端执行终态策略；HTTP 提交、重试窗口与实际输出分开记录。
 9. 响应模型别名恢复仅修改协议元数据，正文原样保留；工具恢复状态按请求与 turn 持有（WS 会话更新时，在途 turn 保持自身状态）。
 
@@ -91,10 +91,12 @@
 
 | 模块 | 职责边界 |
 | --- | --- |
-| `gateway/httpapi`、`gateway/ws` | HTTP/WS 协议适配、同步写入与 Flush、连接与 turn 生命周期 |
+| `gateway/httpapi` | 集中注册路由、公共准入、同步写入与 Flush、心跳和观测 |
+| `gateway/httpapi/exchange` | 使用单个已选目标构建上游请求，调用协议适配并交接响应和收据 |
+| `gateway/ws`、`gateway/ws/httpapi` | 核心分别管理连接租约、轮次和恢复，适配层负责升级、连接池、HTTP 桥接与关闭 |
 | `gateway/conversation`、`gateway/counting`、`gateway/execution` | 对话提供商切换循环、计数预检、请求准备与转换策略 |
 | `gateway/generation`、`gateway/image`、`gateway/video` | 生成的选择与恢复、图片收据、视频任务归属与完成认领 |
-| `gateway/audio`、`gateway/realtime`、`gateway/embedding`、`gateway/search` | 语音、实时会话、向量和搜索的资源管理和计量 |
+| `gateway/audio`、`gateway/realtime`、`gateway/inference`、`gateway/deepseektools/httpapi` | 语音、实时会话、向量、独立 Alpha 搜索与 DeepSeek 工具的资源管理和计量 |
 | `gateway/requeststate`、`gateway/modeltrace` | 报文副本、规范化结果、执行提示、路由状态与响应模型恢复链 |
 | `gateway/provider`、`upstream`、`protocol/{ir,codec,convert}` | 平台凭据与出站策略、上游单次交换、纯协议转换管线 |
 | `gateway/completion`、`gateway/searchtools`、`gateway/moderationflow` | 幂等完成结算、工具模拟与审核完成编排 |
@@ -123,7 +125,7 @@
 2. 从认证缓存或仓储加载 Key、User、Group、Team 及复合映射；加载失败区分不存在、过载、团队生命周期异常和内部错误。
 3. 每次检查 Key 禁用状态、团队 Key 生命周期、成员限额、IP 规则，以及用户是否存在和启用。
 4. 普通 Key 须绑定分组（历史未绑定返回 `GROUP_REQUIRED`）；复合 Key 按请求模型匹配映射生成普通 Key 视图；随后校验最终分组可用性、用户权限并执行 Key 级模型重定向。
-5. 确认分组与提供商成员关系明确；按 `auto`、`subscription` 或 `balance` 确定资金来源，消费入口检查 Key 过期与配额、订阅窗口限额或余额；指定订阅不可用、额度不足或不覆盖最终分组时直接拒绝。
+5. 确认分组与提供商成员关系明确；按 `auto`、`subscription` 或 `balance` 确定资金来源，消费入口检查 Key 过期与配额、订阅窗口限额或余额；指定订阅不可用、额度不足或不覆盖最终分组时直接拒绝。可用余额耗尽时检查钱包冻结，以及自动结算时适用订阅的临时占用。若释放后可以恢复准入，则提示稍后重试。
 6. 写入认证上下文，路由按最终分组 `allowed_protocols` 执行协议门禁后进入 handler；`last_used_at` 更新失败不阻断已认证请求。
 
 特殊入口与准入边界：
@@ -183,7 +185,13 @@ client_model
 <a id="account_selection_and_failover"></a>
 ## 提供商选择与故障转移
 
-HTTP 文本生成统一由 `gateway/conversation` 逐次驱动 `httpapi/textattempt`。请求保留客户端协议、原始正文与已准入的分组路由。每轮按当前候选决定原生或转换路线，使用同一解析目标完成能力复核、查价、费用保护与转发。计数操作不提交生成用量。
+向量与独立 Alpha 搜索在 `inference/httpapi` 准入，再由 `inference.Run` 共享尝试循环。每次释放提供商槽后才报告调度结果，成功的同一份观测用于完成交接。向量请求每次从原始报文重写模型。Alpha 搜索要求分组，准入后只改写一次，保留会话哈希与单独的同号重选预算。重试次数为零时仍要在取得槽位后复核取消和截止时间。Web/X 搜索和工具模拟由 `searchtools` 处理。
+
+独立 Alpha 搜索在换号前按实际派发记录失败。原样交付和管理员规则改写的请求拒绝都不触发调度成功、冷却重置或计费。原生搜索与通过 Responses 执行的托管搜索共用这条规则。
+
+Messages 和 Responses 计数在 `counting/httpapi` 选择目标。Messages 采用只选不占槽的方式，禁止释放其他请求的共享会话。Responses 在带 `previous_response_id` 时校验续接能力，若选择器返回释放函数，在下一次重试前执行。计数只依赖 `TokenCounter` 的出站请求、输出与活动跟踪，不接收独立搜索的认证服务。
+
+HTTP 文本生成统一由 `gateway/conversation` 逐次驱动 `conversation/httpapi`。请求保留客户端协议、原始正文与已准入的分组路由。每轮按当前候选决定原生或转换路线，使用同一解析目标完成能力复核、查价、费用保护与转发。计数操作不提交生成用量。
 
 选择输入包括分组、请求模型、分组映射结果、会话 hash、已失败提供商集合、端点能力和可选强制平台。先处理客户端限制等分组回退，再按最终分组的 `scheduler_type` 选择 `basic` 或 `advanced`；候选覆盖组内所有平台，组外不参与。
 
@@ -228,7 +236,7 @@ Gemini 优先使用显式 CLI 会话，再使用包含来源、系统提示和�
 上游只在发生明确变化时做有界修复，例如凭据刷新、签名清理、工具历史修正、预算重写或切换已配置的目标地址。每个提供商每种修复在同一请求内最多一次。普通 HTTP 失败由执行循环处理，详见[重试与降级](../domains/gateway_policy_controls.md#重试与降级)。
 
 - 退避策略：普通同提供商重试固定等待 500ms；标记为请求级瞬时故障的容量错误按 500ms、1s、2s、4s 指数退避，上限 8s；客户端取消立即打断等待。
-- 冷却与停调：提供商健康模块按错误分类写入临时不可调度；Messages 重试用尽后的冷却跳过请求级瞬时故障和池模式提供商；HTTP 非 2xx 本身不直接停调提供商。
+- 冷却与停调：提供商健康模块按错误分类写入临时不可调度；Messages 重试用尽后的冷却跳过请求级瞬时故障和池模式提供商；HTTP 非 2xx 本身不直接停调提供商。写操作结果未知时另受[写操作重试](../interfaces/gateway_error_policy.md#resource_write_recovery)限制。
 - 同一请求为每个提供商记录最早允许重发的时刻和最早截止时间。`Retry-After` 与上游显式等待取较长值。等待、选号和排队都消耗窗口，拿到资源后必须再次检查。窗口已过时先释放资源，再按剩余预算换号或终止。未派发的尝试不计费。
 - 上游 `503` 已获准换号且候选暂时耗尽时，全请求最多重选一次。只重开退避 2 秒后仍在有效窗口内的临时 `503` 候选。若只有一个候选且要求 30 秒后重试，直接结束本次恢复。保留其他排除、健康门禁、会话归属和已耗预算，取消立即打断等待。
 - 粘性绑定只影响选号与会话复用，换号后的用量遵循[客户端用量与缓存](../interfaces/protocol_capabilities.md#client_usage_cache)规则。
@@ -251,6 +259,9 @@ Gemini 优先使用显式 CLI 会话，再使用包含来源、系统提示和�
 - 非流式有界读取：Images 使用[图片专用容量](../interfaces/configuration.md#image_response_limits)，其他路径 `infra/httpclient` 默认上限 128 MiB（多读 1 字节判超限并保留原错误链），超限时记录 Ops 并输出对应协议 502；读取函数不关响应体，重试和取消由执行链决定。
 
 ### 流式输出与重试窗口
+
+- 原生流式请求按上游正文选择读取方式。声明为 JSON 的兼容端点若实际发送 SSE，保留增量读取。上游返回完整 JSON 时，恢复客户端模型和工具名称，再按客户端协议生成 SSE。心跳后的业务正文也必须使用协议帧，计量只采集一次。
+- Chat 在完整 SSE 事件可判断后才写出具名事件头。已经交付内容后遇到错误，先采集同帧用量。随后仅在有限时间和字节预算内读取尾帧，保留最后一份有效的累计用量。禁止继续交付新内容或重放。
 
 - 不可逆点：调用上游前通过 `HeartbeatAdjustedWrittenSize` 记录扣除全部心跳后的写出字节数；一旦写出实际业务内容，不可换提供商（防止拼出损坏流），已记录的心跳不算业务输出。
 - 前导帧暂存与延迟提交：流式转换读取器延迟至首个实际输出帧写出时提交响应头，并在首个 `Semantic == true` 帧或不可重试终态到达前暂存非语义前导帧与待判 `error` 帧，为空完成、静默拒答和紧随其后的可重试错误保留切号窗口。
@@ -307,7 +318,9 @@ Gemini 优先使用显式 CLI 会话，再使用包含来源、系统提示和�
 ### 采集与中断规则
 
 - 计费桶与价卡继承：统一文本保留上游 usage 的 5 分钟和 1 小时缓存创建分桶及 Speed，缓存读取只扣一次；用户售价与提供商成本分算，价卡按"分组价 -> 共享价 -> 内置价"继承；记录平台取实际执行提供商。
+- 文本执行以完成资格区分未完成、部分完成与完成。用量是否有效、是否已有实际工作和是否允许重放分开判断。有效零用量不会独自关闭重试窗口。已确认的图片与模型估算的图片数量分别处理。无结果时不记录调度成功或重新绑定粘性。
 - 中断部分用量：Anthropic 网关、OpenAI 兼容 Messages/Responses/Chat 以及跨协议转换的 Gemini 请求在终止事件前中断时，只要随错返回部分结果，仍提交已观测 usage（原生 Gemini 流式报错与无结果尝试不记）；`UpstreamFailoverError` 不带部分结果，重试成功只计费一次。
+- Responses WS 的 HTTP 桥接和连接池在轮次中断时保留已观测的有效 token、成图或搜索收据。只对最终未重放的轮次提交一次用量，连接错误仍走失败处理。预热、缺少收据的失败和已由风险策略处理的中断不重复提交。
 - 转换流客户端断开排空：各上游族合并流式转换读取器在客户端写失败后停止下游输出，在有界读超时内继续消费上游流以采集末尾终态 token 用量。
 - OpenAI OAuth 图片中断：HTTP 成功后若上游 body 传输中断，仅在未写出实际图片内容前（JSON keepalive 空白不算）按 502 进入提供商策略和 failover；客户端取消、deadline、响应体超限及首字节后中断不换号。
 

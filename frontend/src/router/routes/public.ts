@@ -177,16 +177,6 @@ export const publicRoutes: RouteRecordRaw[] = [
     },
   },
   {
-    path: '/key-usage',
-    name: 'KeyUsage',
-    component: () => import('@/views/KeyUsageView.vue'),
-    meta: {
-      requiresAuth: false,
-      allowedInBackendMode: true,
-      title: 'Key Usage',
-    },
-  },
-  {
     path: '/legal/:documentId',
     name: 'LegalDocument',
     component: () => import('@/views/public/LegalDocumentView.vue'),
@@ -202,7 +192,7 @@ export const publicRoutes: RouteRecordRaw[] = [
 export const notFoundRoute: RouteRecordRaw = {
   path: '/:pathMatch(.*)*',
   name: 'NotFound',
-  component: () => import('@/views/NotFoundView.vue'),
+  component: () => import('@/views/plugin/PluginRouteView.vue'),
   meta: {
     title: '404 Not Found',
   },

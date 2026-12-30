@@ -51,14 +51,15 @@ type VersionSnapshot struct {
 
 // Installation combines current release state with availability, limits, and history.
 type Installation struct {
-	VersionSnapshot                  // current accepted release snapshot
-	PluginID        string           // publisher-qualified installation identity
-	Previous        *VersionSnapshot // optional complete rollback snapshot
-	Enabled         bool             // desired runtime availability flag
-	Limits          json.RawMessage  `json:"limits,omitempty"` // administrator capability quota configuration
-	InstalledAt     time.Time        // first installation creation time
-	UpdatedAt       time.Time        // latest persisted installation change
-	UpdatedBy       *int64           // administrator responsible for latest change
+	PageLocations   map[string]PageLocation // installation-level overrides, independent of rollback snapshots
+	VersionSnapshot                         // current accepted release snapshot
+	PluginID        string                  // publisher-qualified installation identity
+	Previous        *VersionSnapshot        // optional complete rollback snapshot
+	Enabled         bool                    // desired runtime availability flag
+	Limits          json.RawMessage         `json:"limits,omitempty"` // administrator capability quota configuration
+	InstalledAt     time.Time               // first installation creation time
+	UpdatedAt       time.Time               // latest persisted installation change
+	UpdatedBy       *int64                  // administrator responsible for latest change
 	// LocalDirectory is populated only by the development source and never written to installation storage or removed by package cleanup.
 	LocalDirectory string
 }
@@ -83,6 +84,12 @@ type IndexSource struct {
 
 // InstallationStore persists desired plugin state and optional business-data removal.
 type InstallationStore interface {
+	// KVStorage returns a single namespace's durable counters and policy.
+	// Never-installed development plugins share the same ID-based storage.
+	KVStorage(context.Context, string) (KVStorage, error)
+	// SetKVQuota updates both ceilings without modifying counters or permissions.
+	// The manager serializes this operation with uninstall and replacement.
+	SetKVQuota(context.Context, string, KVQuota, int64) (KVStorage, error)
 	// List returns independently decoded installation records ordered by plugin ID.
 	List(context.Context) ([]Installation, error)
 	// Get returns one installation or ErrPluginNotFound without mutating runtime state.

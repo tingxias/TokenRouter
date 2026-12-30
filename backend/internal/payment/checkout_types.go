@@ -12,7 +12,9 @@ import "time"
 
 // CreateOrderRequest supplies buyer, product, channel, and client context for checkout.
 type CreateOrderRequest struct {
-	UserID int64 // checkout buyer identity
+	UserID            int64    // checkout buyer identity
+	ExpectedPayAmount *float64 // optional buyer-confirmed charge including fees
+	ExpectedCurrency  string   // currency of the confirmed charge
 	// Amount supplies the balance payment base before fees and the
 	// recharge multiplier. Subscription checkout takes the selected plan
 	// price instead, so this request field is not its authoritative price.
@@ -35,9 +37,8 @@ type CreateOrderRequest struct {
 	// uses Amount and the configured recharge multiplier for its credit.
 	OrderType string // purchased entitlement type
 	PlanID    int64  // selected subscription plan
-	// BillingInfo is normalized and validated for Stripe checkout with
-	// the buyer email as a possible fallback. Other selected providers
-	// discard this invoice input before their create-payment call.
+	// BillingInfo is validated for invoiced Stripe orders. All other
+	// checkouts discard it before persistence and provider invocation.
 	BillingInfo *BillingInfo // supplied invoice identity
 	Locale      string       // requested display language
 }

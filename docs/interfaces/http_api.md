@@ -11,9 +11,9 @@
 - [认证与安全机制](#认证与安全机制)：各类凭据的授权范围与外部支付管理集成。
 - [关键业务接口约定](#关键业务接口约定)：
   - [身份登录与 One Tap](#身份登录与-one-tap)、[API Key 结算策略](#api-key-结算策略)、[API Key 凭据轮换](#api_key_rotation)。
-  - [Codex 模型发现](#codex_model_discovery)、[分组协议、价格与路由策略](#分组协议价格与路由策略)、[提供商管理、测试与调度诊断](#提供商管理测试与调度诊断)、[创作台接口与管理设置](#创作台接口与管理设置)。
-  - [支付管理恢复](#payment_admin_recovery)、[用户专属充值倍率与下单校验](#personal_recharge_multiplier_api)、[订阅自助撤销](#subscription_self_revoke_api)、[使用记录后台导出与统计筛选](#usage_export_tasks_api)。
-  - [公告接口](#announcement_api)、[社交分享封面](#social_share_image)、[站点页面](#site_pages)、[备份与系统维护](#备份与系统维护)、[SystemOne 与 MCP OAuth 入口](#systemone-与-mcp-oauth-入口)。
+  - [Codex 模型发现](#codex_model_discovery)、[DeepSeek 搜索](#deepseek_search)、[分组协议、价格与路由策略](#分组协议价格与路由策略)、[提供商管理、测试与调度诊断](#提供商管理测试与调度诊断)、[创作台接口与管理设置](#创作台接口与管理设置)。
+  - [支付管理恢复](#payment_admin_recovery)、[用户专属充值倍率与下单校验](#personal_recharge_multiplier_api)、[自动汇率与报价确认](#payment_quote_confirmation)、[订阅自助撤销](#subscription_self_revoke_api)、[使用记录后台导出与统计筛选](#usage_export_tasks_api)、[用户仪表盘趋势](#user_dashboard_trend)。
+  - [公告接口](#announcement_api)、[站点图标](#site_favicon)、[社交分享封面](#social_share_image)、[站点页面](#site_pages)、[备份与系统维护](#备份与系统维护)、[SystemOne 与 MCP OAuth 入口](#systemone-与-mcp-oauth-入口)。
 - [面板命令幂等](#write_idempotency)：幂等键构成、重放、冲突和存储故障策略。
 - [响应、错误与性能计时](#response_errors)：面板 envelope、协议错误格式与 `usage_logs.timings` 指标口径。
 - [请求关联](#请求关联)：本地请求 ID 透传、资金去重与诊断查询。
@@ -23,7 +23,7 @@
 
 ## 全局入口与中间件
 
-主 HTTP 服务在单个 Gin 引擎上安装公共中间件，并按 `common -> auth -> user -> admin -> plugin -> gateway -> payment -> page` 顺序挂载各模块路由。全局中间件执行顺序如下：
+主 HTTP 服务在单个 Gin 引擎上安装公共中间件，并按 `common -> public -> auth -> user -> admin -> plugin -> gateway -> payment -> page` 顺序挂载各模块路由。全局中间件执行顺序如下：
 
 ```text
 RequestLogger
@@ -49,6 +49,7 @@ RequestLogger
 | --- | --- | --- |
 | `/health`、`/setup/status` | 无 | `server`：进程健康检查和正常模式下的 setup 状态 |
 | `/api/event_logging/batch` | 无 | 兼容 Claude Code 遥测的空接收端，固定返回成功 |
+| `/favicon.ico`、`/api/v1/settings/*` | 无（设置组按 IP 限流） | `site`、`notification`：站点图标、公开设置、分享封面、法律文本及邮件退订，见[站点图标](#site_favicon) |
 | `/api/v1/auth/*` | 大多公开；账户管理子流程按路由要求 JWT 或短期状态 | `identity`：注册、登录、刷新、找回密码、OAuth、Passkey 登录和身份补全 |
 | `/api/v1/user/*`、`/keys`、`/team`、`/groups`、`/subscriptions`、`/redeem` 等 | 用户 JWT | `identity`、`team`、`apikey`、`billing`、`usage`：用户面板资源、团队、Key、用量和权益 |
 | `/api/v1/marketplace/models`、`/api/v1/marketplace/stats`、`/api/v1/marketplace/groups/:group_id/models/metrics` | 无（运行指标附公开 IP 限流） | `routing`：公开模型分组、首页汇总与按需模型运行指标 |
@@ -171,6 +172,23 @@ RequestLogger
 
 客户端标识只参与格式协商。清单不代理上游，`/backend-api/codex/models` 保留 404。
 
+<a id="deepseek_search"></a>
+### DeepSeek 搜索
+
+`POST /v1/tools/search` 与 `POST /tools/search` 接受[官方 Search API](https://api-docs.deepseek.com/zh-cn/api/search/) 的 JSON 请求。分组与提供商均须启用 `deepseek_search`，使用普通 Key，无需 `model`。三种模式共享[计费与故障转移规则](../domains/routing_and_billing.md#deepseek_tools_pricing)。
+
+| `type` | 检索条件 | `results[].content` |
+| --- | --- | --- |
+| `text`（默认） | 必填 `query`，不接受 `image` | 网页正文字符串 |
+| `text_to_image` | 必填 `query`，不接受 `image` | 按原顺序排列的图文分段数组 |
+| `image_to_image` | 必填 `image`，可省略辅助 `query` | 同上 |
+
+- `query` 提供时为 1 至 10000 个 Unicode 字符，不能全为空白。`ori_question` 可省略或为 `null`，提供文本时长度相同。搜索词、原问题和查询图片一并参与[内容审核](../domains/content_moderation.md#content_moderation_decision_pipeline)。
+- `count` 为 1 至 50 的整数，默认 10。`localization` 指定本地化 IP，`need_content` 默认关闭，此时正文为空字符串或空数组。搜索参数（含 `image` 和 `region` 子字段）须使用规定的大小写，重名或拼写大小写冲突在审核前拒绝。合法请求按原始字节转发，包括未识别扩展字段。
+- 图片来源二选一。`image.url` 为包含主机、不带凭据的 HTTP(S) 地址，最多 8192 字符，由上游获取。`image.base64` 使用不含 Data URL 前缀的标准 Base64。图片限 32 MiB，JPEG、PNG、GIF（首帧）或 WebP，宽高分别为 10 至 8192 像素。
+- 可选 `image.region` 使用 0 至 1 的相对坐标。缺省 `x_min`、`y_min` 为 0，`x_max`、`y_max` 为 1。右边界和下边界须分别大于左边界和上边界。网关只校验参数，裁剪由上游完成。
+- 响应保留 `type`、来源页、`image` 和图文分段。`image.url` 与 `image.thumbnail_url` 可能为 `null`，临时链接按[官方指南](https://api-docs.deepseek.com/zh-cn/guides/search/)原样使用，有效期 7 天，访问无需 Key。原站的 `originurl` 可能缺失或不可访问。
+
 ### 分组协议、价格与路由策略
 
 - 分组协议：分组无 `platform`、`is_default` 及平台筛选；用 `allowed_protocols`、`protocol_fallbacks`（缺键=自动、空数组=仅原生、非空=有序目标）与 `responses_image_policy`，提供商用 `credentials.upstream_protocols`。
@@ -215,7 +233,8 @@ RequestLogger
 | `model_id`、`prompt`、`mode` | `text` 与 `image` 使用自定义 `prompt`；DeepSeek 独立工具无需 `model_id`；OpenAI `mode` 的 `compact`/`legacy_compact` 为固定载荷测试，忽略提示词且不改能力开关 |
 | `test_type` | 取值 `text`/`image`/`decision`（兼容旧别名 `test_mode`；未传时旧调用按模型名判断） |
 | `protocol` | OpenAI API Key 可选 `responses`/`chat_completions`，OAuth 仅 `responses`；Kimi、Zhipu、DeepSeek 可选已启用 `chat_completions`/`anthropic`/`responses`，DeepSeek 另支持已启用 `deepseek_{search,fetch,ocr,tts,asr}`；其他平台携带即拒绝 |
-| `deepseek_tool` | DeepSeek 工具专用，支持可选 `purpose`、`voice_id`、`file_base64`、`file_name`、`mime_type`；未传文件时发送内置示例 PNG/WAV |
+| `deepseek_tool` | DeepSeek 工具专用，支持可选 `purpose`、`voice_id`、`file_base64`、`file_name`、`mime_type`；OCR/ASR 未传文件时发送内置示例 PNG/WAV |
+| `deepseek_tool.search_type` | 选择[搜索模式](#deepseek_search)，以 `prompt` 传搜索词，可设 `need_content`。以图搜图可传 `image_url` 或 `file_base64` 以及 `region`，两种来源均省略时使用示例 PNG，空提示词不补查询。测试上传限 10 MiB |
 | 事件与状态影响 | 图片走 `image`、TTS 走 `audio`、文字与工具摘要走 `content`，无对应图片端点返回流式错误事件；不保存为能力探测状态，但认证错误、限流与额度观测照常记录 |
 
 - 高级调度评分诊断（仅管理员，不占并发槽、不写粘性，不返回凭据、代理认证、session hash 和上游响应）：
@@ -274,9 +293,18 @@ RequestLogger
 | 接口或校验项 | 字段与错误码约束 |
 | --- | --- |
 | `GET /api/v1/payment/checkout-info` | 需用户 JWT，返回 `base_currency`、`exchange_rates`、`min_amount`、`max_amount`、`balance_recharge_multiplier`、`default_balance_recharge_multiplier` 与可空 `user_balance_recharge_multiplier` |
+| Stripe 账单信息 | `methods.stripe.billing_info_required` 为 `false` 时省略 `billing_info`，旧响应缺字段时仍要求填写。若下单时已重新开启开票，缺少信息返回 `BILLING_INFO_REQUIRED`，页面恢复表单。开票邮箱无效或为占位地址时返回 `BILLING_EMAIL_INVALID`。见 [Stripe 自动开票](../domains/payments_and_entitlements.md#stripe_invoices)。 |
 | `order_type` | 省略或空串表 `balance`，其余仅接受 `subscription`，未知值返回 `INVALID_CHECKOUT_ORDER_TYPE` |
 | 跨币种汇率 | 缺少正数汇率返回 `PAYMENT_CURRENCY_RATE_MISSING`（`metadata` 含 `from_currency`、`to_currency`、`base_currency`） |
 | 折算与到账金额 | 正数本金折算为零返回 `INVALID_AMOUNT`；余额到账舍入为零、非有限或 `>= 1e12` 返回 `INVALID_CREDITED_AMOUNT` |
+
+<a id="payment_quote_confirmation"></a>
+### 自动汇率与报价确认
+
+- `GET/PUT /api/v1/admin/payment/config` 的 `exchange_rate_auto_currencies` 省略保留、`[]` 清空，基准切换时须重设。`exchange_rates` 替换手动行；保留自动列表中的报价由服务器维护。GET 另返回只读 `exchange_rate_sync_state`。综合设置使用同名字段加 `payment_` 前缀。
+- `POST /api/v1/admin/payment/exchange-rates/sync` 无请求体，使用已保存配置。MCP 操作 `payment.exchange_rates.sync` 需要浏览器确认。成功响应含 `base_currency`、`exchange_rates`、自动列表与状态。逐币种失败读状态中的 `error`；开关关闭或没有自动币种返回 400，抓取期间配置变化返回 409。
+- `POST /api/v1/payment/orders` 可同时提交 `expected_pay_amount`（含手续费的实付金额）与 `expected_currency`。仅用于比较，未提交两项的旧客户端沿用原行为。微信 OAuth 续接保留原确认值，移动端二维码重试使用同一报价。
+- 按渠道精度比较后实付金额或币种不同，创建订单前返回 `409 PAYMENT_QUOTE_CHANGED`。购买页刷新 `checkout-info` 并重新展示，等待买家再次确认，不自动提交。同步规则见[自动结算汇率](../domains/payments_and_entitlements.md#automatic_exchange_rates)。
 
 <a id="subscription_self_revoke_api"></a>
 ### 订阅自助撤销
@@ -307,6 +335,13 @@ RequestLogger
 - `points` 按本地时间升序返回有记录的 `bucket`，小时格式为 `YYYY-MM-DD HH:00`，日格式为 `YYYY-MM-DD`。无流量时段省略，未观测的指标均值为 `null`，实测零值保留。
 - `avg_ttft_ms` 按各记录冻结的首包或首字模式统计，`avg_duration_ms` 统计含非流式的上游尝试耗时，`avg_tps` 对[单次输出速度](#response_errors)求算术平均。各自分母为 `ttft_sample_count`、`duration_sample_count` 和 `tps_sample_count`，均值保留一位小数。
 
+<a id="user_dashboard_trend"></a>
+### 用户仪表盘趋势
+
+`GET /api/v1/usage/dashboard/trend` 默认只返回各时段总量。`include_model_breakdown=true` 时，`trend` 各桶附带 `by_model` 数组，按内部请求模型列出该桶的 `model`、`requests`、`total_tokens` 和 `actual_cost`。Token 总量含输入、输出、缓存创建和缓存读取。不返回上游模型或提供商成本。无记录的桶或模型省略。
+
+分项与总量共用用户及其拥有团队的可见范围、筛选和时间边界，按[组合查询规则](../operations/pre_aggregation.md#query_routing_and_fallback)在同一次查询内汇总。整段时间的模型排行仅用于选择展示的模型，不能按全期占比反推时段明细。
+
 <a id="announcement_api"></a>
 ### 公告接口
 
@@ -314,6 +349,13 @@ RequestLogger
 
 - 定向与归档：`site` 负责定向条件校验、余额和有效订阅匹配、起止时间、已读及到期归档；管理员查询前先归档过期公告，归档失败直接返回错误。
 - 兼容约定：起止时间省略保留原值、传零值清空，分页排序和 JSON 格式保持兼容；重复标记已读保留首次读取时间。
+
+<a id="site_favicon"></a>
+### 站点图标与抓取规则
+
+- `GET/HEAD /api/v1/settings/favicon` 继承公开设置的 IP 限流，无需登录。返回当前站点 192 × 192 PNG，携带 `nosniff`、内容 ETag 与 `Cache-Control: public, no-cache`，支持条件请求和 304。
+- 自定义 Logo 尚无匹配图标时返回 404，读取失败时返回错误，两者都用 `no-store`。首页直接声明可用图片地址，选择规则见[站点图标配置](configuration.md#site_favicon)。`GET/HEAD /favicon.ico` 以 302 跳转至图标接口，跳转响应使用 `no-store`。
+- 首次安装向导使用内置 PNG，无需读取数据库。内嵌站点的 `/robots.txt` 返回 UTF-8 纯文本，默认允许抓取。部署者可用 `data/public/robots.txt` 覆盖，需确保允许抓取首页和实际图标地址。
 
 <a id="social_share_image"></a>
 ### 社交分享封面
@@ -381,10 +423,10 @@ RequestLogger
 - 分组禁用客户端协议时，在提供商选择、计费、重试和 fallback 之前返回 403 并记录 `LocalPolicyDenied`。模型列表 GET 不受生成协议开关限制。
 - 错误响应隐去上游凭据、代理 URL、原始 service account、数据库错误和未脱敏请求正文。流式响应一旦开始，无法再写普通 JSON 错误，只能按流协议结束或发送协议允许的错误事件。
 
-<a id="chat_cost_errors"></a>
-### 对话费用保护拒绝
+<a id="api_cost_errors"></a>
+### API 请求费用保护拒绝
 
-仅[对话费用保护](../domains/routing_and_billing.md#chat_cost_guard)在转发前拦截的下列四类请求使用英文金额提示，并以 `No charges were incurred.` 结尾。普通 RPM、其他资金准入、服务故障和已经转发的请求均不附加该提示。
+[API 请求费用保护](../domains/routing_and_billing.md#api_cost_guard)在首次转发前拦截下列四类请求时，英文金额提示以 `No charges were incurred.` 结尾。换号后的拒绝、普通 RPM、其他资金准入和服务故障不附加该提示。明确生图时建议减少张数、降低分辨率或画质。
 
 | HTTP | 错误码 | 提示内容 |
 | --- | --- | --- |
@@ -393,6 +435,8 @@ RequestLogger
 | 403 | `insufficient_estimated_quota` | 预估费用与可用额度，建议缩短对话或充值，自动结算另建议购买订阅 |
 | 403 | `insufficient_subscription_quota` | 预估费用与指定订阅剩余额度，建议缩短对话或切换订阅，符合条件的本人另提示可在面板撤销 |
 
+- Images 换号后若因费用保护被拒，已发送 JSON 空白保活的请求仍以 JSON 错误对象结束。已开始 SSE 的请求发送错误事件。均保留已提交的 HTTP 状态，在监控中记录原本要返回的状态。
+- 请求尚未估价时，如果鉴权发现仅因任务预占而没有可用额度，标准入口返回 429 和 `CONCURRENT_COST_LIMIT_EXCEEDED`，不附带金额。
 - 金额使用站点余额单位的英文显示名，缺少译文时回退到站点原文。默认两位小数，小额和相近的费用按需提高精度。不披露透支容忍值或估算系数。
 - OpenAI 与 Anthropic 在 `error.code` 返回错误码。已提交的 SSE 保留 HTTP 状态，Responses 使用 `response.failed` 的 `response.error`，Chat 与 Messages 使用 `event: error`。
 - Gemini 原生与转换路径保留 Google 数值 `error.code` 与 `status`，在 `error.details` 的 `google.rpc.ErrorInfo` 中提供大写 `reason` 和原码 `metadata.code`，流式为纯 data 帧。
@@ -412,6 +456,8 @@ RequestLogger
 | 首次准入分解 | `request_body_read_ms`、`preprocess_ms`、`user_slot_wait_ms`、`provider_slot_wait_ms`、`retry_provider_slot_wait_ms`、`provider_slot_acquired_ms` | 分解首次准入前耗时：原始 body 读取才计入 `request_body_read_ms`，容量检查执行时间归 `preprocess_ms`，等待只统计检查间排队，`retry_provider_slot_wait_ms` 单列后续重试等待。`provider_slot_acquired_ms` 是首次取得槽位的时刻，不可与连接、发送、响应和输出事件作时长相加。 |
 | 准入冻结标记 | `timing_admitted` | 启用 HTTP 文本计时的请求（含原生 Gemini 和 Antigravity 专用入口）在取得槽位后、粘性绑定和上游执行前记录准入，首次置为 `1` 并冻结四段耗时与槽位时刻，重试不移动；始终未取得槽位保持 `0` 且无槽位时刻。 |
 | 可选细分子阶段与载荷体积 | `request_raw_bytes`、`request_decoded_bytes`、`request_compressed`、`upstream_request_bytes`；`request_body_decode_ms`、`ingress_validate_ms`、`bootstrap_ms`、`moderation_extract_ms`、`moderation_external_ms`、`session_ms`、`scheduler_select_ms`、`provider_prepare_ms` | 按实际路径附带于 `detailed_timing` 和失败阶段快照。`request_decoded_bytes` 为解压与宽容 JSON 规范化后字节，`request_compressed` 为 `0`/`1`，`upstream_request_bytes` 为当次上游实际发送字节。准入前子阶段属 `preprocess_ms` 细分，`provider_prepare_ms` 为取得槽位后至上游交换开始前的报文准备耗时，均不改变前述四段准入耗时求和关系。 |
+| 出站压缩 | `upstream_request_original_bytes`、`upstream_request_compressed`、`upstream_request_zstd_level`、`upstream_request_compression_ms` | 压缩前 JSON 字节数和是否采用（0/1）。仅在尝试编码时记录等级和编码耗时，未采用结果也计时。耗时属于请求准备工作，不重复计入总耗时。历史缺失不补零。 |
+| 压缩结果 | `upstream_request_compression_status` | 管理端与失败快照保存数字，CSV 导出对应名称。1 disabled、2 below_threshold、3 busy、4 memory_limit、5 no_gain、6 encode_error、7 compressed、8 canceled。仅 7 发送压缩正文，8 表示编码前已取消。 |
 | 下游交付时刻 | `first_visible_output_ms`、`first_downstream_flush_ms` | 分别表示成功写入最终下游 writer 和包含上游事件的首次 HTTP Flush（可由元数据触发）；二者不证明客户端已收到或渲染，本地错误与排队心跳不建立。 |
 
 内容判定与 TPS 计算规则：

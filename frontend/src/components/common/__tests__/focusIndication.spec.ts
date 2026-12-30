@@ -16,8 +16,8 @@ import {
 // dropdown triggers indicate focus. Pointer clicks on buttons and triggers must
 // leave no ring around the control, so those recipes draw focus only through
 // focus-visible outline utilities that browsers apply during keyboard navigation.
-// Text fields mark focus by strengthening their border, and no recipe draws an
-// outer ring halo. Parsed styles and templates cover static rules, while a
+// Editable fields show the caret without changing their resting border or fill.
+// Parsed styles and templates cover static rules, while a
 // mounted group selector exercises the optional search field and its results.
 
 // KEYBOARD_OUTLINE lists the utilities that draw the keyboard-only focus outline.
@@ -55,8 +55,8 @@ function pointerFocusTokens(tokens: string[]): string[] {
   return tokens.filter((token) => /(^|:)focus:/.test(token) || /(^|:)active:scale/.test(token))
 }
 
-// haloTokens returns ring utilities under any variant prefix. Shared controls draw
-// focus and open states with borders or outlines, so any ring token is a halo.
+// haloTokens returns ring utilities under any variant prefix. Shared controls
+// use a keyboard outline for triggers and a fill for open panels.
 function haloTokens(tokens: string[]): string[] {
   return tokens.filter((token) => /(^|:)ring(-|$)/.test(token))
 }
@@ -75,38 +75,36 @@ describe('focus indication', () => {
   })
 
   // Editable fields and composite editors can stay hovered after a click.
-  // Only an idle field changes its fill. Focus retains the stronger border.
+  // Only an idle field changes its fill, with no separate focus treatment.
   it.each([
-    ['.input', '.input:read-write:hover:not(:focus)', '.input:where(:focus-visible)'],
-    [
-      '.input-frame',
-      '.input-frame:hover:not(:disabled, [readonly], :focus-within)',
-      '.input-frame:focus-within',
-    ],
-  ])('separates hover fill from focus borders for %s', (base, hover, focus) => {
+    ['.input', '.input:read-write:hover:not(:focus)'],
+    ['.input-frame', '.input-frame:hover:not(:disabled, [readonly], :focus-within)'],
+  ])('restores the resting appearance of %s when focused', (base, hover) => {
     const style = postcss.parse(readSource('style.css'))
-    expect(cssRules(style, base).flatMap(applyTokens)).toEqual(
+    const tokens = cssRules(style, base).flatMap(applyTokens)
+    expect(tokens).toEqual(
       expect.arrayContaining(['border-black/8', 'dark:border-dark-600', 'duration-fast']),
     )
+    expect(tokens.filter((token) => token.includes('focus'))).toEqual([])
     expect(cssRules(style, hover).flatMap(applyTokens)).toEqual(['bg-surface-hover'])
-    expect(cssRules(style, focus).flatMap(applyTokens)).toEqual([
-      'border-black/[0.22]',
-      'dark:border-dark-400/80',
-    ])
+    const focusSelectors: string[] = []
+    style.walkRules(/:focus/, (rule) => {
+      for (const selector of rule.selectors) {
+        if (selector.startsWith(`${base}:`) && selector.includes(':focus')) {
+          focusSelectors.push(selector)
+        }
+      }
+    })
+    expect(focusSelectors).toEqual([hover])
   })
 
   // A keyboard user can focus a trigger without opening it. Preserve its
   // outline and keep validation borders visible when entering an invalid field.
-  it('marks field focus with borders and trigger focus with the keyboard outline', () => {
+  it('preserves validation borders and keyboard outlines on triggers', () => {
     const style = postcss.parse(readSource('style.css'))
     expect(cssRules(style, '.input').flatMap(applyTokens)).toContain('outline-none')
     expect(cssRules(style, '.input-error').flatMap(applyTokens)).toEqual(
-      expect.arrayContaining([
-        'border-red-500',
-        'dark:border-red-500',
-        'focus-visible:border-red-500',
-        'dark:focus-visible:border-red-500',
-      ]),
+      expect.arrayContaining(['border-red-500', 'dark:border-red-500']),
     )
     expect(cssRules(style, '.input-trigger').flatMap(applyTokens)).toEqual(
       expect.arrayContaining(KEYBOARD_OUTLINE),
@@ -119,7 +117,7 @@ describe('focus indication', () => {
   })
 
   // A dropdown can stay open after the pointer leaves its trigger. Each
-  // trigger must expose the open state to the shared border rule and assistive technology.
+  // trigger must expose its state to the shared fill rule and assistive technology.
   it.each([
     'components/common/Select.vue',
     'components/common/DateRangePicker.vue',
@@ -152,8 +150,22 @@ describe('focus indication', () => {
     expect(haloTokens(tokens)).toEqual([])
   })
 
-  // The group search and results form a single control. Removing the search
-  // field should leave the plain list without a text input focus border.
+  // The same editable field rules apply to search and settings forms.
+  it.each([
+    'components/common/SearchInput.vue',
+    'components/common/RequestIdSearch.vue',
+    'views/admin/ops/components/OpsSettingsDialog.vue',
+  ])('%s uses the shared input surface', (path) => {
+    const fields = parseVue(path).elements.filter((el) => el.tag === 'input')
+    expect(fields.length).toBeGreaterThan(0)
+    for (const field of fields) {
+      expect(classes(field)).toContain('input')
+      expect(classes(field).filter((token) => token.includes('focus'))).toEqual([])
+    }
+  })
+
+  // The group search and results form a single control. The search frame
+  // should not gain a stronger border while typing.
   it('frames the search field and results only when group search is available', async () => {
     const wrapper = mount(GroupSelector, {
       props: { groups: [], modelValue: [], searchable: true },
@@ -170,8 +182,7 @@ describe('focus indication', () => {
     wrapper.unmount()
   })
 
-  // Both callback origins have a fixed suffix. Focusing the editable part
-  // should mark the complete address, including the path on narrow screens.
+  // The editable origin and fixed path share a frame even on narrow screens.
   it('shares one border across each payment callback origin and its fixed path', () => {
     const { elements, styles } = parseVue('components/admin/payment/PaymentProviderDialog.vue')
     const urls = elements.filter((element) => classes(element).includes('callback-url'))

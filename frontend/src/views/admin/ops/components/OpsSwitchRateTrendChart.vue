@@ -4,7 +4,6 @@ import { useI18n } from 'vue-i18n'
 import {
   Chart as ChartJS,
   CategoryScale,
-  Filler,
   Legend,
   LineElement,
   LinearScale,
@@ -15,32 +14,20 @@ import {
 import { Line } from 'vue-chartjs'
 import type { OpsThroughputTrendPoint } from '@/api/admin/ops.types'
 import type { ChartState } from '../types'
+import { trendLegend, trendSeries } from '../utils/opsTrend'
 import { formatHistoryLabel, sumNumbers } from '../utils/opsFormatters'
 import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import ChartSkeleton from '@/components/common/ChartSkeleton.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
 import { externalTooltipHandler, hideExternalTooltip } from '@/utils/chartExternalTooltip'
-import {
-  useChartTheme,
-  CHART_TICK_FONT_SIZE,
-  CHART_LEGEND_FONT_SIZE,
-} from '@/composables/useChartTheme'
+import { useTrendChart } from '@/components/charts/useTrendChart'
 
 // OpsSwitchRateTrendChart.vue plots provider switch counts divided by request
 // counts for each history bucket. Buckets with no requests use zero, and the
 // chart keeps the ratio in switches per request rather than converting it into a
 // percentage.
 
-ChartJS.register(
-  Title,
-  Tooltip,
-  Legend,
-  LineElement,
-  LinearScale,
-  PointElement,
-  CategoryScale,
-  Filler,
-)
+ChartJS.register(Title, Tooltip, Legend, LineElement, LinearScale, PointElement, CategoryScale)
 
 // Hide the shared external tooltip when this chart leaves the page so its
 // detached overlay does not outlive the displayed dataset.
@@ -61,12 +48,10 @@ const { t } = useI18n()
 
 // The chart palette uses the current theme to select contrasting grid and label
 // colors.
-const { isDark } = useChartTheme()
+const { colors: themeColors, isDark, timeAxis, valueAxis, linePlugins } = useTrendChart()
 const colors = computed(() => ({
-  primary: '#00D2FF',
-  primaryAlpha: '#00D2FF26',
-  grid: isDark.value ? '#27272A' : '#DDF4FC',
-  text: isDark.value ? '#D4D4D8' : '#2D4F68',
+  primary: isDark.value ? '#00D2FF' : '#0284c7',
+  text: isDark.value ? '#D4D4D8' : themeColors.value.text,
 }))
 
 // totalRequests sums finite request counts to suppress charts whose history
@@ -80,22 +65,13 @@ const chartData = computed(() => {
   return {
     labels: props.points.map((p) => formatHistoryLabel(p.bucket_start, props.timeRange)),
     datasets: [
-      {
-        label: t('admin.ops.switchRate'),
-        data: props.points.map((p) => {
-          const requests = p.request_count ?? 0
-          const switches = p.switch_count ?? 0
-          // Buckets without requests use zero instead of dividing by zero.
-          if (requests <= 0) return 0
-          return switches / requests
-        }),
-        borderColor: colors.value.primary,
-        backgroundColor: colors.value.primaryAlpha,
-        fill: true,
-        tension: 0.35,
-        pointRadius: 0,
-        pointHitRadius: 10,
-      },
+      trendSeries(
+        t('admin.ops.switchRate'),
+        props.points.map(({ request_count, switch_count }) =>
+          request_count > 0 ? (switch_count ?? 0) / request_count : 0,
+        ),
+        colors.value.primary,
+      ),
     ],
   }
 })
@@ -117,16 +93,7 @@ const options = computed(() => {
     maintainAspectRatio: false,
     interaction: { intersect: false, mode: 'index' as const },
     plugins: {
-      legend: {
-        position: 'top' as const,
-        align: 'end' as const,
-        labels: {
-          color: c.text,
-          usePointStyle: true,
-          boxWidth: 6,
-          font: { size: CHART_LEGEND_FONT_SIZE },
-        },
-      },
+      legend: trendLegend(c.text),
       tooltip: {
         enabled: false,
         external: externalTooltipHandler,
@@ -139,28 +106,8 @@ const options = computed(() => {
       },
     },
     scales: {
-      x: {
-        type: 'category' as const,
-        grid: { display: false },
-        ticks: {
-          color: c.text,
-          font: { size: CHART_TICK_FONT_SIZE },
-          maxTicksLimit: 8,
-          autoSkip: true,
-          autoSkipPadding: 10,
-        },
-      },
-      y: {
-        type: 'linear' as const,
-        display: true,
-        position: 'left' as const,
-        grid: { color: c.grid, borderDash: [4, 4] },
-        ticks: {
-          color: c.text,
-          font: { size: CHART_TICK_FONT_SIZE },
-          callback: (value: any) => Number(value).toFixed(3),
-        },
-      },
+      x: timeAxis({ color: c.text }),
+      y: valueAxis({ color: c.text, format: (value) => value.toFixed(3) }),
     },
   }
 })
@@ -178,7 +125,12 @@ const options = computed(() => {
     </div>
 
     <div class="min-h-0 flex-1">
-      <Line v-if="state === 'ready' && chartData" :data="chartData" :options="options" />
+      <Line
+        v-if="state === 'ready' && chartData"
+        :data="chartData"
+        :options="options"
+        :plugins="linePlugins"
+      />
       <ChartSkeleton v-else-if="state === 'loading'" height="100%" />
       <div v-else class="flex h-full items-center justify-center">
         <EmptyState

@@ -10,7 +10,10 @@ SDK 使用 MIT 许可证，宿主使用 LGPL-3.0-or-later 许可证。
 - [安装包与完整性](#packages)：内容、路径与完整性。
 - [签名索引](#catalog)：来源与分发记录。
 - [安装管理接口](#administration)：上传、配置与运行控制。
+- [钱包加款额度](#credit_limits)：首次安装的默认选择、独立限额与恢复。
 - [HTTP 贡献与公开资源](#http_contributions)：路由鉴权、响应过滤与公开资源。
+- [页面入口](#standalone_pages)：自定义路径和独立网页交付。
+- [本人充值和订阅汇总](#recharge_summary)：查询范围、时间和精度。
 - [进程协议与 SDK](#process_protocol)：宿主能力与 SDK。
 - [KV 接口](#kv_api)：版本、JSON、TTL 与分页。
 - [Web SDK 与示例](#web_sdk)：构建预设与示例。
@@ -21,13 +24,19 @@ SDK 使用 MIT 许可证，宿主使用 LGPL-3.0-or-later 许可证。
 `plugin.json` 由 `plugin-sdk/go/manifest` 统一解析，宿主、发布工具和索引构建复用同一套规则。原始 manifest 字节用于计算摘要，解析和配置规范化不改写发布资产。
 
 - 基础格式：拒绝未知字段；插件 ID 使用 `<publisher>.<name>`；发布版本和宿主版本范围使用完整 SemVer；本地化文本必须包含 `en`。
-- 贡献要求：至少包含后端或前端贡献之一。后端声明可执行文件、按顺序匹配的 HTTP 路由和定时任务；前端声明 IIFE 入口、样式、按用户或管理员区分的页面和菜单。
+- 贡献要求：至少包含后端或前端贡献之一。后端声明可执行文件、按顺序匹配的 HTTP 路由和定时任务；前端声明控制台组件或独立网页、访问级别及菜单。
 - 兼容性检查：同时核对 API 主版本、宿主版本上下界、已实现权限和平台包。`0.0.0-dev` 或非法宿主 SemVer 仅跳过宿主版本范围，权限与平台检查照常执行。只有无后端插件可以使用 `any` 包。
+
+每份声明的 `config.fields` 最多包含 1,024 个配置项，按所有分组合计。超过 128 项时，宿主和打包工具均须使用支持新上限的 SDK。
 
 配置字段支持 `string`、`textarea`、`number`、`integer`、`boolean`、`select` 和 `secret`：
 
 - 默认值：缺失值填入默认值；显式空字符串、`false` 和 `0` 不被默认值覆盖。`Normalize` 返回新的配置映射，不返回部分成功结果。
+- 合计校验：可选 `config.totals[]` 对一组带默认值的整数 `fields` 求和。若提供等长的 `weights`，先逐项相乘再求和。结果须等于整数 `target`，设置 `atMost: true` 时允许更小。每份声明合计最多引用 4,096 次，目标须在 JavaScript 安全整数范围内。
+- 声明校验检查合计默认值。管理端按草稿实时校验，出错时在首个字段显示本地化 `message`。宿主在保存和迁移前按精确整数重新校验。使用新属性的插件需要同时更新宿主和打包工具。
 - 密钥字段：`secret` 不允许声明默认值；宿主在规范化前合并未提交的旧密钥值，持久化时加密。
+- 展示分组：`config.groups[]` 按顺序声明 `key` 和本地化 `label`。分组键在分组列表内唯一，格式与字段键相同。标题每种语言最多 24 个 Unicode 字符，必须含英文。字段可用 `group` 引用已声明的分组键，未知引用校验失败。
+- 管理端按声明顺序为每个非空组渲染独立卡片，组内沿用字段顺序。混合声明时未指定分组的字段归到末尾的“其他设置”。无分组时保留原表单。分组仅影响展示，所有字段仍按全局唯一的字段键统一校验、提交与迁移。
 - 字段说明：可选 `description` 为本地化纯文本说明，每种语言最多 300 个 Unicode 字符，提供时须含英文回退。表单在字段名下纯文本显示，不属于管理员提交的配置值。旧版严格解析器会拒绝该字段，使用它的插件须提高 `minHostVersion` 并使用支持该字段的 SDK 打包工具。
 
 <a id="packages"></a>
@@ -41,7 +50,8 @@ SDK 使用 MIT 许可证，宿主使用 LGPL-3.0-or-later 许可证。
 | --- | --- |
 | 压缩包体积 | 64 MiB |
 | 展开文件总量 | 256 MiB |
-| 前端文件总量 | 8 MiB |
+| 前端文件总量 | 32 MiB |
+| 独立 HTML 入口 | 1 MiB |
 | 归档条目数 | 2000 |
 | 目录深度 | 10 层 |
 | 包图标 | 64 KiB |
@@ -81,8 +91,10 @@ SDK 使用 MIT 许可证，宿主使用 LGPL-3.0-or-later 许可证。
 | `GET /api/v1/admin/plugins/:id/logs` | 返回最近 500 行插件日志 |
 | `POST /api/v1/admin/plugins/:id/update` | 更新，接受 `{version, accept_permissions}` 或 `{upload_token, accept_permissions}` |
 | `POST /api/v1/admin/plugins/:id/rollback` | 交换完整版本快照 |
+| `PUT /api/v1/admin/plugins/:id/pages` | 设置页面地址 `{page, path, keep_redirect}`，需要二次验证 |
 | `GET/PUT /api/v1/admin/plugins/:id/config` | 读写配置 `{values: {...}}` |
 | `/api/v1/admin/plugins/:id/limits` | 配置 `wallet`、`redeem`、`subscription`、`email` 额度分组 |
+| `GET/PUT /api/v1/admin/plugins/:id/storage` | 按插件 ID 读取用量与配额，或经二次验证更新键数量和容量上限 |
 | `GET /api/v1/admin/plugin-catalog`、`/:indexId/:pluginId`、`POST /refresh` | 读取来源限定的目录条目、全部保留版本及兼容性，或刷新所有启用来源 |
 | `GET/POST /api/v1/admin/plugin-indexes`、`PUT/DELETE /:id` | 列表、新增、修改和删除索引来源 |
 
@@ -99,8 +111,24 @@ SDK 使用 MIT 许可证，宿主使用 LGPL-3.0-or-later 许可证。
 配置与额度校验规则：
 
 - 配置提交：普通字段按提交内容替换并补默认值；`secret` 省略保留、空字符串清除，GET 返回 `{set: boolean}`。停用安装可保存未填完整的必填项，启用前须通过完整校验。
-- 额度提交：未给出的字段取默认值，显式 `0` 禁止对应操作，拒绝 `null` 和未知字段。金额额度使用精确十进制 JSON 数字，浏览器可能输出的指数形式先无损归一化，仍限制最多 7 位整数和 8 位小数；能力 RPC 的金额字符串继续要求普通十进制形式。
+- 额度提交：未给出的字段取默认值，生效中的额度为 `0` 时禁止对应操作，拒绝 `null` 和未知字段。金额额度使用精确十进制 JSON 数字，浏览器可能输出的指数形式先无损归一化，仍限制最多 7 位整数和 8 位小数；能力 RPC 的金额字符串继续要求普通十进制形式。
+- 存储提交：`/storage` 独立保存，必须同时提交整数 `max_keys`（0 至 2,147,483,647）和 `max_bytes`（0 至 9,007,199,254,740,991）。返回两项上限和只读的 `used_keys`、`used_bytes`。任一上限为 0 将禁止新增键，不删除现有数据。开发目录和持久化安装使用同一套接口。
 - 校验与分离保存：文本长度按 Unicode 字符计数；RE2 pattern 在服务端执行，字段错误经 `metadata.fields` 定位；提交前校验整数安全范围与金额小数位。`/config` 与 `/limits` 为两个独立保存接口，不存在跨接口事务。
+
+<a id="credit_limits"></a>
+### 钱包加款额度
+
+声明 `wallet.credit` 的插件可在 manifest 根级设置 `unlimitedCreditByDefault: true`。上传和市场首次安装时，这会预选「钱包加款不限额」，管理员可以取消。开发目录初次加载直接使用该偏好。使用此字段需要支持它的 SDK 和宿主（自 0.10.4 起）。
+
+首次安装请求通过 `unlimited_credit: true` 确认三项加款不限额，必须已授予 `wallet.credit`。省略或设为 `false` 使用宿主默认额度。更新、覆盖、修复和回滚保留安装记录的额度。
+
+`PUT /limits` 整体替换策略。`wallet` 内每个布尔开关默认关闭，开启后暂停对应上限，保留并校验数值以供恢复。开关不影响扣款、其他能力、金额格式或[余额台账](../architecture/plugin_system.md#write_capabilities)。
+
+| 范围 | 金额字段 | 不限制开关 |
+| --- | --- | --- |
+| 单笔 | `max_credit_per_op` | `unlimited_credit_per_op` |
+| 每人每日 | `max_credit_per_user_per_day` | `unlimited_credit_per_user_per_day` |
+| 全插件每日 | `max_credit_per_day` | `unlimited_credit_per_day` |
 
 <a id="http_contributions"></a>
 ## HTTP 贡献与公开资源
@@ -131,16 +159,35 @@ SDK 使用 MIT 许可证，宿主使用 LGPL-3.0-or-later 许可证。
 
 `GET /api/v1/plugins/:id/assets/:version/*file` 无需登录并经过公网 IP 限流，只读取本地已有版本，不下载缺失包。
 
-- 开放范围：`frontend/` 下的 `.js`、`.css`、`.svg`、`.png`、`.jpg`、`.webp`、`.json`、`.map`，根目录 `icon.svg`/`icon.png`，以及该版本 `manifest.icon` 指定的单个 SVG/PNG（声明图标及固定根图标均限 64 KiB，其他目录不开放）。
+- 开放范围：`frontend/` 下的 JS、MJS、CSS、SVG、PNG、JPEG、WebP、AVIF、GIF、JSON、map、WOFF、WOFF2、TTF、MP3、OGG 和 WAV，根目录 `icon.svg`/`icon.png`，以及该版本 `manifest.icon` 指定的单个 SVG/PNG（声明图标及固定根图标均限 64 KiB，其他目录不开放）。
 - 完整性校验：路径越界、未登记文件、符号链接或尺寸变化返回 404；文件句柄可读范围固定在已接受尺寸。
-- 缓存与安全头：ETag 取安装时 SHA-256 前 16 字节，`Cache-Control` 为 `public, max-age=31536000, immutable`；SVG 另附 `Content-Security-Policy: sandbox` 和 `Content-Disposition: inline`。
+- 缓存取决于请求版本的实际来源。开发目录返回 `Cache-Control: no-store`，不发送 ETag 和 Last-Modified，避免重建后沿用旧校验值。正式安装及保留的归档版本返回 `public, max-age=31536000, immutable`，ETag 取安装时 SHA-256 前 16 字节。
+- 各来源的 SVG 均附带 `Content-Security-Policy: sandbox` 和 `Content-Disposition: inline`。
 
 ### UI 发现
 
 `GET /api/v1/plugins/ui` 要求登录并遵循 Backend 模式门禁，使用标准 envelope，`data.plugins` 为按 ID 排序的数组。响应不缓存，不包含配置、密文或本地路径。
 
 - 收录条件：仅包含已启用且所需脚本与样式仍在本地的贡献，后端进程状态不影响页面发现。缺少必要 bundle 时省略该插件，缺少可选图标仍保留菜单。
-- 返回内容：含版本化资源 URL、SHA-384 SRI、按请求语言解析的标题，以及按角色过滤的页面和菜单（管理员可见 `user`/`admin`，菜单继承页面 audience）。用户与管理员路由分别为 `/ext/:id[/path]`、`/admin/ext/:id[/path]`，SVG 经前端消毒。
+- 返回内容：含版本化资源 URL、SHA-384 SRI、按请求语言解析的标题，以及按角色过滤的页面和菜单（管理员可见全部受众，菜单继承页面 audience）。用户与管理员的默认内嵌路由分别为 `/ext/:id[/path]`、`/admin/ext/:id[/path]`，SVG 经前端消毒。
+
+<a id="standalone_pages"></a>
+## 页面入口
+
+- `frontend.pages[]` 的 `path` 仍为插件内部相对路径。`mount` 是可选站点绝对路径，支持小写字母、数字、短横线和分段。`audience` 支持 `public`、`user` 和 `admin`。公开内嵌页面默认使用 `/public/ext/:id[/path]`。
+- 设置 `document`（如 `frontend/site/index.html`）后使用独立应用，默认地址 `/apps/:id/:page/`。纯独立应用可以省略 `frontend.entry` 和样式。打包工具递归收录 HTML 所在目录，构建产物必须使用相对资源地址并包含显式 `<head>`。HTML 不通过通用静态资源接口外发。
+- 安装可传 `page_paths`，按页面 ID 覆盖默认地址。后续修改时 `page` 为页面 ID，`path` 传空串恢复默认，`keep_redirect` 决定是否保留旧链接。冲突返回 `PLUGIN_PAGE_CONFLICT` 及 `path`、`owner`。详见[路径归属](../architecture/plugin_system.md#page_routes)。
+- `GET /api/v1/plugins/public-ui` 只返回公开贡献。页面描述中的 `route`、`aliases`、`standalone` 供浏览器解析入口。`GET /api/v1/plugins/:id/document/:page` 检查登录和页面权限，`public-document` 仅允许公开入口。页面权限不会替代动态 API 自身的校验。
+- 独立应用从 `@tokenflux/tokenrouter-plugin-sdk/standalone` 引入 `standalone()`，用 `mount` 初始化浏览器路由，`link()` 创建分享网址。`assetBase` 用于构造资源 URL。公开文档的请求按匿名处理，受保护文档通过主站会话调用本插件 API。禁止在 URL 中传递凭据。
+
+<a id="recharge_summary"></a>
+## 本人充值和订阅汇总
+
+- `payment.self` 授权 `Orders.RechargeSummary(ctx, caller, sinceUnix)`，调用者必须携带匹配本插件及账号的有效票据。时间为含起点的 Unix 秒，0 表示所有留存订单。`payment.read` 订单列表接口保持原义。
+- 同一次查询只统计本人实付且已履约的余额和订阅订单。两个资格字段覆盖全部留存订单，两个合计字段按履约完成时间从指定时刻起汇总，返回精确十进制字符串。普通兑换、赠送、人工分配和插件加款均不计入。后续退款不会冲减已完成的历史记录。
+- `has_recharged` 和 `credited` 保持原义，分别表示曾完成实付余额充值和区间内实际到账的余额数量。
+- `has_subscribed` 表示曾完成实付订阅购买，与当前订阅状态无关。`subscription_monthly_limit_total` 按每笔购买或续费的 [下单快照](../domains/payments_and_entitlements.md#订单与快照) 累加一次正数 `monthly_limit_usd`，不按有效期倍增，不随额度刷新重复计入。月限额缺失、非数值或非正时该笔贡献零，仍保留购买资格。
+- 依赖订阅汇总的插件须声明 `minHostVersion` 至少为 `0.10.5`。旧宿主仅返回余额字段，订阅合计为空字符串。
 
 <a id="process_protocol"></a>
 ## 进程协议与 SDK
@@ -193,7 +240,7 @@ SDK 的 `Serve` 负责握手、日志、请求转换、配置更新、panic 恢�
 - 版本控制（`if_version`）：`0` 为无条件；`-1` 要求键不存在或已过期（删除时可用于断言不存在）；正值要求未过期且版本匹配（删除时仍要求存在）；其他负值无效。条件不满足返回 `VERSION_CONFLICT`。删除不存在的键返回 `deleted=false`。每次成功写入递增物理行版本，物理删除后重建从 1 开始。
 - TTL 与自增：`ttl_seconds=0` 永不过期，正数为相对秒数（上限与 Go `time.Duration` 整秒范围一致），负数拒绝。自增从不存在或过期的 0 值开始，接受 `1.0`、`1e2` 等数学上为整数的 JSON 数值，拒绝小数及其他 JSON 类型；数值或版本超出 int64 时整次写入回滚。
 - 列表分页：`prefix` 为字面前缀（不解释 `%`、`_`）；`cursor` 为上一页最后 key 的排他游标，按字节排序；`limit` 非正取 100，超 500 取 500。每页 key 与紧凑 JSON value 总字节最多 8 MiB（为 16 MiB RPC 上限留元数据空间），可能在达到请求条数前结束。
-- 翻页与配额：仅存在下一页时返回 `next_cursor`，调用方须按游标继续读取，不能仅按返回条数判断结束。超过采样额度后新增逻辑键返回 `KV_QUOTA_EXCEEDED`，统计和过期清理见[KV 存储与维护](../architecture/plugin_system.md#kv_storage)。
+- 翻页与配额：仅存在下一页时返回 `next_cursor`，调用方须按游标继续读取，不能仅按返回条数判断结束。新增逻辑键超过配额时返回 `KV_QUOTA_EXCEEDED`，统计和过期清理见[KV 存储与维护](../architecture/plugin_system.md#kv_storage)。
 
 <a id="web_sdk"></a>
 ## Web SDK 与示例

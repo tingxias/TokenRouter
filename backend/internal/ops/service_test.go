@@ -372,7 +372,10 @@ func TestOpsServiceRecordErrorBatch_SanitizesAndBatches(t *testing.T) {
 	}
 
 	require.NoError(t, svc.RecordErrorBatch(context.Background(), entries))
-	require.Len(t, captured, 2)
+	require.Len(t, captured, 3)
+	require.Equal(t, 1, captured[1].AttemptNumber)
+	require.Empty(t, captured[1].ErrorBody)
+	require.Nil(t, captured[1].UpstreamErrorsJSON)
 
 	first := captured[0]
 	require.Equal(t, "internal", first.ErrorPhase)
@@ -389,7 +392,7 @@ func TestOpsServiceRecordErrorBatch_SanitizesAndBatches(t *testing.T) {
 	require.NotContains(t, *first.UpstreamErrorsJSON, "secret")
 	require.Contains(t, *first.UpstreamErrorsJSON, "[REDACTED]")
 
-	second := captured[1]
+	second := captured[2]
 	require.Equal(t, "upstream", second.ErrorPhase)
 	require.Equal(t, "upstream_error", second.ErrorType)
 	require.False(t, second.CreatedAt.IsZero())
@@ -471,9 +474,12 @@ func TestOpsServiceRecordErrorPersistsExplicitProviderAuthStatusZero(t *testing.
 
 	var captured *OpsInsertErrorLogInput
 	repo := &opsRepoMock{
-		InsertErrorLogFn: func(_ context.Context, input *OpsInsertErrorLogInput) (int64, error) {
-			captured = input
-			return 1, nil
+		BatchInsertErrorLogsFn: func(_ context.Context, inputs []*OpsInsertErrorLogInput) (int64, error) {
+			require.Len(t, inputs, 3)
+			captured = inputs[0]
+			require.Equal(t, "provider_auth", inputs[2].ErrorPhase)
+			require.Zero(t, *inputs[2].UpstreamStatusCode)
+			return 3, nil
 		},
 	}
 	svc := newLegacyShapeOpsService(repo, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
@@ -805,5 +811,47 @@ func TestGetUserErrorRequestDetail_InvalidID(t *testing.T) {
 	_, err = svc.GetUserErrorRequestDetail(context.Background(), 1, -5)
 	if err == nil {
 		t.Fatal("expected error for id=-5")
+	}
+}
+
+// Search summaries survive the sixteen-entry body cap. They do not retain
+// hidden messages, credential details or response bodies.
+func TestAttemptSearchSummaries(t *testing.T) {
+	entry := &OpsInsertErrorLogInput{UpstreamErrors: []*OpsUpstreamErrorEvent{
+		{Message: "busy?key=private&token=secret", AttemptNumber: 1},
+		{Message: "provider credential", Reason: "unavailable", Stage: ErrorPhaseProviderAuth},
+		{Message: "hidden", SkipMonitoring: true},
+		{Message: `{"error":"raw"}`, Kind: "http_error"},
+		{Message: "Authorization: Bearer private"},
+	}}
+	for range 16 {
+		entry.UpstreamErrors = append(entry.UpstreamErrors, &OpsUpstreamErrorEvent{Message: strings.Repeat("忙", 300)})
+	}
+	_, err := PrepareErrorLogInput(entry)
+	require.NoError(t, err)
+	require.Len(t, entry.Attempts, 20)
+	require.Equal(t, "busy?key=***&token=***", entry.Attempts[0].Message)
+	require.Equal(t, "unavailable", entry.Attempts[1].Message)
+	require.Empty(t, entry.Attempts[2].Message)
+	require.Empty(t, entry.Attempts[3].Message)
+	require.Equal(t, strings.Repeat("忙", 170), entry.Attempts[4].Message)
+	size := estimateOpsErrorLogJobBytes(entry)
+	message := entry.Attempts[0].Message
+	entry.Attempts[0].Message = ""
+	require.Equal(t, int64(len(message)), size-estimateOpsErrorLogJobBytes(entry))
+}
+
+// The searchable projection is bounded and must also be valid PostgreSQL text.
+func TestAttemptMessageStorage(t *testing.T) {
+	for _, tc := range []struct{ input, want string }{
+		{"provider busy", "provider busy"},
+		{"rejected Bearer test-secret", ""},
+		{"upstream api_key=secret", "upstream api_key=***"},
+		{"GOCSPX-abcdefghijklmnopqrstuvwxyz", "GOCSPX-***"},
+		{"bad\x00wire\xff", "badwire"},
+		{"task-limit exceeded", "task-limit exceeded"},
+		{"Authorization\x00: Bearer private", ""},
+	} {
+		require.Equal(t, tc.want, attemptMessage(&OpsUpstreamErrorEvent{Message: tc.input}))
 	}
 }

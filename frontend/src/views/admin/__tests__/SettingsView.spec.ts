@@ -45,12 +45,15 @@ const {
   getGroups,
   listProxies,
   getProviders,
+  getPaymentConfig,
+  syncExchangeRates,
   updateProvider,
   createProvider,
   deleteProvider,
   fetchPublicSettings,
   adminSettingsFetch,
   showError,
+  showWarning,
   showSuccess,
   getMarketplaceModels,
   getMarketplaceStats,
@@ -102,12 +105,15 @@ const {
   getGroups: vi.fn(),
   listProxies: vi.fn(),
   getProviders: vi.fn(),
+  getPaymentConfig: vi.fn(),
+  syncExchangeRates: vi.fn(),
   updateProvider: vi.fn(),
   createProvider: vi.fn(),
   deleteProvider: vi.fn(),
   fetchPublicSettings: vi.fn(),
   adminSettingsFetch: vi.fn(),
   showError: vi.fn(),
+  showWarning: vi.fn(),
   showSuccess: vi.fn(),
   getMarketplaceModels: vi.fn().mockResolvedValue([]),
   getMarketplaceStats: vi.fn().mockResolvedValue({
@@ -158,6 +164,8 @@ vi.mock('@/api/admin', () => ({
       list: listProxies,
     },
     payment: {
+      getConfig: getPaymentConfig,
+      syncExchangeRates,
       getProviders,
       updateProvider,
       createProvider,
@@ -176,7 +184,7 @@ vi.mock('@/stores/app', () => ({
   useAppStore: () => ({
     showError,
     showSuccess,
-    showWarning: vi.fn(),
+    showWarning,
     showInfo: vi.fn(),
     fetchPublicSettings,
   }),
@@ -902,6 +910,8 @@ describe('admin SettingsView payment visible method controls', () => {
     updateOllamaCloudUsageSettings.mockReset()
     getGroups.mockReset()
     listProxies.mockReset()
+    getPaymentConfig.mockReset()
+    syncExchangeRates.mockReset()
     getProviders.mockReset()
     updateProvider.mockReset()
     createProvider.mockReset()
@@ -1216,6 +1226,98 @@ describe('admin SettingsView payment visible method controls', () => {
     await enabled.setValue(true)
     expect((wrapper.get('#bstats-log-errors').element as HTMLInputElement).checked).toBe(true)
     expect(updateSettings).toHaveBeenCalledTimes(1)
+  })
+
+  // Manual inputs are not published as automatic data, and polling never edits the draft.
+  it('saves a pending automatic row and refreshes it without dirtying other settings', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const wrapper = mountView()
+      await flushPromises()
+      await openPaymentTab(wrapper)
+      await wrapper.get('[data-testid="payment-fx-add"]').trigger('click')
+      expect(wrapper.get('[data-testid="payment-fx-sync"]').attributes('disabled')).toBeDefined()
+      await wrapper.find('form').trigger('submit.prevent')
+      await flushPromises()
+      expect(updateSettings).toHaveBeenCalledWith(
+        expect.objectContaining({
+          payment_exchange_rates: {},
+          payment_exchange_rate_auto_currencies: ['USD'],
+        }),
+      )
+      expect(wrapper.find('[data-testid="payment-fx-input-USD"]').exists()).toBe(false)
+      const data = {
+        base_currency: 'CNY',
+        exchange_rates: { USD: 7.25 },
+        exchange_rate_auto_currencies: ['USD'],
+        exchange_rate_sync_state: {
+          USD: {
+            source: 'frankfurter',
+            quote_date: '2000-01-01',
+            last_attempt_at: '2000-01-02T00:00:00Z',
+            last_success_at: '2000-01-01T00:00:00Z',
+            error: 'unavailable',
+          },
+        },
+      }
+      getPaymentConfig.mockResolvedValueOnce({ data })
+      await vi.advanceTimersByTimeAsync(2000)
+      await flushPromises()
+      expect(wrapper.get('[data-testid="payment-fx-quote-USD"]').text()).toBe('7.25')
+      expect(wrapper.get('[data-testid="payment-fx-row-USD"]').text()).toContain('exchangeStale')
+      expect(wrapper.get('[data-testid="payment-fx-row-USD"]').text()).toContain('exchangeRetained')
+      expect(wrapper.getComponent({ name: 'SettingsSaveBar' }).props('visible')).toBe(false)
+      syncExchangeRates.mockResolvedValueOnce({
+        data: {
+          ...data,
+          exchange_rates: { USD: 7.35 },
+          exchange_rate_sync_state: { USD: { source: 'frankfurter', quote_date: '2026-12-24' } },
+        },
+      })
+      await wrapper.get('[data-testid="payment-fx-sync"]').trigger('click')
+      await flushPromises()
+      expect(wrapper.get('[data-testid="payment-fx-quote-USD"]').text()).toBe('7.35')
+      expect(wrapper.get('[data-testid="payment-fx-row-USD"]').text()).not.toContain(
+        'exchangeRetained',
+      )
+      expect(wrapper.getComponent({ name: 'SettingsSaveBar' }).props('visible')).toBe(false)
+      expect(updateSettings).toHaveBeenCalledTimes(1)
+      await wrapper.get('[data-testid="payment-fx-manual-USD"]').trigger('click')
+      expect(
+        (wrapper.get('[data-testid="payment-fx-input-USD"]').element as HTMLInputElement).value,
+      ).toBe('7.35')
+      await wrapper.get('[data-testid="payment-fx-input-USD"]').setValue('6.66')
+      await wrapper.find('form').trigger('submit.prevent')
+      await flushPromises()
+      expect(updateSettings).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          payment_exchange_rates: { USD: 6.66 },
+          payment_exchange_rate_auto_currencies: [],
+        }),
+      )
+      expect(wrapper.find('[data-testid="payment-fx-sync"]').exists()).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  // Existing rows stay manual until saved. Discard restores the original source and rate.
+  it('keeps legacy manual rates and discards an unsaved mode switch', async () => {
+    getSettings.mockResolvedValue({
+      ...baseSettingsResponse,
+      payment_exchange_rates: { USD: 6.66 },
+    })
+    const wrapper = mountView()
+    await flushPromises()
+    await openPaymentTab(wrapper)
+    expect(wrapper.find('[data-testid="payment-fx-input-USD"]').exists()).toBe(true)
+    await wrapper.get('[data-testid="payment-fx-auto-USD"]').trigger('click')
+    expect(wrapper.get('[data-testid="payment-fx-quote-USD"]').text()).toBe('6.66')
+    await wrapper.get('[data-testid="settings-save-bar-discard"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="payment-fx-input-USD"]').exists()).toBe(true)
+    expect(syncExchangeRates).not.toHaveBeenCalled()
+    expect(updateSettings).not.toHaveBeenCalled()
   })
 
   // Pressing Enter can submit a settings form whose snapshots are already clean.
@@ -1806,6 +1908,21 @@ describe('admin SettingsView payment visible method controls', () => {
     expect(paymentLinks[0]?.attributes('href')).toBe(
       'https://github.com/TokenFlux/TokenRouter/blob/main/docs/guides/payments/configuration.md',
     )
+  })
+
+  // The provider chip reflects the unsaved selection independently of the fee checkboxes.
+  it('marks the selected payment provider chip in the draft', async () => {
+    const wrapper = mountView()
+    await flushPromises()
+    await openPaymentTab(wrapper)
+
+    const stripe = wrapper.findAll('button.choice-chip').find((node) => node.text() === 'Stripe')
+    expect(stripe?.attributes('aria-pressed')).toBe('false')
+    const check = stripe?.get('.choice-check').element
+    await stripe?.trigger('click')
+    expect(stripe?.attributes('aria-pressed')).toBe('true')
+    expect(stripe?.get('.choice-check').element).toBe(check)
+    expect(updateSettings).not.toHaveBeenCalled()
   })
 
   // Loaded payment settings include retired visible-method source and enablement
@@ -3230,6 +3347,116 @@ describe('admin SettingsView security tab controls', () => {
       }),
     )
   })
+  describe('site favicon', () => {
+    const logo = 'data:image/svg+xml;base64,PHN2Zy8+'
+    const png = 'data:image/png;base64,generated'
+    const generate = '[data-testid="generate-favicon"]'
+    const decode = vi.fn()
+    const drawImage = vi.fn()
+
+    // Stub browser pixels but use the real editor, dirty tracking and request builder.
+    beforeEach(() => {
+      getSettings.mockResolvedValue({ ...baseSettingsResponse, site_logo: logo })
+      showWarning.mockReset()
+      decode.mockReset().mockResolvedValue(undefined)
+      drawImage.mockReset()
+      vi.stubGlobal(
+        'Image',
+        class {
+          naturalWidth = 320
+          naturalHeight = 160
+          decode = decode
+        },
+      )
+      vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+        drawImage,
+      } as unknown as CanvasRenderingContext2D)
+      vi.spyOn(HTMLCanvasElement.prototype, 'toDataURL').mockReturnValue(png)
+    })
+
+    afterEach(() => {
+      vi.unstubAllGlobals()
+      vi.restoreAllMocks()
+    })
+
+    // A manual preview reveals the save bar without publishing before submit.
+    it('previews, discards and saves the PNG without rendering it twice', async () => {
+      const wrapper = mountView()
+      await flushPromises()
+      await wrapper.get(generate).trigger('click')
+      await flushPromises()
+      expect(drawImage).toHaveBeenCalledWith(expect.anything(), 0, 48, 192, 96)
+      expect(wrapper.find(generate).exists()).toBe(false)
+      expect(updateSettings).not.toHaveBeenCalled()
+      await wrapper.get('[data-testid="settings-save-bar-discard"]').trigger('click')
+      await flushPromises()
+      await wrapper.get(generate).trigger('click')
+      await flushPromises()
+      updateSettings.mockResolvedValueOnce({
+        ...baseSettingsResponse,
+        site_logo: logo,
+        site_favicon_ready: true,
+      })
+      await saveFromSaveBar(wrapper)
+      expect(updateSettings).toHaveBeenCalledWith(
+        expect.objectContaining({ site_logo: logo, site_favicon: png }),
+      )
+      expect(decode).toHaveBeenCalledTimes(2)
+      expect(wrapper.find(generate).exists()).toBe(false)
+      await wrapper.get('form').trigger('submit.prevent')
+      await flushPromises()
+      expect(updateSettings.mock.calls[1][0]).not.toHaveProperty('site_favicon')
+      expect(decode).toHaveBeenCalledTimes(2)
+    })
+
+    // Automatic backfill includes existing logos without requiring a replacement upload.
+    it('backfills on an ordinary save and tolerates a failed image decode', async () => {
+      const wrapper = mountView()
+      await flushPromises()
+      decode.mockRejectedValueOnce(new Error('Cannot decode'))
+      await wrapper.get('#marketplace-metrics-min-samples').setValue('7')
+      await saveFromSaveBar(wrapper)
+      expect(showWarning).toHaveBeenCalledOnce()
+      expect(updateSettings.mock.calls[0][0]).not.toHaveProperty('site_favicon')
+      expect(updateSettings.mock.calls[0][0].site_logo).toBe(logo)
+      await wrapper.get('#marketplace-metrics-min-samples').setValue('8')
+      await saveFromSaveBar(wrapper)
+      expect(updateSettings.mock.calls[1][0].site_favicon).toBe(png)
+    })
+
+    // An old decode completing after a replacement cannot publish the stale preview.
+    it('invalidates pending manual work on replacement and skips rendering on removal', async () => {
+      const wrapper = mountView()
+      await flushPromises()
+      const upload = wrapper
+        .findAllComponents(ImageUploadStub)
+        .find((item) => item.props('modelValue') === logo)!
+      let finish!: () => void
+      decode.mockReturnValueOnce(
+        new Promise<void>((resolve) => {
+          finish = resolve
+        }),
+      )
+      await wrapper.get(generate).trigger('click')
+      upload.vm.$emit('update:modelValue', '/new.png')
+      finish()
+      await flushPromises()
+      expect(wrapper.find('img[src="' + png + '"]').exists()).toBe(false)
+      await saveFromSaveBar(wrapper)
+      expect(decode).toHaveBeenCalledTimes(2)
+      expect(updateSettings.mock.calls[0][0]).toMatchObject({
+        site_logo: '/new.png',
+        site_favicon: png,
+      })
+      upload.vm.$emit('update:modelValue', '')
+      await flushPromises()
+      await saveFromSaveBar(wrapper)
+      expect(updateSettings.mock.calls[1][0].site_logo).toBe('')
+      expect(updateSettings.mock.calls[1][0]).not.toHaveProperty('site_favicon')
+      expect(decode).toHaveBeenCalledTimes(2)
+    })
+  })
+
   // Selecting a cover updates only the local settings draft until save. The page
   // submits the image through the combined request and restores it when changes are discarded.
   it('saves and discards the social cover draft', async () => {
@@ -3351,7 +3578,9 @@ describe('admin SettingsView security tab controls', () => {
     await wrapper.get('[data-testid="quick-add-fx-USD"]').trigger('click')
     await flushPromises()
 
-    // Saving before entering a positive rate rejects submission without calling updateSettings.
+    expect(wrapper.find('[data-testid="payment-fx-quote-USD"]').exists()).toBe(true)
+    await wrapper.get('[data-testid="payment-fx-manual-USD"]').trigger('click')
+    // Manual rows require a positive rate before saving.
     await wrapper.find('form').trigger('submit.prevent')
     await flushPromises()
     expect(updateSettings).not.toHaveBeenCalled()

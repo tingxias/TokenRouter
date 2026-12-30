@@ -18,6 +18,7 @@ import (
 
 	"github.com/TokenFlux/TokenRouter/internal/infra/telemetry/logging"
 	"github.com/TokenFlux/TokenRouter/internal/pkg/logredact"
+	"github.com/TokenFlux/TokenRouter/internal/protocol"
 	geminiwire "github.com/TokenFlux/TokenRouter/internal/protocol/gemini"
 	"github.com/TokenFlux/TokenRouter/internal/protocol/sse"
 )
@@ -298,7 +299,7 @@ func (s *geminiStreamState) accept(frame geminiStreamFrame) (GeminiStreamEvent, 
 		return GeminiStreamEvent{}, false, newGeminiStreamError("stream_invalid_json", "Upstream stream contained invalid JSON", nil)
 	}
 	outerError := gjson.GetBytes(data, "error")
-	if s.options.Unwrap != nil && (!outerError.Exists() || outerError.Type == gjson.Null) {
+	if s.options.Unwrap != nil && !protocol.HasErrorValue(outerError) {
 		var err error
 		data, err = s.options.Unwrap(data)
 		if err != nil || !json.Valid(data) {
@@ -321,16 +322,8 @@ func (s *geminiStreamState) accept(frame geminiStreamFrame) (GeminiStreamEvent, 
 		return GeminiStreamEvent{}, false, newGeminiStreamError("stream_invalid_json", "Invalid upstream candidate list", nil)
 	}
 	errorValue := root.Get("error")
-	if frame.event == "error" || (errorValue.Exists() && errorValue.Type != gjson.Null) {
-		status := int(errorValue.Get("code").Int())
-		if status < 400 || status > 599 {
-			status = http.StatusBadGateway
-		}
-		message := logredact.SanitizeUpstreamQueries(ExtractErrorMessage(data))
-		if message == "" {
-			message = "Upstream stream failed"
-		}
-		return GeminiStreamEvent{}, false, &GeminiStreamError{Status: status, Kind: "upstream_error", Message: message, Body: bytes.Clone(data)}
+	if frame.event == "error" || protocol.HasErrorValue(errorValue) {
+		return GeminiStreamEvent{}, false, GeminiResponseError(data)
 	}
 	observed := geminiwire.ObservePayload(data)
 	if usage := root.Get("usageMetadata"); usage.IsObject() {
@@ -373,6 +366,20 @@ func (s *geminiStreamState) accept(frame geminiStreamFrame) (GeminiStreamEvent, 
 	}
 	event.Data = compact.Bytes()
 	return event, false, nil
+}
+
+// GeminiResponseError preserves numeric error codes for both unary and
+// streaming responses. The caller has already identified a failure.
+func GeminiResponseError(data []byte) *GeminiStreamError {
+	status := protocol.ExplicitFailureStatus(data)
+	if status < 400 || status > 599 {
+		status = http.StatusBadGateway
+	}
+	message := logredact.SanitizeUpstreamQueries(ExtractErrorMessage(data))
+	if message == "" {
+		message = "Upstream stream failed"
+	}
+	return &GeminiStreamError{Status: status, Kind: "upstream_error", Message: message, Body: bytes.Clone(data)}
 }
 
 // newGeminiStreamError classifies local read and protocol failures as HTTP 502.

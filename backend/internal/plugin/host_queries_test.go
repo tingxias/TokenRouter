@@ -128,3 +128,22 @@ func TestUsageQueriesEnforceCallerScopeAndBoundedInputs(t *testing.T) {
 	_, err = query.UsageRanking(t.Context(), binding, 1800000000, 1800000100, 101, "cost")
 	require.ErrorIs(t, err, ErrInvalidArgument)
 }
+
+// TestRechargeSummaryRequiresCallerGrant rejects an arbitrary target even with payment.read.
+func TestRechargeSummaryRequiresCallerGrant(t *testing.T) {
+	grants, err := NewGrants("query-grant-fixture", nil)
+	require.NoError(t, err)
+	query := NewQueries(QueryReaders{}, grants)
+	binding := Binding{PluginID: "test.queries", Permissions: []string{"payment.read"}}
+	token, err := grants.Issue(binding.PluginID, 7)
+	require.NoError(t, err)
+	_, err = query.RechargeSummary(t.Context(), binding, 7, token, 0)
+	require.ErrorIs(t, err, ErrPermissionNotGranted)
+	binding.Permissions = []string{"payment.self"}
+	_, err = query.RechargeSummary(t.Context(), binding, 8, token, 0)
+	require.ErrorIs(t, err, ErrGrantInvalid)
+	_, err = query.RechargeSummary(t.Context(), binding, 7, token, -1)
+	require.ErrorIs(t, err, ErrInvalidArgument)
+	_, err = query.RechargeSummary(t.Context(), binding, 7, token, 0)
+	require.ErrorIs(t, err, ErrHostUnavailable)
+}

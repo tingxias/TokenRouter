@@ -38,9 +38,12 @@ import (
 // ImageResponseOptions binds image readers to request-specific output,
 // accounting, and error policy callbacks.
 type ImageResponseOptions struct {
-	Response    *upstream.ImageResponse      // per-attempt byte limits and observations
-	Consume     func(*images.Document) error // synchronous buffered consumer instead of HTTP output
-	ExpectedGIF bool                         // requested GIF output validation
+	// OnInterrupted allows a task to recover complete frames after a read
+	// interruption. Only the consumer can establish a usable output.
+	OnInterrupted func()
+	Response      *upstream.ImageResponse      // per-attempt byte limits and observations
+	Consume       func(*images.Document) error // synchronous buffered consumer instead of HTTP output
+	ExpectedGIF   bool                         // requested GIF output validation
 	// ExpectedImages is the minimum completed count for this image exchange,
 	// independent of the outgoing and incoming HTTP representations.
 	ExpectedImages int
@@ -210,10 +213,23 @@ func ReadImagesOAuthNonStreaming(
 			resp.Body = &idleImageBody{ReadCloser: resp.Body, interval: idle}
 		}
 	}
-	body, err := options.read(resp)
+	var body []byte
+	var err error
+	if options.OnInterrupted != nil && options.ReadBody == nil {
+		body, err = options.response().ReadWithPartial(resp)
+	} else {
+		body, err = options.read(resp)
+	}
 	if err != nil {
-		err = options.classify(err)
-		return wire.ForwardUsage{}, 0, nil, err
+		// Only complete SSE frames can be reconciled after an I/O failure.
+		if options.OnInterrupted == nil {
+			return wire.ForwardUsage{}, 0, nil, options.classify(err)
+		}
+		options.OnInterrupted()
+		body = completeImageFrames(body)
+		if len(body) == 0 {
+			return wire.ForwardUsage{}, 0, nil, options.classify(err)
+		}
 	}
 
 	var usage wire.ForwardUsage
@@ -779,4 +795,16 @@ func ReadImagesOAuthStreaming(
 			lastDownstreamWriteAt = time.Now()
 		}
 	}
+}
+
+// completeImageFrames excludes an unterminated final event after a read
+// failure. Both LF and CRLF delimiters occur in hosted tool streams.
+func completeImageFrames(body []byte) []byte {
+	end := 0
+	for _, sep := range []string{"\n\n", "\r\n\r\n"} {
+		if i := bytes.LastIndex(body, []byte(sep)); i >= 0 {
+			end = max(end, i+len(sep))
+		}
+	}
+	return body[:end]
 }
