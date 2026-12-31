@@ -479,6 +479,8 @@ make security
 
 `.github/workflows/release.yml` 由 `v*` tag 或手动 dispatch 触发：
 
+如果已存在的 tag 没有产生工作流运行，可在 GitHub Actions 中分别手动运行 `Release` 与 `Verification`，并将 `release_tag` 输入填写为完整的 `v*` 标签。两个工作流会检出该标签对应的源码。
+
 - 二进制与归档：标准发布只构建一次前端，再并行编译 Linux、Windows、macOS 五个 Go 目标，经 `tools/goreleaser_prebuilt.sh` 导入 GoReleaser（`tokenrouter` build ID），生成五个含 `tokenrouter` 的归档与 `checksums.txt`。
 - 镜像与精简发布：每架构镜像仅构建一次并复用 Linux 二进制，同时打 GHCR 与可选 DockerHub 标签（未配 DockerHub 不创建占位镜像）。simple release 跳过二进制矩阵仅构建精简镜像。
 - 版本回写：从 annotated tag 正文读取 release notes，发布成功后将 `backend/cmd/server/VERSION` 同步回默认分支。

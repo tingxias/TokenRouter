@@ -1,7 +1,7 @@
 # verification.yml runs backend, frontend, and installer checks for pull
-# requests and version tags. The Web SDK build tests and embedded server build
-# run on new version tags, so ordinary code changes can be reviewed without
-# building those artifacts.
+# requests and version tags. Manual dispatch reruns the selected version tag.
+# The Web SDK tests and embedded server build run for tag pushes and manual
+# retries, so ordinary code changes can be reviewed without building them.
 name: Verification
 
 on:
@@ -9,6 +9,12 @@ on:
     tags:
       - 'v*'
   pull_request:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Existing v* tag to verify
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -22,12 +28,15 @@ concurrency:
 env:
   # Verification reruns tests for each event to exercise the checked-out source.
   GOFLAGS: -count=1
+  VERIFICATION_REF: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', github.event.inputs.release_tag) || github.event.pull_request.head.sha || github.sha }}
 
 jobs:
   plugin-sdk:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
+        with:
+          ref: ${{ env.VERIFICATION_REF }}
       - uses: ./.github/actions/setup-go
         with:
           group: plugin-sdk
@@ -50,7 +59,7 @@ jobs:
       - run: go -C plugin-sdk/go test ./...
       # The Web SDK tests compile the distributable JavaScript and bundle a
       # consumer fixture, so they share the version tag trigger with app builds.
-      - if: github.event_name == 'push' && github.event.created
+      - if: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.event.created) }}
         run: pnpm --dir plugin-sdk/web test
 
   go-lint:
@@ -59,7 +68,7 @@ jobs:
       - uses: actions/checkout@v6
         with:
           # Pull requests check their source commit; full history resolves the format base.
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ env.VERIFICATION_REF }}
           fetch-depth: 0
       - id: go
         uses: ./.github/actions/setup-go
@@ -81,7 +90,7 @@ jobs:
         run: |
           BASE=$(git merge-base "$PR_BASE" HEAD)
           make fmt-go-check BASE="$BASE"
-      - if: github.event_name == 'push' && github.event.created
+      - if: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.event.created) }}
         uses: actions/cache/save@v5
         with:
           path: |
@@ -94,12 +103,14 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
+        with:
+          ref: ${{ env.VERIFICATION_REF }}
       - id: go
         uses: ./.github/actions/setup-go
         with:
           group: test
       - run: make test-go
-      - if: github.event_name == 'push' && github.event.created
+      - if: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.event.created) }}
         uses: actions/cache/save@v5
         with:
           path: |
@@ -112,6 +123,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
+        with:
+          ref: ${{ env.VERIFICATION_REF }}
       # Integration restores the shared test cache saved by the go-test job.
       - uses: ./.github/actions/setup-go
         with:
@@ -133,6 +146,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
+        with:
+          ref: ${{ env.VERIFICATION_REF }}
       - uses: pnpm/action-setup@v6
         with:
           package_json_file: frontend/package.json
@@ -147,10 +162,12 @@ jobs:
 
   # Build production browser assets and the server variant that embeds them.
   build:
-    if: github.event_name == 'push' && github.event.created
+    if: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.event.created) }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
+        with:
+          ref: ${{ env.VERIFICATION_REF }}
       - id: go
         uses: ./.github/actions/setup-go
         with:
@@ -185,6 +202,8 @@ jobs:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v6
+        with:
+          ref: ${{ env.VERIFICATION_REF }}
       - run: make test-scripts
 
   installer:
@@ -192,4 +211,6 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
+        with:
+          ref: ${{ env.VERIFICATION_REF }}
       - run: make test-installer
